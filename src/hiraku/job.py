@@ -48,7 +48,7 @@ class JobRequest(BaseModel):
         examples=["uv", "run", "my_script.py", "--option", "value"],
     )
     # TODO: find another way of specifying the list of executors.
-    executor: Literal["local", "slurm", "local-detached", "renku"] = Field(
+    executor: Literal["local", "slurm", "local-detached", "renku", "runai"] = Field(
         default="local-detached",
         description="Registered PSI/J executor name.",
     )
