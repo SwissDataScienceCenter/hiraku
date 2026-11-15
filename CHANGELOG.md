@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
+- Add `hiraku auth login/status/logout` for explicit RunAI browser PKCE and Renku
+  device login, with shared private token caching and serialized refresh.
+
 - Add a `runai` PSI/J executor for API-only training workloads, with access-key
   authentication, resource/storage settings, and recoverable job status.
 
@@ -25,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `hiraku/dashboards/dashboard.py`.
 
 ### Changed
+
+- Remote executors refresh cached sessions without prompting. Renku submissions
+  now require an explicit `hiraku auth login renku` when no valid session exists.
 
 - Keep PSI/J launcher files and default detached job data in the project's
   `.hiraku/psij/` directory. **Breaking:** `run_local()` requires a project and

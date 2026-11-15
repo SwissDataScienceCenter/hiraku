@@ -29,6 +29,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from .auth import get_auth
 from .errors import (
     HirakuError,
     ValidationError,
@@ -250,6 +251,45 @@ def _serve_mcp() -> None:
             ) from exc
         raise
     server.run(transport="stdio")
+
+
+@main.group("auth")
+def auth_group() -> None:
+    """Log in to remote executors independently of project jobs."""
+
+
+@auth_group.command("login")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+@click.option(
+    "--remote", is_flag=True, help="RunAI: paste the code from a remote browser."
+)
+@click.option("--port", default=43121, type=click.IntRange(1, 65535), show_default=True)
+@click.option("--timeout", default=300, type=click.IntRange(min=1), show_default=True)
+def auth_login(provider: str, url: str, remote: bool, port: int, timeout: int) -> None:
+    """Authenticate explicitly and cache the session outside the project."""
+    try:
+        get_auth(provider, url).login(remote=remote, port=port, timeout=timeout)
+    except OSError as exc:
+        raise click.ClickException(f"Cannot complete login: {exc}") from exc
+    click.echo(f"Logged in to {provider} at {url}.")
+
+
+@auth_group.command("status")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+def auth_status(provider: str, url: str) -> None:
+    """Show local cached-session status without network access or token values."""
+    _emit_json(get_auth(provider, url).status())
+
+
+@auth_group.command("logout")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+def auth_logout(provider: str, url: str) -> None:
+    """Remove this cached session locally; does not revoke remote sessions."""
+    get_auth(provider, url).logout()
+    click.echo(f"Removed the cached {provider} session for {url}.")
 
 
 @main.group("mcp")

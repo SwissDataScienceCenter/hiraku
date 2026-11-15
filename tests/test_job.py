@@ -95,6 +95,32 @@ def test_runai_cli_submission_and_status_preserve_history(project, monkeypatch):
     assert Submission.load(project, entry.id).status.state == "COMPLETED"
 
 
+@pytest.mark.parametrize("executor,url,attrs", [
+    ("runai", "https://runai.example?cluster=compute&project=research",
+     {"runai.image": "image:tag"}),
+    ("renku", "https://renku.example/p/ns/project", {"renku.launcher": "launcher"}),
+])
+def test_remote_submission_requires_explicit_login(
+    project, monkeypatch, executor, url, attrs
+):
+    from hiraku import auth
+
+    monkeypatch.chdir(project.root)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.root / "private-config"))
+    for key in ("RUNAI_CLIENT_ID", "RUNAI_CLIENT_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        auth, "_request_json", lambda *a, **k: pytest.fail("No login request")
+    )
+    args = ["job", "submit", "--executor", executor, "--executor-url", url]
+    for key, value in attrs.items():
+        args += ["--custom-attribute", key, value]
+    result = CliRunner().invoke(main, [*args, "--", "python", "train.py"])
+    assert result.exit_code == 1, result.output
+    assert f"hiraku auth login {executor}" in result.output
+    assert not (project.root / ".hiraku/jobs").exists()
+
+
 def test_foreground_launcher_storage(project):
     job = prepare_job([sys.executable, "-c", "pass"], project=project)
     assert run_local(job, project=project).exit_code == 0

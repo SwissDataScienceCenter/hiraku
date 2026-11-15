@@ -47,6 +47,7 @@ nav = [
   { "API reference" = [
       { "Overview" = "api/index.md" },
       { "Project" = "api/python/project.md" },
+      { "Authentication" = "api/python/auth.md" },
       { "Record" = "api/python/records.md" },
       { "Job" = "api/python/jobs.md" },
       { "Leaderboard" = "api/python/leaderboards.md" },

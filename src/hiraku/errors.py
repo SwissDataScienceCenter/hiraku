@@ -37,6 +37,10 @@ class ExecutionError(HirakuError):
     """A job could not be submitted, stored, or observed."""
 
 
+class AuthenticationError(HirakuError):
+    """A remote session needs login or could not be authenticated."""
+
+
 class ObservationError(ExecutionError):
     """A native job could not be attached or its status could not be read."""
 

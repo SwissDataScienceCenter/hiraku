@@ -7,17 +7,14 @@ import json
 import logging
 import os
 import shlex
-import sys
 import time
 import weakref
-from pathlib import Path
 from threading import Thread
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
-from filelock import FileLock, Timeout
 from packaging.version import Version
 from psij import (
     InvalidJobException,
@@ -30,176 +27,13 @@ from psij import (
 )
 from psij.descriptor import Descriptor
 
+from hiraku.auth import RenkuAuth
+from hiraku.errors import AuthenticationError
+
 logger = logging.getLogger(__name__)
 
-# Public Keycloak client with the device grant enabled on renkulab.io.
 DEFAULT_CLIENT_ID = "renku-cli"
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 HTTP_TIMEOUT = 20
-# A login waits for the user to approve, so a second process may wait that long.
-LOGIN_LOCK_TIMEOUT = 15 * 60
-POLL_LOCK_TIMEOUT = 5
-REPLACE_ATTEMPTS = 5
-
-
-class _Auth:
-    """Device-flow login with a per-deployment token cache and refresh."""
-
-    def __init__(self, issuer: str, client_id: str) -> None:
-        self._issuer = issuer.rstrip("/")
-        self._client_id = client_id
-        self._endpoints: dict[str, Any] | None = None
-        self._tokens: dict[str, Any] | None = None
-
-    @staticmethod
-    def _cache_path() -> Path:
-        base = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        return Path(base) / "hiraku" / "renku-api-tokens.json"
-
-    def _load(self) -> dict[str, Any] | None:
-        try:
-            cache = json.loads(self._cache_path().read_text())
-            return cache.get(self._issuer, {}).get(self._client_id)
-        except (OSError, ValueError, AttributeError):
-            return None
-
-    def _save(self, tokens: dict[str, Any]) -> None:
-        path = self._cache_path()
-        try:
-            cache = json.loads(path.read_text())
-        except (OSError, ValueError):
-            cache = {}
-        cache.setdefault(self._issuer, {})[self._client_id] = tokens
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Tokens are credentials: create the file private, and replace it
-        # atomically so concurrent readers never see a partial cache.
-        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            json.dump(cache, handle)
-        self._replace(temporary, path)
-
-    @staticmethod
-    def _replace(source: Path, target: Path) -> None:
-        # Windows refuses to replace a file a reader has open; readers hold it
-        # only briefly, so retry before giving up.
-        for attempt in range(REPLACE_ATTEMPTS):
-            try:
-                os.replace(source, target)
-                return
-            except PermissionError:
-                if attempt == REPLACE_ATTEMPTS - 1:
-                    source.unlink(missing_ok=True)
-                    raise
-                time.sleep(0.05)
-
-    def _discover(self) -> dict[str, Any]:
-        if self._endpoints is None:
-            self._endpoints = _request_json(
-                f"{self._issuer}/.well-known/openid-configuration"
-            )
-        return self._endpoints
-
-    def _token_request(self, **fields: str) -> dict[str, Any]:
-        endpoint = self._discover()["token_endpoint"]
-        body = urlencode({"client_id": self._client_id, **fields}).encode()
-        return _request_json(endpoint, data=body, accept_errors=True)
-
-    def _store(self, response: dict[str, Any]) -> str:
-        tokens = {
-            "access_token": response["access_token"],
-            "refresh_token": response.get("refresh_token"),
-            "expires_at": time.time() + int(response.get("expires_in", 60)),
-        }
-        self._tokens = tokens
-        self._save(tokens)
-        return tokens["access_token"]
-
-    def _refresh(self, tokens: dict[str, Any]) -> str | None:
-        if not tokens.get("refresh_token"):
-            return None
-        response = self._token_request(
-            grant_type="refresh_token", refresh_token=tokens["refresh_token"]
-        )
-        if "access_token" not in response:
-            return None
-        response.setdefault("refresh_token", tokens["refresh_token"])
-        return self._store(response)
-
-    def _login(self) -> str:
-        endpoints = self._discover()
-        device_endpoint = endpoints.get("device_authorization_endpoint")
-        if not device_endpoint:
-            raise SubmitException("The Renku identity provider has no device flow")
-        device = _request_json(
-            device_endpoint,
-            data=urlencode({"client_id": self._client_id, "scope": "openid"}).encode(),
-        )
-        # stdout may carry job output, so prompt on stderr.
-        print(
-            "Authorize Renku access at "
-            f"{device.get('verification_uri_complete') or device['verification_uri']}"
-            f" (code: {device['user_code']})",
-            file=sys.stderr,
-        )
-        interval = int(device.get("interval", 5))
-        deadline = time.monotonic() + int(device.get("expires_in", 600))
-        while time.monotonic() < deadline:
-            time.sleep(interval)
-            response = self._token_request(
-                grant_type=DEVICE_GRANT, device_code=device["device_code"]
-            )
-            error = response.get("error")
-            if error is None:
-                return self._store(response)
-            if error == "slow_down":
-                interval += 5
-            elif error != "authorization_pending":
-                raise SubmitException(
-                    f"Renku login failed: {response.get('error_description', error)}"
-                )
-        raise SubmitException("Renku login timed out")
-
-    def token(self, *, interactive: bool) -> str:
-        """Return a valid access token, logging in only when ``interactive``."""
-        if self._fresh(self._tokens):
-            return self._tokens["access_token"]
-        # Cache writes are atomic, so a valid token needs no lock to read.
-        tokens = self._load()
-        if self._fresh(tokens):
-            self._tokens = tokens
-            return tokens["access_token"]
-        # The file lock serializes refresh and login across threads and
-        # processes: a reused refresh token can revoke the session, and two
-        # logins would show two codes. Re-read the cache once it is held, since
-        # another caller may have just renewed the token.
-        path = self._cache_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        lock = FileLock(
-            path.with_name(f"{path.name}.lock"),
-            timeout=LOGIN_LOCK_TIMEOUT if interactive else POLL_LOCK_TIMEOUT,
-        )
-        try:
-            with lock:
-                tokens = self._load()
-                if self._fresh(tokens):
-                    self._tokens = tokens
-                    return tokens["access_token"]
-                if tokens:
-                    refreshed = self._refresh(tokens)
-                    if refreshed:
-                        return refreshed
-                if not interactive:
-                    raise SubmitException("Renku login expired; submit a job to log in")
-                return self._login()
-        except Timeout as exc:
-            raise SubmitException(
-                "Another Hiraku process is refreshing the Renku login"
-            ) from exc
-
-    @staticmethod
-    def _fresh(tokens: dict[str, Any] | None) -> bool:
-        return bool(tokens) and tokens["expires_at"] - time.time() > 30
 
 
 def _request_json(
@@ -278,7 +112,9 @@ class RenkuJobExecutor(JobExecutor):
             os.environ.get("RENKU_OIDC_ISSUER") or f"{self._base_url}/auth/realms/Renku"
         )
         self._client_id = os.environ.get("RENKU_CLIENT_ID", DEFAULT_CLIENT_ID)
-        self._auth = _Auth(self._oidc_issuer, self._client_id)
+        self._auth = RenkuAuth(
+            self._base_url, issuer=self._oidc_issuer, client_id=self._client_id
+        )
         self._project_id: str | None = None
         super().__init__(url, config or JobExecutorConfig())
 
@@ -290,17 +126,14 @@ class RenkuJobExecutor(JobExecutor):
             else {}
         )
 
-    def _call(
-        self,
-        method: str,
-        path: str,
-        body: Any = None,
-        *,
-        interactive: bool = False,
-    ) -> Any:
+    def _call(self, method: str, path: str, body: Any = None) -> Any:
+        try:
+            token = self._auth.token()
+        except AuthenticationError as exc:
+            raise SubmitException(str(exc)) from None
         return _request_json(
             f"{self._api_url}{path}",
-            token=self._auth.token(interactive=interactive),
+            token=token,
             method=method,
             body=body,
         )
@@ -309,9 +142,7 @@ class RenkuJobExecutor(JobExecutor):
         if self._project_id is None:
             namespace = quote(self._namespace, safe="")
             slug = quote(self._slug, safe="")
-            project = self._call(
-                "GET", f"/namespaces/{namespace}/projects/{slug}", interactive=True
-            )
+            project = self._call("GET", f"/namespaces/{namespace}/projects/{slug}")
             self._project_id = project["id"]
         return self._project_id
 
@@ -342,7 +173,7 @@ class RenkuJobExecutor(JobExecutor):
             ]
         launcher_id = str(attrs["renku.launcher"])
         launcher = self._call(
-            "GET", f"/session_launchers/{quote(launcher_id, safe='')}", interactive=True
+            "GET", f"/session_launchers/{quote(launcher_id, safe='')}"
         )
         if launcher["project_id"] != self._project_identifier():
             raise InvalidJobException("The launcher belongs to another Renku project")
@@ -358,7 +189,6 @@ class RenkuJobExecutor(JobExecutor):
                 "job_command_override": argv[:1],
                 "job_args_override": argv[1:],
             },
-            interactive=True,
         )
         job._native_id = result["name"]
         self._set_job_status(job, self._status(result))

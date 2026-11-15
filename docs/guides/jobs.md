@@ -128,27 +128,6 @@ attaching. Once Hiraku has saved a terminal status, later checks read it from
 history. With PSI/J 0.9.11, use a project path without spaces so Slurm's
 generated batch script can write its auxiliary files.
 
-## Renku
-
-The `renku` executor talks directly to the Renku data services API.
-Login uses the OAuth2 device flow: Hiraku prints a URL
-and code on stderr, and tokens are cached (mode `0600`) in
-`~/.config/hiraku/renku-api-tokens.json` and refreshed automatically.
-
-Choose an existing launcher:
-
-```bash
-hiraku job submit --executor renku --executor-url https://renkulab.io/p/namespace/project \
-  --directory /path/to/remote/project --custom-attribute renku.launcher LAUNCHER_ID \
-  -- python train.py
-
-hiraku job status JOB_ID
-```
-
-!!! warning "Remote execution"
-    The launcher, command and training script must be present in the Renku environment.
-    Hiraku does not upload local code or change the launcher.
-
 ## Python
 
 ```python
@@ -186,6 +165,97 @@ code, and message; the CLI retains its detailed output. MCP `job_submit` returns
 a compact receipt with the ID, record ID, executor, and initial state; the full
 submission remains saved in project history.
 
+## Authentication
+
+Log in explicitly before using a remote executor. These commands work outside a
+Hiraku project:
+
+```bash
+# RunAI: browser login with PKCE; no user-created client ID or secret.
+hiraku auth login runai --url https://runai.example
+
+# On a remote server, open the printed URL locally and paste RunAI's code.
+hiraku auth login runai --url https://runai.example --remote
+
+# Renku: open the displayed URL and authorize the device code.
+hiraku auth login renku --url https://renkulab.io
+
+hiraku auth status runai --url https://runai.example
+hiraku auth logout runai --url https://runai.example
+```
+
+RunAI uses the public `runai-cli` OAuth client, the deployment's issuer, and its
+standard token endpoint. Local login listens only on `127.0.0.1:43121`; change the
+port with `--port`, or use SSH forwarding when the browser runs on another host.
+`--remote` uses RunAI's `/oauth-code` page, so no port forwarding is needed.
+Renku continues to use its OAuth device flow. `--timeout` bounds local callback
+and device authorization waits; RunAI's remote mode waits for code input, whose
+validity is bounded by the identity provider.
+
+Access and refresh tokens are cached in private files under
+`$XDG_CONFIG_HOME/hiraku/` (default `~/.config/hiraku/`). RunAI uses
+`runai-api-tokens.json`, scoped by deployment and client. Renku uses
+`renku-api-tokens.json`, preserving its existing issuer/client layout. Writes
+are atomic, and file locks serialize login, logout and token refresh across
+processes. Existing Renku sessions remain usable. Keep these files private;
+POSIX files readable by other users are rejected.
+
+Executors, including CLI and MCP submissions, **never prompt** or open a browser.
+They reuse valid tokens and refresh expired sessions silently. When no usable
+session remains, they return the relevant `hiraku auth login ...` command;
+background observers retain the last successful job status. Login happens only
+through the explicit CLI command. This changes Renku's previous on-demand
+submission login behavior.
+
+`auth status` reports local cache state, expiry and refresh-token availability
+without contacting the provider or printing tokens. `auth logout` removes only
+that cached session locally; it does not revoke tokens at the provider, delete
+jobs, or remove separately configured RunAI access keys. Other processes reread
+the cache on subsequent requests. A session can remain usable until expiry if a
+provider revokes it without notifying Hiraku.
+
+Python callers can use `from hiraku.auth import get_auth`, then
+`get_auth("runai", url).login(remote=True)`, `.status()`, `.logout()`, or `.token()`.
+The factory performs no network access or prompting; `.token()` is always
+noninteractive. RunAI access keys remain an optional automation mechanism,
+described below, and take precedence when explicitly configured.
+
+## Renku
+
+The `renku` executor talks directly to the Renku data services API and needs no
+`rnk` installation. First run `hiraku auth login renku --url https://HOST`.
+Login uses the OAuth2 device flow: Hiraku prints a URL and code on stderr.
+Tokens are cached (mode `0600`) in
+`~/.config/hiraku/renku-api-tokens.json` and refreshed automatically. Cached tokens
+are separated by identity-provider issuer and OAuth client ID.
+
+Choose an existing launcher:
+
+```bash
+hiraku job submit --executor renku --executor-url https://renkulab.io/p/namespace/project \
+  --directory /path/to/remote/project --custom-attribute renku.launcher LAUNCHER_ID \
+  -- python train.py
+hiraku job status JOB_ID --json
+```
+
+The executor URL identifies the deployment and project. Attachment and
+cancellation reject sessions belonging to another project. The launcher supplies
+its image, mounts, environment, and resources; Hiraku does not upload local code
+or change the launcher. Renku wraps commands for code-built launchers itself.
+`RENKU_OIDC_ISSUER` (default `https://HOST/auth/realms/Renku`) and
+`RENKU_CLIENT_ID` (default `renku-cli`) override the identity provider and the
+device-flow client.
+
+The executor observes Renku states through the API and reports final PSI/J
+status for submitted and attached jobs. Process exit codes are not exposed, so
+`exit_code` remains unset, including for failed jobs. Missing jobs and
+observation errors never imply completion. Cancellation checks remote status
+first and skips finished jobs. A job can still finish between that check and
+the hibernation request. Cancelling hibernates the session
+rather than deleting it, retaining logs until Renku culls it; finished jobs are
+left unchanged. PSI/J resource requests, stream redirection, and launch hooks
+are unsupported by this adapter.
+
 ## RunAI
 
 The `runai` executor uses the RunAI HTTPS API to submit single-container **training**
@@ -193,7 +263,12 @@ workloads. It does not need the RunAI CLI and does not execute commands in exist
 interactive workspaces. The executor URL selects a control plane, cluster and
 project; cluster/project values may be names or IDs.
 
-Create a user access key or a service account with access to the target project.
+For normal interactive use, first run
+`hiraku auth login runai --url https://runai.example` (add `--remote` on a server).
+The executor uses that session and refreshes it without prompting.
+
+For unattended automation, create a user access key or a service account with
+access to the target project.
 Provide `RUNAI_CLIENT_ID` and `RUNAI_CLIENT_SECRET` in the submitting process's
 environment. Alternatively, store credentials outside the project in
 `$XDG_CONFIG_HOME/hiraku/runai-credentials.json` (default
@@ -210,9 +285,9 @@ environment. Alternatively, store credentials outside the project in
 
 On POSIX the file must be private (`chmod 600`). Both environment variables must
 be supplied together and take precedence over the file. File entries are scoped
-to the control-plane origin, without a trailing slash. Tokens are obtained from
+to the control-plane origin, without a trailing slash. Access-key tokens come from
 `POST /api/v1/token`, kept only in memory and renewed automatically. Authentication
-failures trigger at most one token renewal and retry. Other submission failures
+rejections (HTTP 401) trigger at most one token renewal and retry. Other failures
 are not retried: check the workload named in the error before submitting again.
 Keep access credentials out of custom attributes, command arguments and job
 environment additions, since those values are retained in history.

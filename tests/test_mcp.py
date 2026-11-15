@@ -79,6 +79,43 @@ def test_runai_submit_and_status_through_mcp(tmp_path: Path, monkeypatch) -> Non
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("executor,url,attrs", [
+    ("runai", "https://runai.example?cluster=compute&project=research",
+     {"runai.image": "image:tag"}),
+    ("renku", "https://renku.example/p/ns/project", {"renku.launcher": "launcher"}),
+])
+def test_remote_mcp_submission_never_prompts(
+    tmp_path, monkeypatch, executor, url, attrs
+):
+    from hiraku import auth
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "private-config"))
+    for key in ("RUNAI_CLIENT_ID", "RUNAI_CLIENT_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        auth, "_request_json", lambda *a, **k: pytest.fail("No login request")
+    )
+    project = Project.create(
+        tmp_path / "project", install_skill=False, install_mcp=False
+    )
+    server = create_server(project)
+
+    async def exercise():
+        with pytest.raises(ToolError, match=f"hiraku auth login {executor}"):
+            await server.call_tool(
+                "job_submit",
+                {"request": {
+                    "executor": executor,
+                    "executor_url": url,
+                    "command": ["python", "train.py"],
+                    "custom_attributes": attrs,
+                }},
+            )
+
+    asyncio.run(exercise())
+    assert not (project.root / ".hiraku/jobs").exists()
+
+
 def test_registration_exposes_described_tools(tmp_path: Path, monkeypatch) -> None:
     from mcp.server.mcpserver import MCPServer
 

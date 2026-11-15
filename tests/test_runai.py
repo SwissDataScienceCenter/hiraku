@@ -1,5 +1,4 @@
 import io
-import json
 from datetime import timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -317,60 +316,6 @@ def test_observation_failure_does_not_invent_final_state(executor, monkeypatch):
     executor.attach(native, "W1")
     assert native.wait(timeout=timedelta(seconds=5)).state == psij.JobState.COMPLETED
     assert attempts >= 3
-
-
-def test_auth_reuses_and_renews_tokens(monkeypatch):
-    mod = module()
-    monkeypatch.setenv("RUNAI_CLIENT_ID", "client")
-    monkeypatch.setenv("RUNAI_CLIENT_SECRET", "secret")
-    calls = []
-    clock = [0]
-    monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
-
-    def request(url, **kwargs):
-        calls.append((url, kwargs))
-        return {"accessToken": f"token-{len(calls)}", "expiresIn": 300}
-
-    monkeypatch.setattr(mod, "_request_json", request)
-    auth = mod._Auth("https://runai.example")
-    assert auth.token() == auth.token() == "token-1"
-    clock[0] = 300
-    assert auth.token() == "token-2"
-    assert calls[0][1]["body"] == {
-        "grantType": "client_credentials",
-        "clientId": "client",
-        "clientSecret": "secret",
-    }
-
-
-def test_credentials_file_is_deployment_scoped_and_private(tmp_path):
-    path = tmp_path / "hiraku" / "runai-credentials.json"
-    path.parent.mkdir()
-    path.write_text(
-        json.dumps(
-            {
-                "https://runai.example": {
-                    "client_id": "client",
-                    "client_secret": "secret",
-                }
-            }
-        )
-    )
-    path.chmod(0o600)
-    assert (
-        module()._Auth("https://runai.example")._credentials()["clientId"] == "client"
-    )
-    with pytest.raises(psij.SubmitException, match="configure"):
-        module()._Auth("https://other.example")._credentials()
-    path.chmod(0o644)
-    with pytest.raises(psij.SubmitException, match="private"):
-        module()._Auth("https://runai.example")._credentials()
-
-
-def test_partial_env_credentials_fail_instead_of_mixing_sources(monkeypatch):
-    monkeypatch.setenv("RUNAI_CLIENT_ID", "client")
-    with pytest.raises(psij.SubmitException, match="both"):
-        module()._Auth("https://runai.example")._credentials()
 
 
 def test_401_renews_once_but_403_does_not(executor, monkeypatch):

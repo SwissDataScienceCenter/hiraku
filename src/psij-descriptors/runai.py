@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import shlex
 import time
 import weakref
-from pathlib import Path
 from threading import Lock, Thread
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -26,6 +24,9 @@ from psij import (
     SubmitException,
 )
 from psij.descriptor import Descriptor
+
+from hiraku.auth import RunAIAuth
+from hiraku.errors import AuthenticationError
 
 logger = logging.getLogger(__name__)
 HTTP_TIMEOUT = 20
@@ -74,66 +75,6 @@ def _request_json(
         raise SubmitException("RunAI returned invalid JSON") from None
 
 
-class _Auth:
-    """Exchange access-key credentials; keep short-lived tokens only in memory."""
-
-    def __init__(self, base_url: str) -> None:
-        self.base_url = base_url
-        self._token: str | None = None
-        self._expires_at = 0.0
-        self._lock = Lock()
-
-    def _credentials(self) -> dict[str, str]:
-        client_id = os.environ.get("RUNAI_CLIENT_ID")
-        secret = os.environ.get("RUNAI_CLIENT_SECRET")
-        if client_id or secret:
-            if not client_id or not secret:
-                raise SubmitException(
-                    "Set both RUNAI_CLIENT_ID and RUNAI_CLIENT_SECRET"
-                )
-            return {"clientId": client_id, "clientSecret": secret}
-        root = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        path = Path(root) / "hiraku" / "runai-credentials.json"
-        try:
-            if os.name == "posix" and path.stat().st_mode & 0o077:
-                raise SubmitException(f"RunAI credential file must be private: {path}")
-            entry = json.loads(path.read_text())[self.base_url]
-            if not all(
-                isinstance(entry[k], str) and entry[k]
-                for k in ("client_id", "client_secret")
-            ):
-                raise ValueError
-            return {
-                "clientId": entry["client_id"],
-                "clientSecret": entry["client_secret"],
-            }
-        except (OSError, ValueError, KeyError, TypeError):
-            raise SubmitException(
-                "Set RUNAI_CLIENT_ID and RUNAI_CLIENT_SECRET or configure "
-                f"{path} for {self.base_url}"
-            ) from None
-
-    def token(self, *, renew: bool = False) -> str:
-        with self._lock:
-            if not renew and self._token and time.monotonic() < self._expires_at:
-                return self._token
-            response = _request_json(
-                f"{self.base_url}/api/v1/token",
-                method="POST",
-                body={"grantType": "client_credentials", **self._credentials()},
-            )
-            try:
-                token = response["accessToken"]
-                lifetime = float(response.get("expiresIn", 60))
-                if not isinstance(token, str) or not token or lifetime <= 0:
-                    raise ValueError
-            except (KeyError, TypeError, ValueError):
-                raise SubmitException("RunAI token response is invalid") from None
-            self._token = token
-            self._expires_at = time.monotonic() + max(0, lifetime - 30)
-            return token
-
-
 class RunAIJobExecutor(JobExecutor):
     """API-only training executor; URL query selects cluster and project names/IDs."""
 
@@ -162,25 +103,28 @@ class RunAIJobExecutor(JobExecutor):
         self._project = query["project"][0]
         self._target_ids: tuple[str, str] | None = None
         self._target_lock = Lock()
-        self._auth = _Auth(self._base_url)
+        self._auth = RunAIAuth(self._base_url)
         super().__init__(url, config or JobExecutorConfig())
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
-        token = self._auth.token()
         try:
+            token = self._auth.token()
+            try:
+                return _request_json(
+                    self._base_url + path, method=method, token=token, body=body
+                )
+            except _APIError as exc:
+                if exc.code != 401:
+                    raise
+            # Retry explicit authentication rejection, never a timeout/5xx POST.
             return _request_json(
-                self._base_url + path, method=method, token=token, body=body
+                self._base_url + path,
+                method=method,
+                token=self._auth.token(renew=True),
+                body=body,
             )
-        except _APIError as exc:
-            if exc.code != 401:
-                raise
-        # Only retry an explicit authentication rejection, never a timeout/5xx POST.
-        return _request_json(
-            self._base_url + path,
-            method=method,
-            token=self._auth.token(renew=True),
-            body=body,
-        )
+        except AuthenticationError as exc:
+            raise SubmitException(str(exc)) from None
 
     def _pages(self, path: str, key: str, filters: list[str] | None = None) -> list:
         items, offset = [], 0
