@@ -77,6 +77,7 @@ def test_bundled_views_place_all_interactive_cells() -> None:
     assert placed <= set(named)
     assert placed == {
         "refresh_control",
+        "research_chart",
         "record_details",
         "record_header",
         "record_files",
