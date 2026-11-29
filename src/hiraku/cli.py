@@ -1084,6 +1084,8 @@ def dashboard_list(state: CLIContext) -> None:
 
 @dashboard_command.command("serve")
 @click.argument("name", required=False)
+@click.option("--host", help="Bind address (default: 127.0.0.1).")
+@click.option("--base-url", help="URL path prefix when serving behind a proxy.")
 @click.option("--leaderboard", "leaderboard_name", help="Initial leaderboard.")
 @click.option("--record", "record_id", help="Initial record.")
 @click.option("--port", type=click.IntRange(1, 65535), help="Server port.")

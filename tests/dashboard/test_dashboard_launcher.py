@@ -62,6 +62,16 @@ def test_build_command_leaves_automatic_port_selection_to_marimo(edit: bool) -> 
     assert "--port" not in command
     assert command[3] == ("edit" if edit else "run")
     assert command[command.index("--host") + 1] == "127.0.0.1"
+    assert "--base-url" not in command
+
+
+def test_build_command_supports_reverse_proxy() -> None:
+    command = launcher.build_command(
+        "python", Path("app.py"), host="0.0.0.0", base_url="/sessions/dashboard"
+    )
+
+    assert command[command.index("--host") + 1] == "0.0.0.0"
+    assert command[command.index("--base-url") + 1] == "/sessions/dashboard"
 
 
 def test_bundled_views_place_all_interactive_cells() -> None:
@@ -249,6 +259,10 @@ def test_dashboard_cli_forwards_options(
             "serve",
             "--record",
             "a",
+            "--host",
+            "0.0.0.0",
+            "--base-url",
+            "/sessions/dashboard",
             "--port",
             "9000",
             "--no-browser",
@@ -262,6 +276,8 @@ def test_dashboard_cli_forwards_options(
         "name": None,
         "leaderboard_name": None,
         "record_id": "a",
+        "host": "0.0.0.0",
+        "base_url": "/sessions/dashboard",
         "port": 9000,
         "no_browser": True,
         "include_code": True,

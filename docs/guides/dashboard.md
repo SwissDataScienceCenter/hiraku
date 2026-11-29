@@ -33,6 +33,8 @@ parameters, or run provenance.
 | --- | --- |
 | `--record ID`, `--leaderboard NAME` | Select the initial record or leaderboard. |
 | `--port PORT` | Use a specific port. By default, Marimo picks a free port. |
+| `--host ADDRESS` | Bind to a specific address. The default is `127.0.0.1`. |
+| `--base-url PATH` | Serve under a proxy path such as `/sessions/dashboard`. |
 | `--no-browser` | Print the local URL without opening a browser. |
 | `--watch` | Reload when the notebook file changes. |
 | `--include-code` | Make read-only cell source available from Marimo’s menu. |
