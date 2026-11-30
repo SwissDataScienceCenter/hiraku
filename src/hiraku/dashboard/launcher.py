@@ -98,13 +98,15 @@ def build_command(
     python: str,
     notebook: Path,
     *,
+    host: str | None = None,
+    base_url: str | None = None,
     port: int | None = None,
     no_browser: bool = False,
     edit: bool = False,
     include_code: bool = False,
     watch: bool = False,
 ) -> list[str]:
-    """Return the marimo command serving ``notebook`` on localhost.
+    """Return the marimo command serving ``notebook``.
 
     The app runs without a token; the notebook editor executes arbitrary code,
     so it keeps marimo's access token. ``include_code`` only affects the app,
@@ -112,7 +114,9 @@ def build_command(
     a free port automatically.
     """
     command = [python, "-m", "marimo", "edit" if edit else "run"]
-    command.extend(["--host", DEFAULT_HOST])
+    command.extend(["--host", DEFAULT_HOST if host is None else host])
+    if base_url is not None:
+        command.extend(["--base-url", base_url])
     if port is not None:
         command.extend(["--port", str(port)])
     if edit or watch:
@@ -133,6 +137,8 @@ def serve_dashboard(
     name: str | None = None,
     record_id: str | None = None,
     leaderboard_name: str | None = None,
+    host: str | None = None,
+    base_url: str | None = None,
     port: int | None = None,
     no_browser: bool = False,
     edit: bool = False,
@@ -173,6 +179,8 @@ def serve_dashboard(
         command = build_command(
             sys.executable,
             notebook,
+            host=host,
+            base_url=base_url,
             port=port,
             no_browser=no_browser,
             edit=edit,
