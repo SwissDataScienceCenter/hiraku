@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -16,6 +17,7 @@ from hiraku.dashboard.data import (
     metric_names,
     plot_frame,
     record_rows,
+    research_tree,
     run_rows,
     run_text,
     safe_url,
@@ -334,3 +336,216 @@ def test_plot_frame_numbers_runs_and_skips_unusable_values(
 )
 def test_safe_url(url: str | None, expected: str | None) -> None:
     assert safe_url(url) == expected
+
+
+@pytest.fixture
+def research(tmp_path: Path) -> Project:
+    return Project.create(tmp_path, install_skill=False)
+
+
+def _states(records: list[Record], runs_df: pd.DataFrame | None = None) -> dict:
+    runs_df = arrow_frame([], RUN_COLUMNS) if runs_df is None else runs_df
+    nodes, _edges = research_tree(records, runs_df, "t")
+    return dict(zip(nodes["id"], nodes["state"], strict=True))
+
+
+def _research_records(project: Project) -> list[Record]:
+    vault = project.vault
+    vault.create("t", type="task")
+
+    def experiment(
+        record_id: str, parent: str, sequence: int, **fields: object
+    ) -> None:
+        vault.create(
+            record_id,
+            type="experiment",
+            parent_id=parent,
+            sequence=sequence,
+            summary=f"Experiment {record_id}",
+            **fields,
+        )
+
+    experiment("a", "t", 1)
+    experiment("b", "t", 2, commit="b" * 40)
+    experiment("c", "t", 3, commit="c" * 40, state="launched")
+    experiment("d", "t", 4, commit="d" * 40)
+    experiment("e", "t", 5, commit="e" * 40, verdict="supports", triage="stop")
+    experiment("f", "t", 6, verdict="refutes", triage="follow-up")
+    experiment("g", "f", 1, verdict="inconclusive")
+    experiment("h", "t", 7, verdict="supports", triage="follow-up")
+    return vault.list()
+
+
+def test_research_tree_states_follow_the_evidence_on_records(research) -> None:
+    records = _research_records(research)
+    runs_df = arrow_frame(
+        [
+            # A run at another commit does not count for b.
+            {"run": "r0", "record": "b", "commit": "0" * 40, "metric.loss": 0.9},
+            {"run": "r1", "record": "d", "commit": "d" * 40, "metric.loss": 0.5},
+        ],
+        RUN_COLUMNS,
+    )
+
+    assert _states(records, runs_df) == {
+        "t": "task",
+        "a": "to implement",
+        "b": "to launch",
+        "c": "running",
+        "d": "to analyze",
+        "e": "supports",
+        "f": "refutes",
+        "g": "to triage",
+        "h": "to design follow-ups",
+    }
+
+
+def test_research_tree_shows_only_experiments_and_tolerates_bad_sequences(
+    research,
+) -> None:
+    # Only experiments are steps of the study, as in the research workflow, and a
+    # hand-edited sequence must not break the chart.
+    vault = research.vault
+    vault.create("t", type="task")
+    vault.create("a", type="experiment", parent_id="t", sequence="1a")
+    vault.create("b", type="experiment", parent_id="t", sequence=2)
+    vault.create("notes", type="context", parent_id="t")
+
+    assert set(_states(vault.list())) == {"t", "a", "b"}
+
+
+def test_research_tree_shows_review_exits_disputes_and_acceptance(
+    research,
+) -> None:
+    vault = research.vault
+    vault.create(
+        "t",
+        type="task",
+        acceptance={"outcome": "accept_with_caveats", "caveats": ["one seed"]},
+    )
+    reviews = [{"kind": "design"}]
+
+    def experiment(record_id: str, sequence: int, **fields: object) -> None:
+        vault.create(
+            record_id,
+            type="experiment",
+            parent_id="t",
+            sequence=sequence,
+            reviews=reviews,
+            **fields,
+        )
+
+    experiment("fix", 1, fixing={"kind": "code", "findings": []})
+    experiment("meta", 2, meta_pending={"kind": "result", "findings": []})
+    experiment("ask", 3, researcher={"stage": "design", "reason": "finding"})
+    experiment("code", 4, commit="c" * 40, state="implemented")
+    experiment(
+        "approved", 5, commit="a" * 40, state="implemented", code_review="a" * 40
+    )
+    experiment("result", 6, verdict="supports", state="analyzed", commit="9" * 40)
+    experiment(
+        "ruled",
+        7,
+        verdict="inconclusive",
+        state="analyzed",
+        result_review="not needed",
+        triage="stop",
+        disputed=True,
+        limitations=[{"id": "result-1.1", "claim": "One seed."}],
+    )
+    experiment(
+        "provisional",
+        8,
+        verdict="supports",
+        state="analyzed",
+        commit="8" * 40,
+        result_review="failed",
+        triage="stop",
+        review_failed={"stage": "result", "reason": "x", "findings": []},
+    )
+
+    nodes, _edges = research_tree(vault.list(), arrow_frame([], RUN_COLUMNS), "t")
+
+    rows = nodes.set_index("id")
+    assert rows["state"].to_dict() == {
+        "t": "task",
+        "fix": "fixing",
+        "meta": "meta review",
+        "ask": "needs researcher",
+        "code": "to review",
+        "approved": "to launch",
+        "result": "to review",
+        "ruled": "inconclusive",
+        "provisional": "supports",
+    }
+    assert rows.loc["ruled", "disputed"]
+    assert not rows.loc["fix", "disputed"]
+    assert rows.loc["ruled", "note"] == "1 limitation(s)"
+    assert rows.loc["provisional", "note"] == "Review failed (result)"
+    assert rows.loc["t", "note"] == "Acceptance: accept_with_caveats"
+
+
+def test_research_tree_shows_only_the_reviews_a_study_runs(research) -> None:
+    # A person's study (`person`) has no reviews on its records: nothing is to review.
+    vault = research.vault
+    vault.create("t", type="task")
+    implemented = {"commit": "a" * 40, "state": "implemented"}
+    for record_id, stages in (
+        ("result_only", ["result"]),
+        ("with_code", ["code"]),
+        ("person", None),
+    ):
+        reviews = {"review_stages": stages} if stages else {}
+        vault.create(
+            record_id, type="experiment", parent_id="t", **implemented, **reviews
+        )
+    vault.create(
+        "analyzed",
+        type="experiment",
+        parent_id="t",
+        verdict="supports",
+        state="analyzed",
+        review_stages=["code"],
+    )
+
+    states = _states(vault.list())
+    assert states["result_only"] == "to launch"
+    assert states["with_code"] == "to review"
+    assert states["person"] == "to launch"
+    assert states["analyzed"] == "to triage"
+
+
+def test_research_tree_layout_places_parents_above_their_children(research) -> None:
+    records = _research_records(research)
+
+    nodes, edges = research_tree(records, arrow_frame([], RUN_COLUMNS), "t")
+
+    placed = nodes.set_index("id")
+    assert placed.loc["t", "y"] == 0
+    assert placed.loc["g", "y"] == 2
+    leaves = ["a", "b", "c", "d", "e", "g", "h"]
+    xs = [placed.loc[leaf, "x"] for leaf in leaves]
+    assert xs == sorted(xs) and len(set(xs)) == len(xs)
+    assert placed.loc["f", "x"] == placed.loc["g", "x"]
+    assert placed.loc["t", "x"] == (placed.loc["a", "x"] + placed.loc["h", "x"]) / 2
+    assert len(edges) == len(nodes) - 1
+    assert placed.loc["a", "summary"] == "Experiment a"
+    assert placed.loc["b", "commit"] == "bbbbbbb"
+
+
+def test_research_tree_handles_unknown_tasks_and_parent_cycles(research) -> None:
+    vault = research.vault
+    vault.create("t", type="task")
+    vault.create("x", type="experiment", parent_id="t")
+    vault.create("y", type="experiment", parent_id="x")
+    cyclic = vault.load("x")
+    cyclic.parent_id = "y"
+    vault.save(cyclic, overwrite=True)
+    records = vault.list()
+    runs_df = arrow_frame([], RUN_COLUMNS)
+
+    empty_nodes, empty_edges = research_tree(records, runs_df, "missing")
+    nodes, _edges = research_tree(records, runs_df, "t")
+
+    assert empty_nodes.empty and empty_edges.empty
+    assert list(nodes["id"]) == ["t"]

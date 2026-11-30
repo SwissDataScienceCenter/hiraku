@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from hiraku.dashboard.data import research_tree
 from hiraku.project import Project
 
 pytest.importorskip("marimo")
@@ -171,9 +172,15 @@ def test_clicking_plot_point_selects_run_and_record(project, monkeypatch):
         charts.append(chart)
         return chart
 
+    def plot_chart():
+        # The research tree is also an Altair chart; pick the leaderboard plot.
+        return next(
+            item for item in reversed(charts) if "picked_run" in str(item._spec)
+        )
+
     monkeypatch.setattr(mo.ui, "altair_chart", capture_chart)
     _, initial = app.run()
-    chart = charts[-1]
+    chart = plot_chart()
     assert chart.text in initial["plot_view"].text
     color = chart._spec["layer"][1]["encoding"]["color"]
     assert color["condition"]["test"] == "(datum.record === 'root/a/a')"
@@ -181,7 +188,7 @@ def test_clicking_plot_point_selects_run_and_record(project, monkeypatch):
     chart._update({"picked_run": {"run": ["r1"]}})
     assert initial["get_selection"]() == "run:r1"
     _rerun(app, initial)
-    size = charts[-1]._spec["layer"][1]["encoding"]["size"]
+    size = plot_chart()._spec["layer"][1]["encoding"]["size"]
     assert size["condition"]["test"] == "(datum.run === 'r1')"
     assert size["condition"]["value"] > size["value"]
 
@@ -385,3 +392,30 @@ def test_tracking_errors_preserve_record_navigation(project, monkeypatch, failur
         assert definitions["leaderboard"] is None
     rendered = "\n".join(getattr(output, "text", "") for output in outputs)
     assert "Leaderboard unavailable" in rendered
+
+
+def test_research_tree_shows_the_experiments_of_a_task(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = project.vault.load("root/root")
+    project.vault.create(
+        "root/exp",
+        type="experiment",
+        parent_id=root.id,
+        summary="Try a smaller model",
+        commit="a" * 40,
+        state="launched",
+    )
+    monkeypatch.setenv("HIRAKU_PROJECT_ROOT", str(project.root))
+    from hiraku.resources.dashboards.dashboard.app import app
+
+    _outputs, definitions = app.run()
+
+    assert "root/root" in definitions["research_task"].options
+    assert definitions["research_graph"] is not None
+    nodes, _edges = research_tree(
+        definitions["records"], definitions["runs_df"], "root/root"
+    )
+    states = dict(zip(nodes["id"], nodes["state"], strict=True))
+    assert states["root/root"] == "task"
+    assert states["root/exp"] == "running"
