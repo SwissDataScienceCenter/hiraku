@@ -111,6 +111,37 @@ Code diffs are inlined for an executor that reviews code. Calls run while
 `workflow start` or `workflow resume` is in progress, so a slow endpoint makes
 those commands wait.
 
+## Run a study without the harness
+
+Steps answered by an executor never pause the graph, so `workflow start` and
+`workflow resume` advance until a step needs a person or the harness. The
+research workflow can also launch experiments and wait for them itself: with a
+`jobs` argument, Hiraku creates a Git worktree of each experiment's commit under
+`.hiraku/worktrees/<workflow-session-id>/`, submits the command from it with the
+given PSI/J executor, and waits with `wait_for_submissions()`. An experiment whose
+jobs end without a run with metrics is sent back to be fixed, as when the harness
+reports a failure. The command runs in the worktree, so its tracking destination
+must not depend on the working directory: use a tracking server or an absolute
+path.
+
+```json
+{
+  "jobs": {"executor": "slurm", "custom_attributes": {"slurm.account": "my-account"}}
+}
+```
+
+To keep a study running after you close your session, submit the workflow
+itself as a job and follow it with `workflow status`:
+
+```bash
+hiraku job submit -- hiraku workflow start research --arguments-file study.json
+```
+
+The research workflow also ships `studio.py`, which exposes its graph to
+`langgraph dev` so that LangGraph Studio can show it while you develop. The
+development server keeps its own checkpoints, so studies started there are not
+visible to `hiraku workflow`.
+
 ## Define a workflow
 
 Create `hiraku/workflows/greet/workflow.md`:

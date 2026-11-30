@@ -9,10 +9,12 @@ import shlex
 import shutil
 import subprocess
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 import frontmatter
+import psij
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
@@ -20,6 +22,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
+from hiraku import job as hiraku_job
 from hiraku.errors import HirakuError, RecordNotFoundError, ValidationError
 from hiraku.git import GitRepository
 from hiraku.job import Submission, validate_command
@@ -128,6 +131,8 @@ class ResearchState(TypedDict, total=False):
     agents: dict[str, str]
     # Executors that answer steps outside the harness, by step.
     executors: dict[str, dict[str, Any]]
+    # How Hiraku submits and waits for experiment jobs itself, if it does.
+    jobs: dict[str, Any] | None
     step: str
     feedback: str
     final: str
@@ -135,6 +140,28 @@ class ResearchState(TypedDict, total=False):
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class JobRunner(_Strict):
+    """How Hiraku launches experiments and waits for them, without the harness."""
+
+    executor: str = Field(
+        default="local-detached",
+        min_length=1,
+        description="PSI/J executor, e.g. `local-detached` or `slurm`.",
+    )
+    url: str | None = Field(default=None, description="Executor URL, if it needs one.")
+    launcher: str | None = Field(default=None, description="PSI/J launcher name.")
+    custom_attributes: dict[str, str] = Field(
+        default_factory=dict,
+        description="Executor-specific PSI/J attributes, e.g. `slurm.account`.",
+    )
+    wait_timeout: float | None = Field(
+        default=None,
+        gt=0,
+        description="Seconds to wait for a job before checking the study again; "
+        "omit to wait until a job ends.",
+    )
 
 
 class ResearchInput(_Strict):
@@ -185,6 +212,13 @@ class ResearchInput(_Strict):
         "OpenAI-compatible chat endpoint; the others go to the harness as before. "
         f"Allowed steps: {', '.join(EXTERNAL_STEPS)}. A step whose executor fails "
         "is handed back to the harness.",
+    )
+
+    jobs: JobRunner | None = Field(
+        default=None,
+        description="Let Hiraku launch each experiment as a job from a Git "
+        "worktree of its commit and wait for it, instead of the harness. The "
+        "command's tracking destination must not depend on the working directory.",
     )
 
     @model_validator(mode="after")
@@ -493,6 +527,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                     step: executor.model_dump()
                     for step, executor in arguments.executors.items()
                 },
+                "jobs": arguments.jobs.model_dump() if arguments.jobs else None,
                 "feedback": "",
             },
             goto="select",
@@ -697,6 +732,15 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def launch(state: ResearchState) -> Command[Literal["launch", "select"]]:
         experiment = project.vault.load(state["current"])
+        if state.get("jobs"):
+            runner = JobRunner.model_validate(state["jobs"])
+            error = _submit(experiment, state["command"], runner, project)
+            if error:
+                _failed(experiment.id, error, state, project)
+            else:
+                experiment.state = "launched"
+                project.vault.save(experiment, overwrite=True)
+            return Command(update={"feedback": ""}, goto="select")
         command = state["command"]
         rendered = shlex.join(
             ["hiraku", "run", "--record", experiment.id, "--", *command]
@@ -742,6 +786,43 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             }
 
         waiting = [item for item in _tree(state, project) if item["step"] == "waiting"]
+        if state.get("jobs"):
+            runner = JobRunner.model_validate(state["jobs"])
+            submissions = {
+                item["id"]: Submission.list(project, record_id=item["id"])
+                for item in waiting
+            }
+            # An experiment whose jobs have all ended without a run with metrics
+            # failed to run; the others wait for their jobs.
+            ended = [
+                item["id"]
+                for item in waiting
+                if all(entry.status.final for entry in submissions[item["id"]])
+            ]
+            if ended:
+                stray = left_out(waiting)
+                for record_id in ended:
+                    _failed(
+                        record_id,
+                        _no_run(submissions[record_id], stray.get(record_id, [])),
+                        state,
+                        project,
+                    )
+                return Command(update={"feedback": ""}, goto="select")
+            pending = [
+                entry
+                for entries in submissions.values()
+                for entry in entries
+                if not entry.status.final
+            ]
+            timeout = runner.wait_timeout
+            hiraku_job.wait_for_submissions(
+                pending,
+                project=project,
+                any_final=True,
+                timeout=None if timeout is None else timedelta(seconds=timeout),
+            )
+            return Command(update={"feedback": ""}, goto="select")
         response = ask(
             state,
             "Wait",
@@ -1375,11 +1456,105 @@ def _external_payload(payload: dict[str, Any], project: Project) -> dict[str, An
     return {**payload, "data": {**data, "diff": command, "diff_text": text}}
 
 
+def _session() -> str:
+    """The workflow session (LangGraph thread) this node runs in."""
+    configurable = get_config().get("configurable", {})
+    return str(configurable.get("thread_id") or "session")
+
+
 def _executor_dir(project: Project) -> Path:
     """Where this workflow session keeps its executor logs and outcomes."""
-    configurable = get_config().get("configurable", {})
-    session = str(configurable.get("thread_id") or "session")
-    return project.root / ".hiraku" / "executors" / session
+    return project.root / ".hiraku" / "executors" / _session()
+
+
+def _submit(
+    experiment: Record, command: list[str], runner: JobRunner, project: Project
+) -> str:
+    """Submit the experiment's command from a worktree of its commit.
+
+    Returns why the submission failed, or an empty string.
+    """
+    commit = str(experiment.commit)
+    try:
+        directory = _worktree(project, experiment.id, commit)
+        job = hiraku_job.prepare_job(
+            command,
+            project=project,
+            record_id=experiment.id,
+            directory=directory,
+            launcher=runner.launcher,
+            attributes=psij.JobAttributes(
+                custom_attributes=dict(runner.custom_attributes)
+            )
+            if runner.custom_attributes
+            else None,
+        )
+        hiraku_job.submit_job(
+            job, project=project, executor=runner.executor, url=runner.url
+        )
+    except subprocess.CalledProcessError as exc:
+        return f"Creating a worktree of {commit[:12]} failed: {exc.stderr.strip()}"
+    except (
+        HirakuError,
+        OSError,
+        ValueError,
+        psij.SubmitException,
+        psij.InvalidJobException,
+    ) as exc:
+        return f"Submitting the job failed: {exc}"
+    return ""
+
+
+def _worktree(project: Project, record_id: str, commit: str) -> Path:
+    """A Git worktree of `commit` for this session and experiment.
+
+    Each commit gets its own worktree, so a fixed experiment never runs in the
+    checkout of an earlier commit, and the person's checkout is left alone.
+    Returns the directory inside it that corresponds to the project root.
+    """
+    git = ["git", "-C", str(project.root)]
+    top = Path(
+        subprocess.run(
+            [*git, "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    )
+    name = f"{record_id.replace('/', '-')}-{commit[:12]}"
+    path = project.root / ".hiraku" / "worktrees" / _session() / name
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [*git, "worktree", "add", "--detach", str(path), commit],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    return path / project.root.resolve().relative_to(top.resolve())
+
+
+def _no_run(submissions: list[Submission], stray: list[dict[str, Any]]) -> str:
+    """Why an experiment whose jobs all ended has no run with metrics."""
+    if not submissions:
+        reason = "No job was submitted for this experiment."
+    else:
+        latest = submissions[0]
+        reason = (
+            f"Job {latest.id} ended {latest.status.state} (exit code "
+            f"{latest.status.exit_code}) without a run with metrics at the "
+            "experiment's commit."
+        )
+    unrecorded = [run["run_id"] for run in stray if not run["commit"]]
+    earlier = [run["run_id"] for run in stray if run["commit"]]
+    if unrecorded:
+        reason += (
+            f" Runs without a commit were left out ({', '.join(unrecorded)}): "
+            "the command must record the commit it runs at."
+        )
+    if earlier:
+        reason += f" Runs of other commits were ignored ({', '.join(earlier)})."
+    return reason
 
 
 def _role_clash(agents: dict[str, str] | None, role: str, agent: str) -> str:

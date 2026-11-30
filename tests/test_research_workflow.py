@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1237,3 +1238,74 @@ def test_executors_are_limited_to_steps_without_tools_or_approval(
     project = _project()
     with pytest.raises(Exception, match=message):
         _start(project, task="task", **arguments)
+
+
+# Jobs launched and awaited by Hiraku
+
+
+def _job_command(project: Project, *, loss: str | None = "0.5") -> list[str]:
+    """A command that records one run of the commit it runs at, or fails."""
+    if loss is None:
+        return [sys.executable, "-c", "raise SystemExit(3)"]
+    runs = project.root / "runs.csv"
+    script = (
+        "import os, subprocess\n"
+        "commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True)\n"
+        f"with open({str(runs)!r}, 'a') as file:\n"
+        "    record = os.environ['HIRAKU_RECORD_ID']\n"
+        f"    file.write(f'run-1,{{record}},{{commit.strip()}},{loss}\\n')\n"
+    )
+    return [sys.executable, "-c", script]
+
+
+def _job_study(*, loss: str | None = "0.5") -> tuple[Project, str]:
+    project = _project()
+    _write_runs(project)
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        reviews=["acceptance"],
+        command=_job_command(project, loss=loss),
+        jobs={"executor": "local-detached", "wait_timeout": 60.0},
+    )
+    session = started["workflow_session_id"]
+    _design(project, session)
+    return project, session
+
+
+def test_hiraku_launches_and_waits_for_the_experiment_job(
+    runner: CliRunner,
+) -> None:
+    project, session = _job_study()
+    response, sha = _implement(project, session, "baseline")
+    # Launch and wait ran without the harness; the job recorded its run.
+    assert _step(response) == "analyze"
+    assert _value(response)["data"]["runs"][0]["run_id"] == "run-1"
+    [job] = Submission.list(project, record_id="baseline")
+    assert job.status.state == "COMPLETED"
+    worktrees = project.root / ".hiraku" / "worktrees"
+    [worktree] = [path for path in worktrees.rglob("baseline-*") if path.is_dir()]
+    assert worktree.name == f"baseline-{sha[:12]}"
+
+
+def test_a_job_that_records_no_run_sends_the_experiment_back(
+    runner: CliRunner,
+) -> None:
+    project, session = _job_study(loss=None)
+    response, _ = _implement(project, session, "baseline")
+    assert _step(response) == "implement"
+    failure = _value(response)["data"]["failure"]
+    assert "ended FAILED (exit code 3)" in failure
+    assert project.vault.load("baseline").repairs == 1
+
+
+def test_studio_entry_point_exports_the_research_graph(runner: CliRunner) -> None:
+    from importlib.util import module_from_spec, spec_from_file_location
+
+    path = Path("hiraku/workflows/research/studio.py").resolve()
+    spec = spec_from_file_location("research_studio", path)
+    assert spec is not None and spec.loader is not None
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert "launch" in module.graph.get_graph().nodes

@@ -17,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `executors` argument assigns it to reviews, analysis, triage and the summary;
   calls are logged, and a step whose executor fails is handed back to the
   harness ([discussion #210](https://github.com/SwissDataScienceCenter/hiraku/discussions/210)).
+- Add a `jobs` argument to the research workflow: Hiraku submits each experiment
+  from a Git worktree of its commit with a PSI/J executor and waits for its jobs,
+  so launch and wait no longer need the harness. The workflow also ships
+  `studio.py` to show its graph in LangGraph Studio.
 
 ## [0.2.0] - 2026-11-27
 
