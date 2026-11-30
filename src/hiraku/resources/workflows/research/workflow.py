@@ -20,7 +20,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from hiraku.errors import HirakuError, RecordNotFoundError, ValidationError
 from hiraku.git import GitRepository
-from hiraku.job import validate_command
+from hiraku.job import Submission, validate_command
 from hiraku.markdown import Markdown
 from hiraku.project import Project
 from hiraku.record import Record
@@ -750,6 +750,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "Wait",
             {
                 "launched": waiting,
+                "jobs": {item["id"]: _jobs(item["id"], project) for item in waiting},
                 "runs_left_out": left_out,
                 "project_setup": _project_setup(project),
             },
@@ -813,7 +814,8 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 update={
                     "feedback": (
                         "No launched experiment has a run with metrics yet; "
-                        "check again later." + hint
+                        "wait for their jobs to end (`hiraku job wait`) before "
+                        "you check again." + hint
                     )
                 },
                 goto="wait",
@@ -2102,6 +2104,14 @@ def _left_out_runs(
         {"run_id": run.id, "commit": run.commit}
         for run in _all_runs(experiment, project, leaderboard=leaderboard)
         if run.metrics and run.commit != experiment.commit
+    ]
+
+
+def _jobs(record_id: str, project: Project) -> list[dict[str, Any]]:
+    """The record's submitted jobs, newest first, with their last saved state."""
+    return [
+        {"job_id": job.id, "state": job.status.state, "exit_code": job.status.exit_code}
+        for job in Submission.list(project, record_id=record_id)
     ]
 
 

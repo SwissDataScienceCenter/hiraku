@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from click.testing import CliRunner
 
 from hiraku.cli import main
+from hiraku.job import Status, Submission
 from hiraku.project import Project
 from hiraku.tracking.leaderboard import Leaderboard
 from hiraku.workflows.langgraph import resume_workflow as _resume_workflow
@@ -390,6 +393,42 @@ def test_only_the_result_and_the_study_are_reviewed_when_chosen(
     assert _step(accepting) == "acceptance_review"
     experiment = project.vault.load("baseline")
     assert [item["kind"] for item in experiment.reviews] == ["result"]
+
+
+def _save_job(project: Project, record_id: str, state: str, minute: int) -> str:
+    when = datetime(2026, 11, 30, 10, minute, tzinfo=UTC)
+    status = Status(state=state, time=None, exit_code=None, message=None, metadata=None)
+    entry = Submission(
+        id=str(uuid4()),
+        record_id=record_id,
+        submitted_at=when,
+        observed_at=when,
+        executor="local-detached",
+        executor_url=None,
+        executor_work_directory=".",
+        native_id="1",
+        spec={"executable": "python"},
+        status=status,
+    )
+    entry.save(project)
+    return entry.id
+
+
+def test_wait_lists_the_jobs_to_wait_for(runner: CliRunner) -> None:
+    # The agent blocks on `hiraku job wait` instead of polling turn after turn.
+    project, session, _ = _autonomous_study(reviews=[])
+    _design(project, session)
+    _implement(project, session, "baseline")
+    earlier = _save_job(project, "baseline", "COMPLETED", 1)
+    latest = _save_job(project, "baseline", "QUEUED", 2)
+    _save_job(project, "other", "QUEUED", 3)
+    waiting = resume_workflow(session, {"event": "launched"}, project=project)
+    jobs = _value(waiting)["data"]["jobs"]
+    assert {key: [job["job_id"] for job in value] for key, value in jobs.items()} == {
+        "baseline": [latest, earlier]
+    }
+    pending = resume_workflow(session, {"event": "checked"}, project=project)
+    assert "hiraku job wait" in _value(pending)["feedback"]
 
 
 def test_wait_names_runs_that_do_not_carry_the_experiment_commit(

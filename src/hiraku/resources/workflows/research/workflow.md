@@ -79,11 +79,12 @@ record ID and the error.
 ## Wait
 
 The experiments in the data are launched and have no run with metrics yet.
-Check their jobs and runs as `project_setup` in the data describes, for example
-with `hiraku job status <job-id>` and `hiraku leaderboard runs --record <id>`.
-Send
-`checked` when a run has finished; Hiraku answers not ready until a run has
-metrics. `runs_left_out` lists runs of an experiment that have metrics but not
+`jobs` lists each experiment's submitted jobs, newest first, with their last
+saved state. Instead of polling, block on the unfinished ones with `hiraku job
+wait --any --timeout 1h <job-id>...` (in the background if you are notified when
+it ends; exit code 124 means wait again), or check them as `project_setup`
+describes. Then send `checked`; Hiraku answers not ready until a run has
+metrics (`hiraku leaderboard runs --record <id>`). `runs_left_out` lists runs of an experiment that have metrics but not
 its commit. A run there without a `commit` means the command did not record the
 commit: fix that (it is the code of the experiment) and send `failed` with the
 experiment's record ID and the reason. A run with another `commit` comes from an
