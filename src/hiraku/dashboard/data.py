@@ -422,16 +422,10 @@ RESEARCH_STATES = {
 def experiment_state(
     record: Record, *, has_children: bool, runs: Sequence[Mapping[str, Any]]
 ) -> str:
-    """Return the step an experiment needs, from the evidence on its record.
+    """Return the step an experiment needs next, as the research workflow does.
 
-    This mirrors the research workflow: a verdict and triage decision settle
-    finished work, otherwise the commit and the runs at that commit say whether
-    the experiment is to be implemented, launched, awaited, or analyzed.
-    An experiment that waits on a review exit (a fix, a meta review, or the
-    researcher) shows that first. Which code and result reviews are due comes from
-    ``review_stages`` on the record; a design review is not shown, because it
-    cannot be told apart from a person's approval before it starts.
-    ``runs`` are rows of the run table for this record.
+    ``runs`` are this record's rows of the run table. A design review is not
+    shown: before it starts it cannot be told apart from a person's approval.
     """
     if getattr(record, "researcher", None):
         return "needs researcher"
@@ -500,15 +494,10 @@ def research_tree(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Lay out a task's experiment tree as node and edge tables.
 
-    The task sits at the top and each experiment below its parent; other records
-    under the task (context, literature, notes) are not steps of the study and
-    are left out, as in the research workflow. Leaves get
-    consecutive ``x`` positions in tree order and a parent sits above the middle
-    of its children. Nodes carry ``id``, ``x``, ``y``, ``state`` and
-    ``summary``, ``commit``, ``disputed`` (a meta review ruled on it) and a
-    ``note`` (the acceptance outcome of the task, or a failed review and the
-    limitations of an experiment);
-    edges carry the coordinates of both ends.
+    Leaves get consecutive ``x`` positions in tree order and a parent sits above
+    the middle of its children. ``disputed`` marks a meta-review ruling; ``note``
+    is the task's acceptance outcome, or an experiment's failed review and
+    limitations.
     """
     node_columns = ["id", "x", "y", "state", "summary", "commit", "disputed", "note"]
     edge_columns = ["x", "y", "x2", "y2"]

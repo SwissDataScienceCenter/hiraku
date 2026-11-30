@@ -7,7 +7,7 @@ import json
 import math
 import shlex
 import shutil
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
@@ -73,16 +73,6 @@ FIX_CAPABILITIES = [
 # The code is checked by the smoke test and by the result review that follows,
 # so its own review is opt-in.
 DEFAULT_REVIEWS: tuple[ReviewStage, ...] = ("design", "result", "acceptance")
-# Where each review kind keeps its approval; an acceptance reopen is a result fix.
-STAGE_FIELDS = {
-    "design": "design_review",
-    "code": "code_review",
-    "result": "result_review",
-}
-NOT_RUN = {
-    "design": "Not run: design did not pass review.",
-    "code": "Not run: code did not pass review.",
-}
 # Keep the end of long smoke-test output.
 SMOKE_OUTPUT_LIMIT = 4000
 Sources = Annotated[
@@ -118,9 +108,11 @@ class ResearchState(TypedDict, total=False):
     final: str
 
 
-class ResearchInput(BaseModel):
+class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
+
+class ResearchInput(_Strict):
     task: str | None = Field(
         default=None,
         min_length=1,
@@ -172,9 +164,7 @@ def _agent() -> Any:
     )
 
 
-class Plan(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class Plan(_Strict):
     record_id: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     hypothesis: str = Field(min_length=1)
@@ -182,25 +172,19 @@ class Plan(BaseModel):
     change: str = Field(min_length=1)
 
 
-class DesignedResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class DesignedResponse(_Strict):
     experiments: list[Plan] = Field(min_length=1)
     agent: str = _agent()
 
 
-class CommitResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class CommitResponse(_Strict):
     commit: str = Field(min_length=1)
     smoke_command: str = Field(default="", description="The smoke test you ran.")
     smoke_output: str = Field(default="", description="Its output, or the end of it.")
     agent: str = _agent()
 
 
-class Finding(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class Finding(_Strict):
     claim: str = Field(min_length=1, description="What is wrong.")
     evidence: str = Field(
         min_length=1, description="Why: run IDs with values, a diff line, a source."
@@ -227,18 +211,14 @@ class Finding(BaseModel):
     )
 
 
-class Evidence(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class Evidence(_Strict):
     run_id: str = Field(min_length=1)
     metric: str = Field(min_length=1)
     value: float
 
 
-class Judgement(BaseModel):
+class Judgement(_Strict):
     """A decision with findings; `fix` needs a blocking finding."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
 
     decision: Literal["approve", "fix"]
     findings: list[Finding] = Field(default_factory=list)
@@ -257,9 +237,7 @@ class DesignVerdict(Judgement):
     record_id: str = Field(min_length=1)
 
 
-class DesignReviewResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class DesignReviewResponse(_Strict):
     verdicts: list[DesignVerdict] = Field(min_length=1)
     sources: Sources
     agent: str = _agent()
@@ -282,26 +260,20 @@ class ResultReviewResponse(Judgement):
     agent: str = _agent()
 
 
-class Ruling(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class Ruling(_Strict):
     finding_id: str = Field(min_length=1)
     ruling: Literal["overrule", "limitation", "sustain"]
     reason: str = Field(min_length=1)
 
 
-class MetaReviewResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class MetaReviewResponse(_Strict):
     rulings: list[Ruling] = Field(min_length=1)
     sources: Sources
     evidence: list[Evidence] = Field(default_factory=list)
     agent: str = _agent()
 
 
-class FindingResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class FindingResponse(_Strict):
     id: str = Field(min_length=1)
     action: Literal["done", "dispute", "limitation"] = Field(
         description="`done`: what changed. `dispute`: your argument and evidence. "
@@ -310,16 +282,12 @@ class FindingResponse(BaseModel):
     note: str = Field(min_length=1)
 
 
-class ExcludedRun(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class ExcludedRun(_Strict):
     run_id: str = Field(min_length=1)
     reason: str = Field(min_length=1)
 
 
-class FixResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class FixResponse(_Strict):
     responses: list[FindingResponse] = Field(min_length=1)
     plan: Plan | None = Field(
         default=None, description="Design fix: the amended plan of this experiment."
@@ -336,30 +304,22 @@ class FixResponse(BaseModel):
     agent: str = _agent()
 
 
-class ResearcherResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class ResearcherResponse(_Strict):
     answer: Literal["resolved", "accept_risk", "conclude"]
     note: str = ""
 
 
-class SummaryResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class SummaryResponse(_Strict):
     report: str = Field(min_length=1)
     agent: str = _agent()
 
 
-class Reopen(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class Reopen(_Strict):
     record_id: str = Field(min_length=1)
     findings: list[Finding] = Field(min_length=1)
 
 
-class AcceptanceResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class AcceptanceResponse(_Strict):
     outcome: Literal["accept", "accept_with_caveats", "reopen"]
     caveats: list[str] = Field(default_factory=list)
     reopen: list[Reopen] = Field(default_factory=list)
@@ -368,46 +328,34 @@ class AcceptanceResponse(BaseModel):
     agent: str = _agent()
 
 
-class LaunchResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class LaunchResponse(_Strict):
     event: Literal["launched", "failed"]
     record_id: str | None = None
     reason: str | None = None
 
 
-class WaitResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class WaitResponse(_Strict):
     event: Literal["checked", "failed"]
     record_id: str | None = None
     reason: str | None = None
 
 
-class AnalysisResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class AnalysisResponse(_Strict):
     verdict: Verdict
     conclusion: str = Field(min_length=1)
     agent: str = _agent()
 
 
-class TriageResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class TriageResponse(_Strict):
     decision: TriageDecision
     reason: str = Field(min_length=1)
 
 
-class SetupResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class SetupResponse(_Strict):
     event: Literal["set_up"]
 
 
-class DraftResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
+class DraftResponse(_Strict):
     record_id: str = Field(min_length=1)
 
 
@@ -423,6 +371,45 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
     if post.metadata.get("id") != "research":
         raise ValueError("workflow.md must declare id: research")
     markdown = Markdown(post.content)
+
+    def ask(
+        state: ResearchState,
+        title: str,
+        data: dict[str, Any],
+        response_model: type[BaseModel],
+        capabilities: list[str],
+        approval: str = "",
+        role: str = "",
+    ) -> Any:
+        instruction = markdown.section(f"## {title}")
+        if title.startswith("Review "):
+            rules = markdown.section("## Review rules").removeprefix("## Review rules")
+            instruction += "\n\n" + rules.lstrip("\n")
+        if approval:
+            instruction = f"{instruction}\n\n{approval}"
+        payload: dict[str, Any] = {
+            "step": title.lower().replace(" ", "_"),
+            "instruction": instruction,
+            "data": data,
+            "response_schema": response_model.model_json_schema(),
+            "required_capabilities": capabilities,
+        }
+        if state.get("feedback"):
+            payload["feedback"] = state["feedback"]
+        while True:
+            response = interrupt(payload)
+            try:
+                parsed = response_model.model_validate(response)
+            except PydanticValidationError as exc:
+                error = f"Response does not match the schema: {exc}"
+                payload = {**payload, "error": error}
+                continue
+            agent = getattr(parsed, "agent", "")
+            clash = _role_clash(state.get("agents"), role, agent)
+            if clash:
+                payload = {**payload, "error": clash}
+                continue
+            return parsed
 
     def initialize(state: ResearchState) -> Command[Literal["select"]]:
         try:
@@ -487,43 +474,22 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             return Command(update={"task": "", "step": "draft"}, goto="draft")
 
         _task(task_id, project)
-        tree = _tree(
-            task_id,
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
-        if len(tree) > state["max_experiments"]:
-            # Existing studies are never hidden or truncated by a new session.
-            remaining = 0
-        else:
-            remaining = state["max_experiments"] - len(tree)
-
-        candidates: list[tuple[str, str]] = []
-        waiting = False
-        asking: list[str] = []
-        children = _children(project)
-        for experiment, depth in _ordered(task_id, children):
-            step = _step_of(experiment, depth, state, children, project)
-            if step == "waiting":
-                waiting = True
-            elif step == "researcher":
-                asking.append(experiment.id)
-            elif step in WORK_PRIORITIES and (step != "design" or remaining > 0):
-                candidates.append((step, experiment.id))
+        tree = _tree(state, project)
+        # A study already past `max_experiments` is shown whole; it only gets
+        # no new experiments.
+        remaining = max(state["max_experiments"] - len(tree), 0)
+        candidates = [
+            (WORK_PRIORITIES.index(item["step"]), index, item["id"])
+            for index, item in enumerate(tree)
+            if item["step"] in WORK_PRIORITIES
+            and (item["step"] != "design" or remaining > 0)
+        ]
         if not tree and remaining > 0:
-            candidates.append(("design", task_id))
-        selected = min(
-            candidates,
-            key=lambda item: (
-                WORK_PRIORITIES.index(item[0]),
-                _tree_order(item[1], task_id, children),
-            ),
-            default=None,
-        )
-        if selected:
-            step, current = selected
+            candidates.append((WORK_PRIORITIES.index("design"), -1, task_id))
+        asking = [item["id"] for item in tree if item["step"] == "researcher"]
+        if candidates:
+            priority, _, current = min(candidates)
+            step = WORK_PRIORITIES[priority]
             update: dict[str, Any] = {"step": step, "current": current}
             if step == "review_code":
                 update["review_commit"] = project.vault.load(current).commit or ""
@@ -534,7 +500,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             return Command(
                 update={"step": "researcher", "current": asking[0]}, goto="researcher"
             )
-        if waiting:
+        if any(item["step"] == "waiting" for item in tree):
             return Command(update={"step": "wait", "current": ""}, goto="wait")
         if tree and _review_on(state, "acceptance"):
             task = _task(task_id, project)
@@ -551,12 +517,11 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "job_scripts": _job_scripts(project.root),
             "leaderboards": Leaderboard.list(project),
         }
-        _ask(
-            markdown,
+        ask(
+            state,
             "Setup",
             data,
             SetupResponse,
-            state.get("feedback", ""),
             ["filesystem.read", "filesystem.write", "workflow.user_input"],
             approval=_approval(state),
         )
@@ -570,12 +535,11 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def draft(state: ResearchState) -> Command[Literal["draft", "select"]]:
         data = {"command": state["command"]}
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Draft",
             data,
             DraftResponse,
-            state.get("feedback", ""),
             ["record.read", "record.create", "workflow.user_input"],
         )
         try:
@@ -586,13 +550,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def design(state: ResearchState) -> Command[Literal["design", "select"]]:
         parent = project.vault.load(state["current"])
-        tree = _tree(
-            state["task"],
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
+        tree = _tree(state, project)
         remaining = max(state["max_experiments"] - len(tree), 0)
         depth = _record_depth(parent, state["task"], project)
         data = {
@@ -602,16 +560,14 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "remaining": remaining,
             "tree": tree,
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Design",
             data,
             DesignedResponse,
-            state.get("feedback", ""),
             ["record.read", "record.create", "workflow.user_input"],
             approval=_approval(state),
             role="author",
-            agents=state.get("agents"),
         )
 
         def retry(message: str) -> Command[Literal["design", "select"]]:
@@ -648,25 +604,22 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def implement(state: ResearchState) -> Command[Literal["implement", "select"]]:
         experiment = project.vault.load(state["current"])
-        parent = project.vault.load(str(experiment.parent_id))
         data = {
             "task": state["task"],
             "experiment": _describe(experiment),
-            "parent_commit": parent.commit if parent.type == "experiment" else None,
+            "parent_commit": _parent_commit(experiment, project),
             "command": state["command"],
             "failure": getattr(experiment, "failure", None),
             "smoke_test_required": _autonomous(state),
             "project_setup": _project_setup(project),
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Implement",
             data,
             CommitResponse,
-            state.get("feedback", ""),
             ["filesystem.read", "filesystem.write", "shell.execute", "git.commit"],
             role="author",
-            agents=state.get("agents"),
         )
 
         def retry(message: str) -> Command[Literal["implement", "select"]]:
@@ -682,11 +635,8 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             sha = GitRepository(project.root).resolve(response.commit)
         except HirakuError as exc:
             return retry(str(exc))
-        experiment.commit = sha
-        experiment.state = "implemented"
         experiment.failure = None
-        experiment.smoke_command = response.smoke_command or None
-        experiment.smoke_output = response.smoke_output[-SMOKE_OUTPUT_LIMIT:] or None
+        _set_commit(experiment, sha, response)
         project.vault.save(experiment, overwrite=True)
         return _next("select", state, "author", response, feedback="")
 
@@ -696,8 +646,8 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         rendered = shlex.join(
             ["hiraku", "run", "--record", experiment.id, "--", *command]
         )
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Launch",
             {
                 "experiment": _describe(experiment),
@@ -705,7 +655,6 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 "project_setup": _project_setup(project),
             },
             LaunchResponse,
-            state.get("feedback", ""),
             ["experiment.launch", "tracking.run.read"],
         )
         if response.event == "failed":
@@ -723,39 +672,31 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         return Command(update={"feedback": ""}, goto="select")
 
     def wait(state: ResearchState) -> Command[Literal["wait", "select"]]:
-        waiting = [
-            item
-            for item in _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            )
-            if item["step"] == "waiting"
-        ]
-        left_out = {
-            item["id"]: stray
-            for item in waiting
-            if (
-                stray := _left_out_runs(
-                    project.vault.load(item["id"]),
-                    project,
-                    leaderboard=state.get("leaderboard"),
+        def left_out(tree: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+            return {
+                item["id"]: runs
+                for item in tree
+                if item["step"] == "waiting"
+                and (
+                    runs := _left_out_runs(
+                        project.vault.load(item["id"]),
+                        project,
+                        leaderboard=state.get("leaderboard"),
+                    )
                 )
-            )
-        }
-        response = _ask(
-            markdown,
+            }
+
+        waiting = [item for item in _tree(state, project) if item["step"] == "waiting"]
+        response = ask(
+            state,
             "Wait",
             {
                 "launched": waiting,
                 "jobs": {item["id"]: _jobs(item["id"], project) for item in waiting},
-                "runs_left_out": left_out,
+                "runs_left_out": left_out(waiting),
                 "project_setup": _project_setup(project),
             },
             WaitResponse,
-            state.get("feedback", ""),
             ["tracking.run.read", "workflow.user_input"],
         )
         if response.event == "failed":
@@ -771,28 +712,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 )
             _failed(response.record_id, response.reason, state, project)
             return Command(update={"feedback": ""}, goto="select")
-        fresh = _tree(
-            state["task"],
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
+        fresh = _tree(state, project)
         if any(item["step"] == "waiting" for item in fresh) and not any(
             item["step"] in WORK_PRIORITIES for item in fresh
         ):
-            stray = {
-                item["id"]: _left_out_runs(
-                    project.vault.load(item["id"]),
-                    project,
-                    leaderboard=state.get("leaderboard"),
-                )
-                for item in fresh
-                if item["step"] == "waiting"
-            }
-            # A run without a commit means the command does not record it; a run
-            # with another commit belongs to an earlier commit of the experiment
-            # (for example before a review fix) and only needs to be ignored.
+            stray = left_out(fresh)
+            # A run of an earlier commit (for example before a review fix) is only
+            # ignored; a run without one means the command does not record it.
             unrecorded = _runs_by_record(stray, recorded=False)
             earlier = _runs_by_record(stray, recorded=True)
             hint = ""
@@ -841,15 +767,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 for run in usable
             ],
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Analyze",
             data,
             AnalysisResponse,
-            state.get("feedback", ""),
             ["record.read", "tracking.run.read", "workflow.user_input"],
             role="author",
-            agents=state.get("agents"),
         )
         if not usable:
             return _next(
@@ -877,23 +801,15 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "metrics": _metrics(task),
             "parent": _describe(parent),
             "experiments": [_describe(item) for item in batch],
-            "tree": _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            ),
+            "tree": _tree(state, project),
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Review design",
             data,
             DesignReviewResponse,
-            state.get("feedback", ""),
             REVIEW_CAPABILITIES,
             role="design_review",
-            agents=state.get("agents"),
         )
         wanted = sorted(item.id for item in batch)
         given = sorted(item.record_id for item in response.verdicts)
@@ -922,27 +838,22 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         state: ResearchState,
     ) -> Command[Literal["review_code", "select"]]:
         experiment = project.vault.load(state["current"])
-        parent = project.vault.load(str(experiment.parent_id))
-        base = parent.commit if parent.type == "experiment" else None
-        commit = str(experiment.commit)
         data = {
             "experiment": _describe(experiment),
             "command": state["command"],
-            "diff": f"git diff {base or commit + '^'} {commit}",
+            "diff": _diff(experiment, project),
             "smoke_test": {
                 "command": getattr(experiment, "smoke_command", None),
                 "output": getattr(experiment, "smoke_output", None),
             },
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Review code",
             data,
             CodeReviewResponse,
-            state.get("feedback", ""),
             [*REVIEW_CAPABILITIES, "shell.execute"],
             role="code_review",
-            agents=state.get("agents"),
         )
         experiment = project.vault.load(state["current"])
         if experiment.commit != state.get("review_commit"):
@@ -983,15 +894,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             **evidence,
             "analysis": analysis,
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Review result",
             data,
             ResultReviewResponse,
-            state.get("feedback", ""),
             REVIEW_CAPABILITIES,
             role="result_review",
-            agents=state.get("agents"),
         )
         problem = _check_evidence(response.evidence, [evidence])
         if problem:
@@ -1036,34 +945,15 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "findings": fixing["findings"],
             "thread": _thread(experiment),
             "command": state["command"],
-            "tree": _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            ),
+            "tree": _tree(state, project),
         }
         if kind in ("result", "acceptance"):
             data.update(
                 _evidence(experiment, project, leaderboard=state.get("leaderboard"))
             )
         if kind == "code":
-            parent = project.vault.load(str(experiment.parent_id))
-            base = parent.commit if parent.type == "experiment" else None
-            data["diff"] = f"git diff {base or str(experiment.commit) + '^'} " + str(
-                experiment.commit
-            )
-        response = _ask(
-            markdown,
-            "Fix",
-            data,
-            FixResponse,
-            state.get("feedback", ""),
-            FIX_CAPABILITIES,
-            role="author",
-            agents=state.get("agents"),
-        )
+            data["diff"] = _diff(experiment, project)
+        response = ask(state, "Fix", data, FixResponse, FIX_CAPABILITIES, role="author")
 
         def retry(message: str) -> Command[Literal["fix", "select"]]:
             return _next("fix", state, "author", response, feedback=message)
@@ -1109,13 +999,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "task": _describe(task),
             "metrics": _metrics(task),
             "project_setup": _project_setup(project),
-            "tree": _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            ),
+            "tree": _tree(state, project),
             "parent": _describe(parent),
             "experiment": _describe(experiment),
             "open_findings": pending["findings"],
@@ -1129,19 +1013,14 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             )
             data.update(evidence)
         if kind == "code":
-            base = parent.commit if parent.type == "experiment" else None
-            data["diff"] = f"git diff {base or str(experiment.commit) + '^'} " + str(
-                experiment.commit
-            )
-        response = _ask(
-            markdown,
+            data["diff"] = _diff(experiment, project)
+        response = ask(
+            state,
             "Meta review",
             data,
             MetaReviewResponse,
-            state.get("feedback", ""),
             [*REVIEW_CAPABILITIES, "shell.execute"],
             role="meta_review",
-            agents=state.get("agents"),
         )
 
         def retry(message: str) -> Command[Literal["meta_review", "select"]]:
@@ -1171,20 +1050,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "experiment": _describe(experiment),
             "question": experiment.researcher,
             "thread": _thread(experiment),
-            "tree": _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            ),
+            "tree": _tree(state, project),
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Researcher",
             data,
             ResearcherResponse,
-            state.get("feedback", ""),
             ["record.read", "workflow.user_input"],
             approval=RESEARCHER,
         )
@@ -1195,34 +1067,24 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def summarize(state: ResearchState) -> Command[Literal["summarize", "select"]]:
         task = _task(state["task"], project)
-        tree = _tree(
-            state["task"],
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
+        tree = _tree(state, project)
         data = {
             "task": _describe(task),
             "metrics": _metrics(task),
             "tree": tree,
-            "best_results": _best_results(
-                state["task"], project, leaderboard=state.get("leaderboard")
-            ),
+            "best_results": _best_results(state, project),
             "disputed": _disputed_events(tree),
             "provisional": _provisional(tree),
             "reopened": int(getattr(task, "acceptance_rounds", 0) or 0),
             "acceptance_feedback": getattr(task, "acceptance_log", None) or [],
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Summarize",
             data,
             SummaryResponse,
-            state.get("feedback", ""),
             ["record.read", "tracking.run.read"],
             role="author",
-            agents=state.get("agents"),
         )
         task = _task(state["task"], project)
         task.report = response.report
@@ -1231,13 +1093,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def accept(state: ResearchState) -> Command[Literal["accept", "select"]]:
         task = _task(state["task"], project)
-        tree = _tree(
-            state["task"],
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
+        tree = _tree(state, project)
         experiments = [project.vault.load(item["id"]) for item in tree]
         evidence = {
             item.id: _evidence(item, project, leaderboard=state.get("leaderboard"))
@@ -1256,15 +1112,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "reopen_allowed": int(getattr(task, "acceptance_rounds", 0) or 0)
             < state["acceptance_rounds"],
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Acceptance review",
             data,
             AcceptanceResponse,
-            state.get("feedback", ""),
             REVIEW_CAPABILITIES,
             role="accept_review",
-            agents=state.get("agents"),
         )
 
         def retry(message: str) -> Command[Literal["accept", "select"]]:
@@ -1316,13 +1170,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
     def triage(state: ResearchState) -> Command[Literal["triage", "select"]]:
         experiment = project.vault.load(state["current"])
-        tree = _tree(
-            state["task"],
-            project,
-            state["max_depth"],
-            _reviews(state),
-            leaderboard=state.get("leaderboard"),
-        )
+        tree = _tree(state, project)
         depth = _record_depth(experiment, state["task"], project)
         remaining = max(state["max_experiments"] - len(tree), 0)
         can_follow_up = depth < state["max_depth"] and remaining > 0
@@ -1333,12 +1181,11 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "can_follow_up": can_follow_up,
             "tree": tree,
         }
-        response = _ask(
-            markdown,
+        response = ask(
+            state,
             "Triage",
             data,
             TriageResponse,
-            state.get("feedback", ""),
             ["record.read", "workflow.user_input"],
             approval=_approval(state),
         )
@@ -1354,30 +1201,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         return Command(update={"feedback": ""}, goto="select")
 
     def done(state: ResearchState) -> dict[str, str]:
-        tree = (
-            _tree(
-                state["task"],
-                project,
-                state["max_depth"],
-                _reviews(state),
-                leaderboard=state.get("leaderboard"),
-            )
-            if state.get("task")
-            else []
-        )
-        best = (
-            _best_results(state["task"], project, leaderboard=state.get("leaderboard"))
-            if state.get("task")
-            else []
-        )
-        task = _task(state["task"], project) if state.get("task") else None
-        return {
-            "final": markdown.section("## Done").replace(
-                "{{task}}", state.get("task", "")
-            )
-            + "\n\n"
-            + _format_summary(tree, best, getattr(task, "acceptance", None))
-        }
+        tree, best, acceptance = [], [], None
+        if state.get("task"):
+            tree = _tree(state, project)
+            best = _best_results(state, project)
+            acceptance = getattr(_task(state["task"], project), "acceptance", None)
+        summary = _format_summary(tree, best, acceptance)
+        return {"final": markdown.section("## Done") + "\n\n" + summary}
 
     builder = StateGraph(ResearchState)
     for name, function in (
@@ -1405,43 +1235,6 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
     builder.add_edge(START, "initialize")
     builder.add_edge("done", END)
     return builder.compile(checkpointer=checkpointer)
-
-
-def _ask(
-    markdown: Markdown,
-    title: str,
-    data: dict[str, Any],
-    response_model: type[BaseModel],
-    feedback: str,
-    capabilities: list[str],
-    approval: str = "",
-    role: str = "",
-    agents: dict[str, str] | None = None,
-) -> Any:
-    instruction = markdown.section(f"## {title}")
-    if approval:
-        instruction = f"{instruction}\n\n{approval}"
-    payload: dict[str, Any] = {
-        "step": title.lower().replace(" ", "_"),
-        "instruction": instruction,
-        "data": data,
-        "response_schema": response_model.model_json_schema(),
-        "required_capabilities": capabilities,
-    }
-    if feedback:
-        payload["feedback"] = feedback
-    while True:
-        response = interrupt(payload)
-        try:
-            parsed = response_model.model_validate(response)
-        except PydanticValidationError as exc:
-            payload = {**payload, "error": f"Response does not match the schema: {exc}"}
-            continue
-        clash = _role_clash(agents, role, getattr(parsed, "agent", ""))
-        if clash:
-            payload = {**payload, "error": clash}
-            continue
-        return parsed
 
 
 def _role_clash(agents: dict[str, str] | None, role: str, agent: str) -> str:
@@ -1649,7 +1442,8 @@ def _conclude(
         _with_limitations(experiment)
         return
     claims = "; ".join(item["claim"] for item in findings)
-    head = NOT_RUN.get(stage, "The result did not pass review.")
+    head = "The result" if ran else f"Not run: {stage}"
+    head += " did not pass review."
     experiment.verdict = "inconclusive"
     experiment.conclusion = f"{head} {why}: {claims}"
     if not ran:
@@ -1790,7 +1584,7 @@ def _answer(experiment: Record, response: ResearcherResponse) -> None:
     else:
         # Resolved: the stage's reviewer reviews again, with the thread kept.
         experiment.fixing = None
-        setattr(experiment, STAGE_FIELDS[_stage(kind)], None)
+        setattr(experiment, f"{_stage(kind)}_review", None)
 
 
 def _reopen(experiment: Record, round_: int, findings: list[Finding]) -> None:
@@ -1830,17 +1624,10 @@ def _scope_changes(
 
 
 def _scope_finding(records: list[str]) -> dict[str, Any]:
-    return {
-        "id": "scope-1",
-        "claim": "The fix changed records outside this experiment: "
-        + ", ".join(records),
-        "evidence": "The records differ from before the fix.",
-        "severity": "blocking",
-        "affects": "task",
-        "suggested_fix": "",
-        "unfixable": False,
-        "continues": "",
-    }
+    claim = "The fix changed records outside this experiment: " + ", ".join(records)
+    evidence = "The records differ from before the fix."
+    finding = Finding(claim=claim, evidence=evidence, affects="task")
+    return {"id": "scope-1", **finding.model_dump()}
 
 
 def _plan_of(experiment: Record) -> dict[str, str]:
@@ -1940,16 +1727,16 @@ def _apply_fix(
             run.id
             for run in _matching_runs(experiment, project, leaderboard=leaderboard)
         )
-        reset = _restart if not _children(project).get(experiment.id) else _keep_triage
-        if sha and sha != snapshot["commit"]:
-            _set_commit(experiment, sha, response)
-            experiment.code_review = None
-            reset(experiment)
-            experiment.verdict = experiment.conclusion = None
-            changed = True
-        elif runs != snapshot["runs"]:
-            experiment.state = "launched"
-            reset(experiment)
+        new_commit = sha and sha != snapshot["commit"]
+        if new_commit or runs != snapshot["runs"]:
+            if new_commit:
+                _set_commit(experiment, sha, response)
+                experiment.code_review = None
+            else:
+                experiment.state = "launched"
+            if not _children(project).get(experiment.id):
+                # Once follow-ups exist, their parent's triage stays.
+                experiment.triage = experiment.triage_reason = None
             experiment.verdict = experiment.conclusion = None
             changed = True
         elif response.verdict and (
@@ -1983,20 +1770,23 @@ def _apply_fix(
     return ""
 
 
-def _set_commit(experiment: Record, sha: str, response: FixResponse) -> None:
+def _set_commit(
+    experiment: Record, sha: str, response: CommitResponse | FixResponse
+) -> None:
     experiment.commit = sha
     experiment.state = "implemented"
     experiment.smoke_command = response.smoke_command or None
     experiment.smoke_output = response.smoke_output[-SMOKE_OUTPUT_LIMIT:] or None
 
 
-def _restart(experiment: Record) -> None:
-    experiment.triage = None
-    experiment.triage_reason = None
+def _parent_commit(experiment: Record, project: Project) -> str | None:
+    parent = project.vault.load(str(experiment.parent_id))
+    return parent.commit if parent.type == "experiment" else None
 
 
-def _keep_triage(experiment: Record) -> None:
-    """Follow-ups already exist: their parent's triage stays."""
+def _diff(experiment: Record, project: Project) -> str:
+    commit = str(experiment.commit)
+    return f"git diff {_parent_commit(experiment, project) or commit + '^'} {commit}"
 
 
 def _step_of(
@@ -2006,7 +1796,7 @@ def _step_of(
     children: dict[str, list[Record]],
     project: Project,
 ) -> str:
-    # An experiment that waits on a review exit exists only if a review ran.
+    # Fix, meta review and researcher states only arise from a review.
     if getattr(experiment, "researcher", None):
         return "researcher"
     if getattr(experiment, "meta_pending", None):
@@ -2051,11 +1841,7 @@ def _step_of(
 
 
 def _project_setup(project: Project) -> str:
-    """The `project-setup` context, for the steps that build, launch or check runs.
-
-    Only it says how this project submits jobs and where their output goes, and
-    an agent may no longer have it in view after a long or resumed session.
-    """
+    """How the project runs jobs; a long or resumed session may have lost it."""
     try:
         return str(project.vault.load("project-setup").markdown)
     except RecordNotFoundError:
@@ -2092,12 +1878,7 @@ def _matching_runs(
 def _left_out_runs(
     experiment: Record, project: Project, *, leaderboard: str | None = None
 ) -> list[dict[str, Any]]:
-    """Runs of the record that have metrics but not the experiment's commit.
-
-    Such a run never reaches the analysis. A run without a commit usually means
-    that the command does not record it in the tracking source; a run with
-    another commit comes from an earlier commit of the experiment.
-    """
+    """Runs with metrics that never reach the analysis: not the experiment's commit."""
     if not experiment.commit:
         return []
     return [
@@ -2148,11 +1929,7 @@ def _run_data(run: Run, reason: str = "") -> dict[str, Any]:
 def _evidence(
     experiment: Record, project: Project, *, leaderboard: str | None = None
 ) -> dict[str, Any]:
-    """Every run the tracking source holds for the experiment, raw.
-
-    Runs that the analysis leaves out stay visible with the reason, so that a
-    reviewer can check for selection.
-    """
+    """Every run of the experiment; left-out ones keep a reason, against selection."""
     excluded = {
         item["run_id"]: item["reason"]
         for item in getattr(experiment, "excluded_runs", None) or []
@@ -2217,24 +1994,10 @@ def _provisional(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
-def _tree(
-    task_id: str,
-    project: Project,
-    max_depth: int = 10,
-    reviews: Sequence[str] = (),
-    *,
-    leaderboard: str | None = None,
-) -> list[dict[str, Any]]:
+def _tree(state: ResearchState, project: Project) -> list[dict[str, Any]]:
     children = _children(project)
-    state: ResearchState = {
-        "task": task_id,
-        "max_depth": max_depth,
-        "autonomous": bool(reviews),
-        "reviews": list(reviews),
-        "leaderboard": leaderboard,
-    }
     rows = []
-    for record, depth in _ordered(task_id, children):
+    for record, depth in _ordered(state["task"], children):
         rows.append(
             {
                 "id": record.id,
@@ -2254,13 +2017,6 @@ def _tree(
             }
         )
     return rows
-
-
-def _tree_order(record_id: str, task_id: str, children: dict[str, list[Record]]) -> int:
-    for index, (record, _depth) in enumerate(_ordered(task_id, children)):
-        if record.id == record_id:
-            return index
-    return -1
 
 
 def _record_depth(record: Record, task_id: str, project: Project) -> int:
@@ -2283,8 +2039,6 @@ def _describe(record: Record) -> dict[str, Any]:
 def _failed(
     record_id: str, reason: str, state: ResearchState, project: Project
 ) -> None:
-    if not record_id:
-        raise ValidationError("A failed event requires the experiment record ID")
     experiment = project.vault.load(record_id)
     repairs = int(getattr(experiment, "repairs", 0) or 0) + 1
     experiment.repairs = repairs
@@ -2303,22 +2057,21 @@ def _failed(
     project.vault.save(experiment, overwrite=True)
 
 
-def _best_results(
-    task_id: str, project: Project, *, leaderboard: str | None = None
-) -> list[dict[str, Any]]:
-    task = _task(task_id, project)
+def _best_results(state: ResearchState, project: Project) -> list[dict[str, Any]]:
+    runs = [
+        (run, record)
+        for record, _ in _ordered(state["task"], _children(project))
+        for run in _matching_runs(record, project, leaderboard=state.get("leaderboard"))
+    ]
     results = []
-    for metric in _metrics(task):
+    for metric in _metrics(_task(state["task"], project)):
         candidates = []
-        for item in _tree(task_id, project, leaderboard=leaderboard):
-            record = project.vault.load(item["id"])
-            for run in _matching_runs(record, project, leaderboard=leaderboard):
-                value = run.metrics.get(metric["name"])
-                try:
-                    numeric = float(value)
-                except (TypeError, ValueError):
-                    continue
-                candidates.append((numeric, run, record))
+        for run, record in runs:
+            try:
+                numeric = float(run.metrics.get(metric["name"]))
+            except (TypeError, ValueError):
+                continue
+            candidates.append((numeric, run, record))
         if not candidates:
             continue
         numeric, run, record = (

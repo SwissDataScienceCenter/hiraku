@@ -38,7 +38,7 @@ one experiment runs. Create the task record with the `record_create` tool or
 `hiraku record create`, with `type: task`, `metrics` as a list of
 `{name, direction}` (direction `minimize` or `maximize`). The command in the
 data must follow the `project-setup` context. Then send
-`drafted_task` with the task's record ID.
+the task's record ID.
 
 ## Design
 
@@ -48,7 +48,7 @@ on its verdict and conclusion. Read the task, the parent, and the tree before
 proposing, and do not repeat an experiment that is already in the tree.
 Propose at most `remaining` experiments. Give each a short new record ID, a
 one-line summary, the hypothesis, the outcome that would support it in terms of
-the task metrics, and the planned code change. Send them with `designed`;
+the task metrics, and the planned code change. Send them in `experiments`;
 Hiraku creates the experiment records.
 
 ## Implement
@@ -61,7 +61,7 @@ must be recorded as it describes, with the task's metrics. If
 `failure` is set, an earlier attempt failed to run: fix that first. Then run a smoke
 test that exercises the change quickly, as the `project-setup` context
 describes (for example a few steps on a tiny input), and fix what it shows.
-Commit the change and send `implemented` with the commit, the smoke test's
+Commit the change and send the commit, the smoke test's
 command, and its output (`smoke_test_required` says whether they are
 mandatory).
 
@@ -84,12 +84,13 @@ saved state. Instead of polling, block on the unfinished ones with `hiraku job
 wait --any --timeout 1h <job-id>...` (in the background if you are notified when
 it ends; exit code 124 means wait again), or check them as `project_setup`
 describes. Then send `checked`; Hiraku answers not ready until a run has
-metrics (`hiraku leaderboard runs --record <id>`). `runs_left_out` lists runs of an experiment that have metrics but not
-its commit. A run there without a `commit` means the command did not record the
-commit: fix that (it is the code of the experiment) and send `failed` with the
-experiment's record ID and the reason. A run with another `commit` comes from an
-earlier commit of the experiment, for example before a review fix; it is
-ignored, so keep waiting for the run of the current commit. If a job failed
+metrics (`hiraku leaderboard runs --record <id>`). `runs_left_out` lists runs
+of an experiment that have metrics but not its commit. A run there without a
+`commit` means the command did not record the commit: fix that (it is the code
+of the experiment) and send `failed` with the experiment's record ID and the
+reason. A run with another `commit` comes from an earlier commit of the
+experiment, for example before a review fix; it is ignored, so keep waiting for
+the run of the current commit. If a job failed
 without recording a run, read its log (`hiraku job logs <job-id>`) and send
 `failed` with the experiment's record ID and the reason.
 
@@ -98,7 +99,7 @@ without recording a run, read its log (`hiraku job logs <job-id>`) and send
 Compare the runs in the data with the experiment's hypothesis and expected
 outcome, the task's metrics and their direction, and the parent's result if
 there is one. Runs with another commit are left out. Send
-`analyzed` with a verdict (`supports`, `refutes`, or `inconclusive`) and a
+a verdict (`supports`, `refutes`, or `inconclusive`) and a
 conclusion of a few sentences that cites run IDs and metric values.
 
 ## Review design
@@ -113,28 +114,6 @@ for related work and known results, and your own knowledge; list what you used
 in `sources`. Send one verdict for each experiment in `verdicts`, so that a
 sound experiment is not held back by a flawed sibling.
 
-Work independently of whoever did the step: rely only on this instruction,
-the records, the repository, and your sources, not on earlier conversation. In
-a conversation that has done other steps of this study, hand this instruction
-to a fresh subagent (for example Claude Code's Agent tool) and send the
-response with its findings unchanged. Do not change code, commits, or records
-during a review. Send your own session or agent ID in `agent`: one ID cannot act
-in two roles of a study.
-
-A decision is `approve` or `fix`. Describe each problem as a finding: `claim`,
-`evidence` (run IDs with values, a diff line, a source), `severity`
-(`blocking` sends the experiment back; `minor` is recorded as a limitation),
-and `affects` (`analysis`, `runs`, `code`, `design`, `setup`, `task`, or
-`unknown`). Use `task` or `setup` when the problem is in the task record or the
-`project-setup` context: no fix to the experiment helps, and the researcher
-decides. Set `unfixable` when no fix to this experiment can resolve a finding
-that stays within its scope; the experiment then ends with its review failed:
-one that ran keeps its result as provisional, one that never ran is
-inconclusive.
-`thread` holds the earlier findings and the author's answers. When a finding
-stays open after the author disputed it, send it again with `continues` set to
-its ID; a meta review then rules on it.
-
 ## Review code
 
 Review the experiment's code change as an independent reviewer. Read the
@@ -144,28 +123,6 @@ handling that could bias the result, and entrypoint or run recording that
 breaks the `project-setup` context. The author ran a smoke test; read its
 command and output in `smoke_test`, and run it again only if the output is
 missing or does not show the change working.
-
-Work independently of whoever did the step: rely only on this instruction,
-the records, the repository, and your sources, not on earlier conversation. In
-a conversation that has done other steps of this study, hand this instruction
-to a fresh subagent (for example Claude Code's Agent tool) and send the
-response with its findings unchanged. Do not change code, commits, or records
-during a review. Send your own session or agent ID in `agent`: one ID cannot act
-in two roles of a study.
-
-A decision is `approve` or `fix`. Describe each problem as a finding: `claim`,
-`evidence` (run IDs with values, a diff line, a source), `severity`
-(`blocking` sends the experiment back; `minor` is recorded as a limitation),
-and `affects` (`analysis`, `runs`, `code`, `design`, `setup`, `task`, or
-`unknown`). Use `task` or `setup` when the problem is in the task record or the
-`project-setup` context: no fix to the experiment helps, and the researcher
-decides. Set `unfixable` when no fix to this experiment can resolve a finding
-that stays within its scope; the experiment then ends with its review failed:
-one that ran keeps its result as provisional, one that never ran is
-inconclusive.
-`thread` holds the earlier findings and the author's answers. When a finding
-stays open after the author disputed it, send it again with `continues` set to
-its ID; a meta review then rules on it.
 
 ## Review result
 
@@ -179,6 +136,8 @@ field the tracking source holds; `excluded_runs` are the ones left out, with the
 reason: check that nothing was dropped to suit the conclusion. Send the run
 values your findings rest on in `evidence` as `{run_id, metric, value}`; Hiraku
 checks each against the data. Send your own verdict in `own_verdict`.
+
+## Review rules
 
 Work independently of whoever did the step: rely only on this instruction,
 the records, the repository, and your sources, not on earlier conversation. In
@@ -282,7 +241,7 @@ Decide what follows from the experiment's verdict. `follow-up` opens new
 experiments as its children, designed in the next step; `stop` closes this
 branch. Follow up only when the result raises a question worth testing;
 `can_follow_up` says whether the depth and experiment limits still allow it.
-Send `triaged` with the decision and a one-sentence reason. An experiment that
+Send the decision and a one-sentence reason. An experiment that
 ran can be followed up even when its review failed: its verdict is then
 provisional (`review_failed` says why), so say in the reason how the follow-up
 depends on it. One that never ran cannot be followed up.
