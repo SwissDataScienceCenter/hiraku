@@ -1126,3 +1126,114 @@ def test_reviews_are_skipped_when_a_person_approves(runner: CliRunner) -> None:
     implementing = _design(project, started["workflow_session_id"])
     assert _value(implementing)["step"] == "implement"
     assert _value(implementing)["data"]["smoke_test_required"] is False
+
+
+# Steps answered outside the harness
+
+
+EXECUTOR = {"model": "reviewer-model", "base_url": "http://reviewer/v1"}
+
+
+def _reviewer(monkeypatch, *replies: str) -> list[dict[str, Any]]:
+    """Answer chat calls with `replies` in turn, repeating the last one."""
+    from hiraku.workflows import executors
+
+    calls: list[dict[str, Any]] = []
+
+    def post(url, body, headers, timeout):
+        calls.append(body)
+        content = replies[min(len(calls), len(replies)) - 1]
+        return {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(executors, "_post_json", post)
+    return calls
+
+
+APPROVED_RESULT = json.dumps(
+    {
+        "own_verdict": "supports",
+        "decision": "approve",
+        "findings": [],
+        "sources": SOURCES,
+        "evidence": [LOSS],
+    }
+)
+
+
+def test_an_executor_answers_the_result_review_outside_the_harness(
+    runner: CliRunner, monkeypatch
+) -> None:
+    calls = _reviewer(monkeypatch, APPROVED_RESULT)
+    project, session, _ = _autonomous_study(executors={"review_result": EXECUTOR})
+    response, sha = _to_code_review(project, session)
+    _approve_code(project, session)
+    # No interrupt for the result review: the executor answered it.
+    assert _step(_analyze(project, session, sha)) == "triage"
+    assert len(calls) == 1
+    assert calls[0]["model"] == "reviewer-model"
+    assert "run-1" in calls[0]["messages"][1]["content"]
+    experiment = project.vault.load("baseline")
+    assert experiment.result_review == "approved"
+    review = [item for item in experiment.reviews if item["kind"] == "result"][-1]
+    assert review["agent"].startswith("chat:reviewer-model#")
+    logs = list((project.root / ".hiraku" / "executors").rglob("*-review_result.json"))
+    assert len(logs) == 1
+
+
+def test_a_failing_executor_hands_the_step_back_to_the_harness_once(
+    runner: CliRunner, monkeypatch
+) -> None:
+    calls = _reviewer(monkeypatch, "not json")
+    executor = {**EXECUTOR, "max_attempts": 2}
+    project, session, _ = _autonomous_study(executors={"review_result": executor})
+    response, sha = _to_code_review(project, session)
+    _approve_code(project, session)
+    handed_back = _analyze(project, session, sha)
+    assert _step(handed_back) == "review_result"
+    assert "handed back to you" in _value(handed_back)["error"]
+    assert len(calls) == 2
+    # Resuming re-runs the node; the executor is not called again.
+    assert _step(_result_review(project, session)) == "triage"
+    assert len(calls) == 2
+
+
+def test_a_schema_error_is_sent_back_to_the_executor(
+    runner: CliRunner, monkeypatch
+) -> None:
+    calls = _reviewer(monkeypatch, '{"decision": "approve"}', APPROVED_RESULT)
+    project, session, _ = _autonomous_study(executors={"review_result": EXECUTOR})
+    response, sha = _to_code_review(project, session)
+    _approve_code(project, session)
+    assert _step(_analyze(project, session, sha)) == "triage"
+    assert len(calls) == 2
+    assert "does not match the schema" in calls[1]["messages"][1]["content"]
+
+
+def test_a_code_review_executor_receives_the_diff(
+    runner: CliRunner, monkeypatch
+) -> None:
+    calls = _reviewer(monkeypatch, '{"decision": "approve", "findings": []}')
+    project, session, _ = _autonomous_study(executors={"review_code": EXECUTOR})
+    _approve_design(project, session)
+    _commit("initial")
+    Path("train.py").write_text("print('loss 0.5')\n")
+    subprocess.run(["git", "add", "train.py"], check=True)
+    response, sha = _implement(project, session, "baseline")
+    assert _step(response) == "launch"
+    assert "print('loss 0.5')" in calls[0]["messages"][1]["content"]
+    assert project.vault.load("baseline").code_review == sha
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"executors": {"implement": EXECUTOR}}, "cannot run outside the harness"),
+        ({"executors": {"triage": EXECUTOR}}, "needs a person's approval"),
+    ],
+)
+def test_executors_are_limited_to_steps_without_tools_or_approval(
+    runner: CliRunner, arguments: dict[str, Any], message: str
+) -> None:
+    project = _project()
+    with pytest.raises(Exception, match=message):
+        _start(project, task="task", **arguments)

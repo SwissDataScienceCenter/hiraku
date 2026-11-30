@@ -73,6 +73,44 @@ workflow convention:
 callers can submit decisions directly and must be trusted. MCP elicitation does
 not restrict other tools or local shell access.
 
+## Answer steps outside the harness
+
+By default, every interrupt is answered by the agent session that runs the
+workflow. A workflow can instead answer some steps itself through
+`hiraku.workflows.executors.ChatExecutor`: one call to an OpenAI-compatible
+chat completions endpoint, such as a hosted model or a vLLM server. The
+executor receives the same instruction, data and `response_schema` as the
+harness, has no tools, and its reply is validated the same way. This suits steps
+whose data already holds what they need, such as reviews and analysis, and lets
+a different model than the author's answer them.
+
+The research workflow takes an `executors` argument that maps step names to
+executors:
+
+```json
+{
+  "task": "my-task",
+  "command": ["python", "train.py"],
+  "autonomous": true,
+  "executors": {
+    "review_result": {
+      "model": "Qwen/Qwen3-32B",
+      "base_url": "https://vllm.example.org/v1",
+      "api_key_env": "REVIEWER_API_KEY"
+    }
+  }
+}
+```
+
+API keys are read from the named environment variable at call time and never
+stored in checkpoints. Each call is logged under
+`.hiraku/executors/<workflow-session-id>/`. If the executor fails or its replies
+do not match the schema after `max_attempts` calls, the step is handed back to
+the harness with the last error, and a resumed session does not call it again.
+Code diffs are inlined for an executor that reviews code. Calls run while
+`workflow start` or `workflow resume` is in progress, so a slow endpoint makes
+those commands wait.
+
 ## Define a workflow
 
 Create `hiraku/workflows/greet/workflow.md`:

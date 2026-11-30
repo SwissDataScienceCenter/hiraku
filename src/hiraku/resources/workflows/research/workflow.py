@@ -7,12 +7,14 @@ import json
 import math
 import shlex
 import shutil
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
 
 import frontmatter
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -26,6 +28,13 @@ from hiraku.project import Project
 from hiraku.record import Record
 from hiraku.tracking import Run
 from hiraku.tracking.leaderboard import Leaderboard
+from hiraku.workflows.executors import (
+    ChatExecutor,
+    ExecutorError,
+    agent_id,
+    call_chat,
+    write_log,
+)
 
 Verdict = Literal["supports", "refutes", "inconclusive"]
 ReviewStage = Literal["design", "code", "result", "acceptance"]
@@ -75,6 +84,20 @@ FIX_CAPABILITIES = [
 DEFAULT_REVIEWS: tuple[ReviewStage, ...] = ("design", "result", "acceptance")
 # Keep the end of long smoke-test output.
 SMOKE_OUTPUT_LIMIT = 4000
+# Steps an executor may answer outside the harness. Their data holds what they
+# need, so a model without tools can answer them; a code diff is inlined.
+EXTERNAL_STEPS = (
+    "review_design",
+    "review_code",
+    "review_result",
+    "meta_review",
+    "acceptance_review",
+    "analyze",
+    "triage",
+    "summarize",
+)
+# Keep an inlined diff within a model's context.
+DIFF_LIMIT = 60000
 Sources = Annotated[
     list[str],
     Field(
@@ -103,6 +126,8 @@ class ResearchState(TypedDict, total=False):
     review_commit: str
     # Self-reported agent IDs and the role each one acted in.
     agents: dict[str, str]
+    # Executors that answer steps outside the harness, by step.
+    executors: dict[str, dict[str, Any]]
     step: str
     feedback: str
     final: str
@@ -154,6 +179,24 @@ class ResearchInput(_Strict):
         le=3,
         description="Times the acceptance review may reopen experiments.",
     )
+    executors: dict[str, ChatExecutor] = Field(
+        default_factory=dict,
+        description="Steps answered outside the harness, by step name, through an "
+        "OpenAI-compatible chat endpoint; the others go to the harness as before. "
+        f"Allowed steps: {', '.join(EXTERNAL_STEPS)}. A step whose executor fails "
+        "is handed back to the harness.",
+    )
+
+    @model_validator(mode="after")
+    def _check_executors(self) -> ResearchInput:
+        unknown = sorted(set(self.executors) - set(EXTERNAL_STEPS))
+        if unknown:
+            raise ValueError(
+                f"Steps that cannot run outside the harness: {', '.join(unknown)}"
+            )
+        if "triage" in self.executors and not self.autonomous:
+            raise ValueError("Triage needs a person's approval unless autonomous")
+        return self
 
 
 def _agent() -> Any:
@@ -396,6 +439,14 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         }
         if state.get("feedback"):
             payload["feedback"] = state["feedback"]
+        config = (state.get("executors") or {}).get(payload["step"])
+        if config:
+            parsed, handback = _execute(
+                ChatExecutor.model_validate(config), payload, response_model, project
+            )
+            if parsed is not None:
+                return parsed
+            payload = {**payload, "error": handback}
         while True:
             response = interrupt(payload)
             try:
@@ -438,6 +489,10 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 "review_rounds": arguments.review_rounds,
                 "acceptance_rounds": arguments.acceptance_rounds,
                 "agents": {},
+                "executors": {
+                    step: executor.model_dump()
+                    for step, executor in arguments.executors.items()
+                },
                 "feedback": "",
             },
             goto="select",
@@ -1235,6 +1290,96 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
     builder.add_edge(START, "initialize")
     builder.add_edge("done", END)
     return builder.compile(checkpointer=checkpointer)
+
+
+def _execute(
+    executor: ChatExecutor,
+    payload: dict[str, Any],
+    response_model: type[BaseModel],
+    project: Project,
+) -> tuple[BaseModel | None, str]:
+    """Answer a step through `executor`, or say why it goes back to the harness.
+
+    Each call is logged. The outcome is kept under a key of the step's payload,
+    so when LangGraph re-runs the node, for example on resuming after a handback,
+    the step is neither called again nor answered twice.
+    """
+    request = _external_payload(payload, project)
+    key = hashlib.sha256(
+        json.dumps(
+            {"executor": executor.model_dump(), "payload": request},
+            sort_keys=True,
+            default=str,
+        ).encode()
+    ).hexdigest()[:16]
+    directory = _executor_dir(project)
+    outcome_path = directory / f"{key}.json"
+    if outcome_path.is_file():
+        outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+        if outcome["outcome"] == "accepted":
+            return response_model.model_validate(outcome["reply"]), ""
+        return None, outcome["handback"]
+    errors: list[str] = []
+    for attempt in range(1, executor.max_attempts + 1):
+        entry: dict[str, Any] = {
+            "step": payload["step"],
+            "executor": executor.model_dump(),
+            "attempt": attempt,
+            "key": key,
+        }
+        try:
+            reply = call_chat(executor, request)
+            entry["reply"] = reply
+            reply = {key: value for key, value in reply.items() if key != "agent"}
+            if "agent" in response_model.model_fields:
+                reply["agent"] = agent_id(executor)
+            parsed = response_model.model_validate(reply)
+        except ExecutorError as exc:
+            error = str(exc)
+        except PydanticValidationError as exc:
+            error = f"Response does not match the schema: {exc}"
+        else:
+            write_log(directory, payload["step"], {**entry, "outcome": "accepted"})
+            outcome_path.write_text(
+                json.dumps({"outcome": "accepted", "reply": reply}, default=str),
+                encoding="utf-8",
+            )
+            return parsed, ""
+        errors.append(error)
+        write_log(directory, payload["step"], {**entry, "error": error})
+        request = {**request, "error": error}
+    handback = (
+        f"The external executor {executor.label()} could not answer this step "
+        f"after {executor.max_attempts} attempts, so it is handed back to you. "
+        f"Last error: {errors[-1]}"
+    )
+    outcome_path.write_text(
+        json.dumps({"outcome": "handed_back", "handback": handback}),
+        encoding="utf-8",
+    )
+    return None, handback
+
+
+def _external_payload(payload: dict[str, Any], project: Project) -> dict[str, Any]:
+    """The payload for an executor without tools: a diff command becomes text."""
+    data = payload["data"]
+    command = data.get("diff") if isinstance(data, dict) else None
+    if not isinstance(command, str) or not command.startswith("git diff "):
+        return payload
+    result = subprocess.run(
+        shlex.split(command), cwd=project.root, capture_output=True, text=True
+    )
+    text = result.stdout if result.returncode == 0 else result.stderr
+    if len(text) > DIFF_LIMIT:
+        text = text[:DIFF_LIMIT] + f"\n[diff truncated at {DIFF_LIMIT} characters]"
+    return {**payload, "data": {**data, "diff": command, "diff_text": text}}
+
+
+def _executor_dir(project: Project) -> Path:
+    """Where this workflow session keeps its executor logs and outcomes."""
+    configurable = get_config().get("configurable", {})
+    session = str(configurable.get("thread_id") or "session")
+    return project.root / ".hiraku" / "executors" / session
 
 
 def _role_clash(agents: dict[str, str] | None, role: str, agent: str) -> str:
