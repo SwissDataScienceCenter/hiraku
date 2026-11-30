@@ -436,26 +436,17 @@ def test_performance_plot_renders_both_axis_modes(x_metric) -> None:
     ) in content
 
 
+def _node(id_: str, x: float, y: int, state: str, **fields: object) -> dict:
+    node = {"id": id_, "x": x, "y": y, "state": state, "summary": "", "commit": ""}
+    return {**node, **fields}
+
+
 def test_research_tree_chart_is_clickable_and_empty_without_nodes() -> None:
     nodes = pd.DataFrame(
         [
-            {"id": "t", "x": 0.5, "y": 0, "state": "task", "summary": "", "commit": ""},
-            {
-                "id": "a",
-                "x": 0.0,
-                "y": 1,
-                "state": "running",
-                "summary": "A",
-                "commit": "",
-            },
-            {
-                "id": "b",
-                "x": 1.0,
-                "y": 1,
-                "state": "supports",
-                "summary": "B",
-                "commit": "",
-            },
+            _node("t", 0.5, 0, "task"),
+            _node("a", 0.0, 1, "running", summary="A"),
+            _node("b", 1.0, 1, "supports", summary="B"),
         ]
     )
     edges = pd.DataFrame(
@@ -475,26 +466,8 @@ def test_research_tree_chart_is_clickable_and_empty_without_nodes() -> None:
 def test_research_tree_chart_rings_disputed_experiments() -> None:
     nodes = pd.DataFrame(
         [
-            {
-                "id": "t",
-                "x": 0.0,
-                "y": 0,
-                "state": "task",
-                "summary": "",
-                "commit": "",
-                "disputed": False,
-                "note": "Acceptance: accept",
-            },
-            {
-                "id": "a",
-                "x": 0.0,
-                "y": 1,
-                "state": "needs researcher",
-                "summary": "A",
-                "commit": "",
-                "disputed": True,
-                "note": "",
-            },
+            _node("t", 0.0, 0, "task", disputed=False, note="Acceptance: accept"),
+            _node("a", 0.0, 1, "needs researcher", summary="A", disputed=True, note=""),
         ]
     )
     edges = pd.DataFrame([{"x": 0.0, "y": 0, "x2": 0.0, "y2": 1}])

@@ -86,19 +86,7 @@ def test_research_setup_accepts_project_context(runner: CliRunner) -> None:
     assert designed["interrupts"][0]["value"]["step"] == "design"
 
     implementation = resume_workflow(
-        session,
-        {
-            "experiments": [
-                {
-                    "record_id": "baseline",
-                    "summary": "Baseline",
-                    "hypothesis": "Loss falls",
-                    "expected": "Lower loss",
-                    "change": "Train a model",
-                }
-            ]
-        },
-        project=project,
+        session, {"experiments": [_plan()]}, project=project
     )
     assert implementation["interrupts"][0]["value"]["step"] == "implement"
     experiment = project.vault.load("baseline")
@@ -106,10 +94,7 @@ def test_research_setup_accepts_project_context(runner: CliRunner) -> None:
     assert experiment.type == "experiment"
     assert experiment.id == "baseline"
 
-    subprocess.run(["git", "config", "user.name", "Test"], check=True)
-    subprocess.run(["git", "config", "user.email", "test@example.invalid"], check=True)
-    subprocess.run(["git", "commit", "--allow-empty", "-m", "baseline"], check=True)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    commit = _commit("baseline")
     launch = resume_workflow(session, {"commit": commit}, project=project)
     assert launch["interrupts"][0]["value"]["step"] == "launch"
 
@@ -134,36 +119,16 @@ def test_research_setup_accepts_project_context(runner: CliRunner) -> None:
 
 
 def test_research_accepts_task_name(runner: CliRunner) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    task = project.vault.create(
-        "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
-    )
-    started = start_workflow(
-        "research",
-        {"task": "task", "command": ["python", "train.py"]},
-        project=project,
-    )
-    interrupt = started["interrupts"][0]["value"]
+    interrupt = _value(_start(_project(), task="task"))
     assert interrupt["step"] == "design"
-    assert interrupt["data"]["task"] == task.id
+    assert interrupt["data"]["task"] == "task"
 
 
 def test_research_does_not_pick_an_existing_task_implicitly(
     runner: CliRunner,
 ) -> None:
     # Without a `task` argument research drafts one, even when a task exists.
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    project.vault.create(
-        "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
-    )
-    started = start_workflow(
-        "research", {"command": ["python", "train.py"]}, project=project
-    )
-    assert started["interrupts"][0]["value"]["step"] == "draft"
+    assert _step(_start(_project())) == "draft"
 
 
 def _value(response: dict[str, Any]) -> dict[str, Any]:
@@ -185,24 +150,27 @@ SOURCES = ["model knowledge"]
 LOSS = {"run_id": "run-1", "metric": "loss", "value": 0.5}
 
 
-def _autonomous_study(**options: Any) -> tuple[Project, str, dict[str, Any]]:
+def _project(*leaderboards: str) -> Project:
+    """A project with its setup context, CSV leaderboards and a `task` on loss."""
     project = Project.discover()
     project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    task = project.vault.create(
+    for name in ("runs", *leaderboards):
+        Leaderboard.create(project, name, {"type": "csv", "path": f"{name}.csv"})
+    project.vault.create(
         "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
     )
-    started = start_workflow(
-        "research",
-        {
-            "task": task.id,
-            "command": ["python", "train.py"],
-            "autonomous": True,
-            "reviews": ["design", "code", "result", "acceptance"],
-            **options,
-        },
-        project=project,
-    )
+    return project
+
+
+def _start(project: Project, **arguments: Any) -> dict[str, Any]:
+    arguments = {"command": ["python", "train.py"], **arguments}
+    return start_workflow("research", arguments, project=project)
+
+
+def _autonomous_study(**options: Any) -> tuple[Project, str, dict[str, Any]]:
+    project = _project()
+    options = {"reviews": ["design", "code", "result", "acceptance"], **options}
+    started = _start(project, task="task", autonomous=True, **options)
     return project, started["workflow_session_id"], started
 
 
@@ -276,36 +244,42 @@ def _write_runs(project: Project, *rows: str) -> None:
     )
 
 
+def _analyze(
+    project: Project, session: str, sha: str, record: str = "baseline"
+) -> dict[str, Any]:
+    """Launch, record one run of `sha` with loss 0.5, and send the analysis."""
+    run = "run-1" if record == "baseline" else f"run-{record}"
+    resume_workflow(session, {"event": "launched"}, project=project)
+    _write_runs(project, f"{run},{record},{sha},0.5")
+    resume_workflow(session, {"event": "checked"}, project=project)
+    analysis = {"verdict": "supports", "conclusion": f"{run}: loss 0.5"}
+    return resume_workflow(session, analysis, project=project)
+
+
 def _to_result_review(project: Project, session: str) -> str:
     response, sha = _to_code_review(project, session)
     assert _step(response) == "review_code"
     _approve_code(project, session)
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-1,baseline,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    analyzed = resume_workflow(
-        session,
-        {"verdict": "supports", "conclusion": "run-1: loss 0.5"},
-        project=project,
-    )
-    assert _step(analyzed) == "review_result"
+    assert _step(_analyze(project, session, sha)) == "review_result"
     return sha
 
 
 def _result_review(
-    project: Project, session: str, decision: str = "approve", *findings: dict[str, Any]
+    project: Project,
+    session: str,
+    decision: str = "approve",
+    *findings: dict[str, Any],
+    own_verdict: str = "supports",
+    evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    return resume_workflow(
-        session,
-        {
-            "own_verdict": "supports",
-            "decision": decision,
-            "findings": list(findings),
-            "sources": SOURCES,
-            "evidence": [LOSS],
-        },
-        project=project,
-    )
+    response = {
+        "own_verdict": own_verdict,
+        "decision": decision,
+        "findings": list(findings),
+        "sources": SOURCES,
+        "evidence": [LOSS] if evidence is None else evidence,
+    }
+    return resume_workflow(session, response, project=project)
 
 
 def _answer(
@@ -347,17 +321,8 @@ def _dispute_until_meta(project: Project, session: str) -> dict[str, Any]:
 
 
 def test_design_is_reviewed_by_default(runner: CliRunner) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    task = project.vault.create(
-        "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
-    )
-    started = start_workflow(
-        "research",
-        {"task": task.id, "command": ["python", "train.py"], "autonomous": True},
-        project=project,
-    )
+    project = _project()
+    started = _start(project, task="task", autonomous=True)
     reviewing = _design(project, started["workflow_session_id"])
     assert _step(reviewing) == "review_design"
     assert project.vault.load("baseline").review_stages == [
@@ -378,14 +343,7 @@ def test_only_the_result_and_the_study_are_reviewed_when_chosen(
     launch, sha = _implement(project, session, "baseline")
     assert _step(launch) == "launch"
     assert project.vault.load("baseline").review_stages == ["result", "acceptance"]
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-1,baseline,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    result = resume_workflow(
-        session,
-        {"verdict": "supports", "conclusion": "run-1: loss 0.5"},
-        project=project,
-    )
+    result = _analyze(project, session, sha)
     assert _step(result) == "review_result"
     assert _step(_result_review(project, session)) == "triage"
     resume_workflow(session, {"decision": "stop", "reason": "Done"}, project=project)
@@ -511,14 +469,7 @@ def test_an_autonomous_study_without_reviews_runs_straight_through(
     project, session, _ = _autonomous_study(reviews=[])
     _design(project, session)
     _, sha = _implement(project, session, "baseline")
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-1,baseline,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    triage = resume_workflow(
-        session,
-        {"verdict": "supports", "conclusion": "run-1: loss 0.5"},
-        project=project,
-    )
+    triage = _analyze(project, session, sha)
     assert _step(triage) == "triage"
     done = resume_workflow(
         session, {"decision": "stop", "reason": "Done"}, project=project
@@ -533,14 +484,7 @@ def test_the_study_ends_after_the_result_review_without_acceptance(
     project, session, _ = _autonomous_study(reviews=["result"])
     _design(project, session)
     _, sha = _implement(project, session, "baseline")
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-1,baseline,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    resume_workflow(
-        session,
-        {"verdict": "supports", "conclusion": "run-1: loss 0.5"},
-        project=project,
-    )
+    _analyze(project, session, sha)
     assert _step(_result_review(project, session)) == "triage"
     done = resume_workflow(
         session, {"decision": "stop", "reason": "Done"}, project=project
@@ -572,14 +516,7 @@ def test_autonomous_study_reviews_design_code_and_result(runner: CliRunner) -> N
     assert _step(code) == "review_code"
     assert _value(code)["data"]["diff"].endswith(f"{sha}")
     assert _step(_approve_code(project, session)) == "launch"
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-1,baseline,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    result = resume_workflow(
-        session,
-        {"verdict": "supports", "conclusion": "run-1: loss 0.5"},
-        project=project,
-    )
+    result = _analyze(project, session, sha)
     assert _step(result) == "review_result"
     data = _value(result)["data"]
     assert data["runs"][0]["commit"] == sha
@@ -811,16 +748,9 @@ def test_provisional_result_is_disclosed_to_summary_and_acceptance(
 
 
 def test_approval_after_a_reopen_clears_a_failed_review() -> None:
-    import importlib.util
-
-    import hiraku
     from hiraku.record import Record
+    from hiraku.resources.workflows.research.workflow import _approve
 
-    path = Path(hiraku.__file__).parent / "resources/workflows/research/workflow.py"
-    spec = importlib.util.spec_from_file_location("research_workflow", path)
-    assert spec and spec.loader
-    workflow = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(workflow)
     experiment = Record(
         id="baseline",
         type="experiment",
@@ -828,7 +758,7 @@ def test_approval_after_a_reopen_clears_a_failed_review() -> None:
         conclusion="run-1: loss 0.5",
         review_failed={"stage": "result", "reason": "x", "findings": []},
     )
-    workflow._approve(experiment, "result", "reviewer")
+    _approve(experiment, "result", "reviewer")
     assert experiment.review_failed is None
     assert experiment.result_review == "approved"
 
@@ -836,23 +766,10 @@ def test_approval_after_a_reopen_clears_a_failed_review() -> None:
 def test_result_review_cites_values_that_the_data_confirms(runner: CliRunner) -> None:
     project, session, _ = _autonomous_study()
     _to_result_review(project, session)
-    wrong = resume_workflow(
-        session,
-        {
-            "own_verdict": "supports",
-            "decision": "approve",
-            "sources": SOURCES,
-            "evidence": [{**LOSS, "value": 0.1}],
-        },
-        project=project,
-    )
+    wrong = _result_review(project, session, evidence=[{**LOSS, "value": 0.1}])
     assert _step(wrong) == "review_result"
     assert "not 0.1" in _value(wrong)["feedback"]
-    none = resume_workflow(
-        session,
-        {"own_verdict": "supports", "decision": "approve", "sources": SOURCES},
-        project=project,
-    )
+    none = _result_review(project, session, evidence=[])
     assert "Cite the run values" in _value(none)["feedback"]
     assert _step(_result_review(project, session)) == "triage"
 
@@ -887,17 +804,9 @@ def test_result_fix_routes_on_what_changed(runner: CliRunner) -> None:
         session, {"verdict": "supports", "conclusion": "two runs"}, project=project
     )
     assert _step(reviewing) == "review_result"
-    resume_workflow(
-        session,
-        {
-            "own_verdict": "supports",
-            "decision": "fix",
-            "findings": [_finding("run-2 diverged.", affects="runs")],
-            "sources": SOURCES,
-            "evidence": [{"run_id": "run-2", "metric": "loss", "value": 0.6}],
-        },
-        project=project,
-    )
+    diverged = _finding("run-2 diverged.", affects="runs")
+    run_2 = {"run_id": "run-2", "metric": "loss", "value": 0.6}
+    _result_review(project, session, "fix", diverged, evidence=[run_2])
     analyzing = _answer(
         project,
         session,
@@ -918,16 +827,8 @@ def test_excluded_runs_stay_visible_to_the_result_review(runner: CliRunner) -> N
     project, session, _ = _autonomous_study()
     sha = _to_result_review(project, session)
     _write_runs(project, f"run-1,baseline,{sha},0.5", "run-old,baseline,deadbeef,0.1")
-    resume_workflow(
-        session,
-        {
-            "own_verdict": "supports",
-            "decision": "fix",
-            "findings": [_finding("Check the other run.", affects="runs")],
-            "sources": SOURCES,
-            "evidence": [LOSS],
-        },
-        project=project,
+    _result_review(
+        project, session, "fix", _finding("Check the other run.", affects="runs")
     )
     reviewing = _answer(project, session, "result-1.1", "dispute")
     data = _value(reviewing)["data"]
@@ -1001,14 +902,7 @@ def test_a_frozen_summary_is_restored_so_the_fix_can_go_on(
 
 
 def test_several_leaderboards_are_a_setup_problem(runner: CliRunner) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    Leaderboard.create(project, "other", {"type": "csv", "path": "other.csv"})
-    started = start_workflow(
-        "research", {"command": ["python", "train.py"]}, project=project
-    )
-    value = started["interrupts"][0]["value"]
+    value = _value(_start(_project("other")))
     assert value["step"] == "setup"
     assert any("several leaderboards" in item for item in value["data"]["problems"])
 
@@ -1016,23 +910,9 @@ def test_several_leaderboards_are_a_setup_problem(runner: CliRunner) -> None:
 def test_the_leaderboard_argument_selects_where_runs_are_read(
     runner: CliRunner,
 ) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    Leaderboard.create(project, "other", {"type": "csv", "path": "other.csv"})
-    task = project.vault.create(
-        "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
-    )
-    started = start_workflow(
-        "research",
-        {
-            "task": task.id,
-            "command": ["python", "train.py"],
-            "autonomous": True,
-            "reviews": [],
-            "leaderboard": "other",
-        },
-        project=project,
+    project = _project("other")
+    started = _start(
+        project, task="task", autonomous=True, reviews=[], leaderboard="other"
     )
     session = started["workflow_session_id"]
     assert _step(started) == "design"
@@ -1051,15 +931,7 @@ def test_the_leaderboard_argument_selects_where_runs_are_read(
 
 
 def test_an_unknown_leaderboard_is_a_setup_problem(runner: CliRunner) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    started = start_workflow(
-        "research",
-        {"command": ["python", "train.py"], "leaderboard": "missing"},
-        project=project,
-    )
-    value = started["interrupts"][0]["value"]
+    value = _value(_start(_project(), leaderboard="missing"))
     assert value["step"] == "setup"
     assert any("'missing' does not exist" in item for item in value["data"]["problems"])
 
@@ -1129,22 +1001,8 @@ def test_out_of_scope_finding_waits_for_the_researcher_alone(
     )
     assert _step(asked) == "review_code"
     resume_workflow(session, {"decision": "approve"}, project=project)
-    resume_workflow(session, {"event": "launched"}, project=project)
-    _write_runs(project, f"run-b,b,{sha},0.5")
-    resume_workflow(session, {"event": "checked"}, project=project)
-    resume_workflow(
-        session, {"verdict": "supports", "conclusion": "run-b: 0.5"}, project=project
-    )
-    resume_workflow(
-        session,
-        {
-            "own_verdict": "supports",
-            "decision": "approve",
-            "sources": SOURCES,
-            "evidence": [{"run_id": "run-b", "metric": "loss", "value": 0.5}],
-        },
-        project=project,
-    )
+    _analyze(project, session, sha, record="b")
+    _result_review(project, session, evidence=[{**LOSS, "run_id": "run-b"}])
     ask = resume_workflow(
         session, {"decision": "stop", "reason": "Done"}, project=project
     )
@@ -1237,16 +1095,7 @@ def test_acceptance_review_reopens_an_experiment_once(runner: CliRunner) -> None
         conclusion="One seed only",
     )
     assert _step(reviewing) == "review_result"
-    resume_workflow(
-        session,
-        {
-            "own_verdict": "inconclusive",
-            "decision": "approve",
-            "sources": SOURCES,
-            "evidence": [LOSS],
-        },
-        project=project,
-    )
+    _result_review(project, session, own_verdict="inconclusive")
     resume_workflow(session, {"report": "baseline: one seed"}, project=project)
     # The reopen budget is spent: the outcome records what stays open.
     done = resume_workflow(session, reopen, project=project)
@@ -1270,17 +1119,8 @@ def test_code_review_must_not_change_the_commit(runner: CliRunner) -> None:
 
 
 def test_reviews_are_skipped_when_a_person_approves(runner: CliRunner) -> None:
-    project = Project.discover()
-    project.vault.create("project-setup", type="context")
-    Leaderboard.create(project, "runs", {"type": "csv", "path": "runs.csv"})
-    task = project.vault.create(
-        "task", type="task", metrics=[{"name": "loss", "direction": "minimize"}]
-    )
-    started = start_workflow(
-        "research",
-        {"task": task.id, "command": ["python", "train.py"]},
-        project=project,
-    )
+    project = _project()
+    started = _start(project, task="task")
     assert "wait for their approval" in _value(started)["instruction"]
     assert _value(started)["step"] == "design"
     implementing = _design(project, started["workflow_session_id"])

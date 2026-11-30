@@ -338,6 +338,17 @@ def test_safe_url(url: str | None, expected: str | None) -> None:
     assert safe_url(url) == expected
 
 
+@pytest.fixture
+def research(tmp_path: Path) -> Project:
+    return Project.create(tmp_path, install_skill=False)
+
+
+def _states(records: list[Record], runs_df: pd.DataFrame | None = None) -> dict:
+    runs_df = arrow_frame([], RUN_COLUMNS) if runs_df is None else runs_df
+    nodes, _edges = research_tree(records, runs_df, "t")
+    return dict(zip(nodes["id"], nodes["state"], strict=True))
+
+
 def _research_records(project: Project) -> list[Record]:
     vault = project.vault
     vault.create("t", type="task")
@@ -365,11 +376,8 @@ def _research_records(project: Project) -> list[Record]:
     return vault.list()
 
 
-def test_research_tree_states_follow_the_evidence_on_records(
-    tmp_path: Path,
-) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    records = _research_records(project)
+def test_research_tree_states_follow_the_evidence_on_records(research) -> None:
+    records = _research_records(research)
     runs_df = arrow_frame(
         [
             # A run at another commit does not count for b.
@@ -379,10 +387,7 @@ def test_research_tree_states_follow_the_evidence_on_records(
         RUN_COLUMNS,
     )
 
-    nodes, _edges = research_tree(records, runs_df, "t")
-
-    states = dict(zip(nodes["id"], nodes["state"], strict=True))
-    assert states == {
+    assert _states(records, runs_df) == {
         "t": "task",
         "a": "to implement",
         "b": "to launch",
@@ -396,28 +401,23 @@ def test_research_tree_states_follow_the_evidence_on_records(
 
 
 def test_research_tree_shows_only_experiments_and_tolerates_bad_sequences(
-    tmp_path: Path,
+    research,
 ) -> None:
     # Only experiments are steps of the study, as in the research workflow, and a
     # hand-edited sequence must not break the chart.
-    project = Project.create(tmp_path, install_skill=False)
-    vault = project.vault
+    vault = research.vault
     vault.create("t", type="task")
     vault.create("a", type="experiment", parent_id="t", sequence="1a")
     vault.create("b", type="experiment", parent_id="t", sequence=2)
     vault.create("notes", type="context", parent_id="t")
-    runs_df = arrow_frame([], RUN_COLUMNS)
 
-    nodes, _edges = research_tree(vault.list(), runs_df, "t")
-
-    assert set(nodes["id"]) == {"t", "a", "b"}
+    assert set(_states(vault.list())) == {"t", "a", "b"}
 
 
 def test_research_tree_shows_review_exits_disputes_and_acceptance(
-    tmp_path: Path,
+    research,
 ) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    vault = project.vault
+    vault = research.vault
     vault.create(
         "t",
         type="task",
@@ -485,19 +485,21 @@ def test_research_tree_shows_review_exits_disputes_and_acceptance(
     assert rows.loc["t", "note"] == "Acceptance: accept_with_caveats"
 
 
-def test_research_tree_shows_only_the_reviews_a_study_runs(tmp_path: Path) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    project.vault.create("t", type="task")
-    for record_id, stages in (("result_only", ["result"]), ("with_code", ["code"])):
-        project.vault.create(
-            record_id,
-            type="experiment",
-            parent_id="t",
-            commit="a" * 40,
-            state="implemented",
-            review_stages=stages,
+def test_research_tree_shows_only_the_reviews_a_study_runs(research) -> None:
+    # A person's study (`person`) has no reviews on its records: nothing is to review.
+    vault = research.vault
+    vault.create("t", type="task")
+    implemented = {"commit": "a" * 40, "state": "implemented"}
+    for record_id, stages in (
+        ("result_only", ["result"]),
+        ("with_code", ["code"]),
+        ("person", None),
+    ):
+        reviews = {"review_stages": stages} if stages else {}
+        vault.create(
+            record_id, type="experiment", parent_id="t", **implemented, **reviews
         )
-    project.vault.create(
+    vault.create(
         "analyzed",
         type="experiment",
         parent_id="t",
@@ -506,40 +508,15 @@ def test_research_tree_shows_only_the_reviews_a_study_runs(tmp_path: Path) -> No
         review_stages=["code"],
     )
 
-    nodes, _edges = research_tree(
-        project.vault.list(), arrow_frame([], RUN_COLUMNS), "t"
-    )
-
-    states = dict(zip(nodes["id"], nodes["state"], strict=True))
+    states = _states(vault.list())
     assert states["result_only"] == "to launch"
     assert states["with_code"] == "to review"
+    assert states["person"] == "to launch"
     assert states["analyzed"] == "to triage"
 
 
-def test_research_tree_ignores_review_fields_without_reviews(tmp_path: Path) -> None:
-    # A person's study has no reviews on its records: nothing is "to review".
-    project = Project.create(tmp_path, install_skill=False)
-    project.vault.create("t", type="task")
-    project.vault.create(
-        "a",
-        type="experiment",
-        parent_id="t",
-        commit="a" * 40,
-        state="implemented",
-    )
-
-    nodes, _edges = research_tree(
-        project.vault.list(), arrow_frame([], RUN_COLUMNS), "t"
-    )
-
-    assert dict(zip(nodes["id"], nodes["state"], strict=True))["a"] == "to launch"
-
-
-def test_research_tree_layout_places_parents_above_their_children(
-    tmp_path: Path,
-) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    records = _research_records(project)
+def test_research_tree_layout_places_parents_above_their_children(research) -> None:
+    records = _research_records(research)
 
     nodes, edges = research_tree(records, arrow_frame([], RUN_COLUMNS), "t")
 
@@ -556,17 +533,15 @@ def test_research_tree_layout_places_parents_above_their_children(
     assert placed.loc["b", "commit"] == "bbbbbbb"
 
 
-def test_research_tree_handles_unknown_tasks_and_parent_cycles(
-    tmp_path: Path,
-) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    project.vault.create("t", type="task")
-    project.vault.create("x", type="experiment", parent_id="t")
-    project.vault.create("y", type="experiment", parent_id="x")
-    cyclic = project.vault.load("x")
+def test_research_tree_handles_unknown_tasks_and_parent_cycles(research) -> None:
+    vault = research.vault
+    vault.create("t", type="task")
+    vault.create("x", type="experiment", parent_id="t")
+    vault.create("y", type="experiment", parent_id="x")
+    cyclic = vault.load("x")
     cyclic.parent_id = "y"
-    project.vault.save(cyclic, overwrite=True)
-    records = project.vault.list()
+    vault.save(cyclic, overwrite=True)
+    records = vault.list()
     runs_df = arrow_frame([], RUN_COLUMNS)
 
     empty_nodes, empty_edges = research_tree(records, runs_df, "missing")
