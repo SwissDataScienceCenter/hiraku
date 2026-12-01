@@ -97,7 +97,7 @@ def test_bundled_views_place_all_interactive_cells() -> None:
     }
     assert 'role="tablist"' not in view
     assert "<h1>Hiraku dashboard</h1>" in view
-    assert view.count("Swiss Data Science Center") == 1
+    assert "<footer" not in view
     assert "workflow_selection" not in named
     assert "workflow_details" not in named
     assert "record_editor" not in named
@@ -124,6 +124,7 @@ def test_init_dashboard_copies_the_notebook(project: Project) -> None:
         .replace('css_file="studio/', 'css_file="studio/dashboard/')
     )
     view_root = notebook.parent / "studio" / "dashboard" / "html"
+    assert 'provider = "marimo-studio/vanilla"' in (view_root / "view.toml").read_text()
     assert (view_root / "components.css").read_bytes() == (
         BUNDLED_VIEWS / "html" / "components.css"
     ).read_bytes()
@@ -131,11 +132,6 @@ def test_init_dashboard_copies_the_notebook(project: Project) -> None:
     assert view.read_text(encoding="utf-8") == (
         (BUNDLED_VIEWS / "html" / "index.html").read_text(encoding="utf-8")
     )
-    for logo in ("sdsc-logo.svg", "sdsc-logo-white.svg"):
-        relative = Path("assets") / logo
-        assert (view_root / relative).read_bytes() == (
-            BUNDLED_VIEWS / "html" / relative
-        ).read_bytes()
     assert (notebook.parent / ".gitignore").read_text() == (
         "__marimo__/\n.locks/\n.artifacts/\n"
     )

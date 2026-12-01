@@ -59,6 +59,9 @@ hiraku dashboard create
 Edit the cells in `hiraku/dashboards/dashboard.py` directly or open the notebook
 editor with `hiraku dashboard edit`. The Studio layout and styles
 live in `hiraku/dashboards/studio/dashboard/html/`.
+New dashboard copies use Studio's built-in Vanilla provider. For a copy that
+uses `hiraku/html`, update the provider to `marimo-studio/vanilla` in `view.toml`
+and remove the old footer or move its logo into a cell output.
 
 To open your copy in the browser, run:
 

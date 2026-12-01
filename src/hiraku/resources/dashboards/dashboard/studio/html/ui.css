@@ -67,8 +67,6 @@ marimo-cell { display: block; --marimo-output-max-height: none; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.hk-footer { margin-top: 3rem; padding: 1.5rem; background: var(--secondary-color); }
-.hk-footer img { display: block; width: 250px; max-width: 100%; height: auto; }
 body.dark-theme { color-scheme: dark; }
 body.dark-theme #app-shell h1, body.dark-theme #app-shell h2,
 body.dark-theme #app-shell h3, body.dark-theme #app-shell h4,

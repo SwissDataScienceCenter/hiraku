@@ -64,7 +64,7 @@ def test_wheel_contains_all_packaged_example_files(tmp_path: Path) -> None:
             "components.py",
             "data.py",
             "launcher.py",
-            "provider.py",
+            "server.py",
         )
     }
     assert dashboard <= packaged, f"Missing dashboard files: {dashboard - packaged}"
