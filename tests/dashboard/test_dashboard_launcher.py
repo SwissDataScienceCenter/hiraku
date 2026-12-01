@@ -189,7 +189,12 @@ def test_serve_dashboard_runs_a_copy_outside_the_project(
     project: Project, popen: dict
 ) -> None:
     launcher.init_dashboard(project, "exploration")
-    assert launcher.serve_dashboard(project, record_id="root/a/a", port=9000) == 0
+    assert (
+        launcher.serve_dashboard(
+            project, record_id="root/a/a", port=9000, base_url="/session"
+        )
+        == 0
+    )
 
     assert popen["notebook"].parent == popen["cwd"]
     assert popen["notebook"].name == "dashboard.py"
@@ -198,6 +203,8 @@ def test_serve_dashboard_runs_a_copy_outside_the_project(
     assert popen["view"]
     assert popen["env"]["HIRAKU_PROJECT_ROOT"] == str(project.root)
     assert popen["env"]["HIRAKU_DASHBOARD_RECORD"] == "root/a/a"
+    assert popen["env"]["HIRAKU_DASHBOARD_RECORDS_URL"] == "/session/records/"
+    assert popen["command"][2] == "hiraku.dashboard.server"
     assert "9000" in popen["command"]
     assert "run" in popen["command"]
 

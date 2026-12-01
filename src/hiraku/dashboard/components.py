@@ -54,11 +54,11 @@ def markdown_view(
     runs: Sequence[Mapping[str, Any]] = (),
     open_run_id: str | None = None,
     show_id: bool = True,
+    body: mo.Html | None = None,
 ) -> mo.Html:
-    """Render a Record's front matter and Markdown body."""
+    """Render metadata above the Markdown body or a supplied viewer."""
     if record is None:
         return mo.md("No record selected.")
-    body = mo.md(record.markdown if record.markdown.strip() else empty_message)
     metadata = record_summary(
         record,
         repository_url=repository_url,
@@ -66,9 +66,10 @@ def markdown_view(
         open_run_id=open_run_id,
         show_id=show_id,
     )
-    return mo.vstack(
-        [metadata, mo.Html(f'<div class="record-markdown">{body.text}</div>')]
-    )
+    if body is None:
+        rendered = mo.md(record.markdown if record.markdown.strip() else empty_message)
+        body = mo.Html(f'<div class="record-markdown">{rendered.text}</div>')
+    return mo.vstack([metadata, body])
 
 
 def record_summary(

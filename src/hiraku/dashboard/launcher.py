@@ -173,6 +173,9 @@ def serve_dashboard(
         "HIRAKU_PROJECT_ROOT": str(project.root),
         "HIRAKU_DASHBOARD_RECORD": record_id or "",
         "HIRAKU_DASHBOARD_LEADERBOARD": leaderboard_name or "",
+        "HIRAKU_DASHBOARD_RECORDS_URL": (
+            "" if edit else f"{(base_url or '').rstrip('/')}/records/"
+        ),
     }
 
     def serve(notebook: Path) -> int:
@@ -187,6 +190,8 @@ def serve_dashboard(
             include_code=include_code,
             watch=watch,
         )
+        if not edit:
+            command[2] = "hiraku.dashboard.server"
         return _wait(subprocess.Popen(command, cwd=notebook.parent, env=environment))
 
     if has_local:

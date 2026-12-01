@@ -12,6 +12,7 @@
 .record-run > .run-provenance { margin: 6px 0 10px 1rem; }
 .record-raw pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .record-markdown { font: 14px/1.55 system-ui; }
+.record-markdown img { max-width: 100%; height: auto; }
 .record-markdown p { margin: 0 0 0.65em; }
 .record-markdown h1, .record-markdown h2, .record-markdown h3 { margin: 1em 0 0.4em; }
 .record-markdown ul, .record-markdown ol { margin: 0.4em 0 0.8em; padding-left: 1.5em; }

@@ -26,6 +26,15 @@ Hiraku opens the dashboard in your browser and prints its local URL in the
 terminal. For projects without `hiraku/dashboards/dashboard.py`, it opens the included
 dashboard without writing project files. Press Ctrl-C to stop the server.
 
+When you run `hiraku dashboard serve`, the server makes the records directory's
+visible files available under `/records/` (after any `--base-url`). For example,
+`/records/experiment/baseline` serves the original Markdown and front matter
+for the OKF ID `experiment/baseline`. Asset URLs follow their paths within the
+records directory. A record ID takes precedence if it matches an asset path.
+The bundled view renders the selected record in the browser. Use image paths
+relative to the Markdown file, such as `![Example](figures/example.png)`.
+Keep private files outside the records directory when sharing the server.
+
 In the leaderboard's **Table** view, use **Columns** to show more metrics,
 parameters, or run provenance.
 

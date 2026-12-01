@@ -80,6 +80,29 @@ def test_app_runs_every_cell_against_a_project(
     ]
 
 
+def test_record_details_point_to_the_selected_published_markdown(project, monkeypatch):
+    record = project.vault.load("root/a/a")
+    record.markdown = "![Chart](figures/chart.png)"
+    project.vault.save(record, overwrite=True)
+    monkeypatch.setenv("HIRAKU_PROJECT_ROOT", str(project.root))
+    monkeypatch.setenv("HIRAKU_DASHBOARD_RECORD", record.id)
+    monkeypatch.setenv("HIRAKU_DASHBOARD_RECORDS_URL", "/session/records/")
+    from hiraku.resources.dashboards.dashboard.app import app
+
+    outputs, definitions = app.run()
+
+    rendered = "\n".join(getattr(output, "text", "") for output in outputs)
+    assert 'data-root="/session/records/"' in rendered
+    assert 'data-source="root/a/a" data-revision="0"' in rendered
+    assert "figures/chart.png" not in rendered
+
+    refresh = definitions["refresh"]
+    refresh._update(1)
+    outputs, _ = app.run(defs={"refresh": refresh})
+    rendered = "\n".join(getattr(output, "text", "") for output in outputs)
+    assert 'data-source="root/a/a" data-revision="1"' in rendered
+
+
 def test_leaderboard_axes_switch_to_tradeoffs(project, monkeypatch):
     (project.leaderboards_dir / "default.yml").write_text(
         "source: {type: csv, path: runs.csv}\n"
