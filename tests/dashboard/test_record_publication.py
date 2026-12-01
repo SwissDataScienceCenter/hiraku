@@ -57,11 +57,10 @@ def test_dashboard_serves_raw_markdown_and_assets_under_base_url(project):
             ]
         )
     )
-    record_url = "/session/records/root/a/a"
+    record_url = "/session/records/root/a/a.md"
     assert client.get(record_url).status_code == 403
     client.headers["authorization"] = "test"
     source = project.vault.file_path("root/a/a")
-    source.with_suffix("").write_bytes(b"asset with the same path as the record ID")
     response = client.get(record_url)
     assert response.content == source.read_bytes()
     assert response.headers["content-type"].startswith("text/markdown")
@@ -72,4 +71,8 @@ def test_dashboard_serves_raw_markdown_and_assets_under_base_url(project):
     response = client.get("/session/records/root/a/chart%20one.png")
     assert response.content == b"image bytes"
     assert response.headers["content-type"] == "image/png"
-    assert client.get("/records/root/a/a").status_code == 404
+    asset_url = "/session/records/root/a/a"
+    assert client.get(asset_url).status_code == 404
+    source.with_suffix("").write_bytes(b"extensionless asset")
+    assert client.get(asset_url).content == b"extensionless asset"
+    assert client.get("/records/root/a/a.md").status_code == 404

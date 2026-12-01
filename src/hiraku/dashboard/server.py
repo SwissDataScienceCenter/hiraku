@@ -11,7 +11,7 @@ from starlette.middleware import Middleware
 from starlette.responses import FileResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from ..errors import RecordNotFoundError, ValidationError
+from ..errors import RecordNotFoundError
 from ..project import Project
 from ..record import Vault
 
@@ -38,23 +38,15 @@ class RecordPublication:
 
     def file_response(self, relative_path: str) -> Response:
         try:
-            record = self.vault.file_path(relative_path)
-            path = self.vault.published_file(
-                record.relative_to(self.vault.root).as_posix()
-            )
+            path = self.vault.published_file(relative_path)
+        except RecordNotFoundError:
+            return Response(status_code=404)
+
+        media_type, encoding = guess_type(relative_path)
+        if relative_path.lower().endswith(".md"):
             media_type = "text/markdown"
-        except (RecordNotFoundError, ValidationError, OSError, RuntimeError):
-            try:
-                path = self.vault.published_file(relative_path)
-            except RecordNotFoundError:
-                return Response(status_code=404)
-            media_type, encoding = guess_type(relative_path)
-            if not media_type or encoding or not media_type.startswith("image/"):
-                media_type = (
-                    "text/markdown"
-                    if relative_path.lower().endswith(".md")
-                    else "application/octet-stream"
-                )
+        elif not media_type or encoding or not media_type.startswith("image/"):
+            media_type = "application/octet-stream"
 
         return FileResponse(
             path,

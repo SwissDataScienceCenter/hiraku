@@ -19,10 +19,8 @@ app = marimo.App(css_file="studio/html/components.css")
 
 
 with app.setup:
-    import html
     import os
     from pathlib import Path
-    from urllib.parse import quote
 
     import marimo as mo
 
@@ -235,7 +233,6 @@ def record_tree(
 @app.cell
 def record_details(
     all_runs_df,
-    refresh,
     repository_url,
     selected_record,
     selected_run,
@@ -245,18 +242,8 @@ def record_details(
         _heading = mo.Html('<h2 class="record-details-heading">Run details</h2>')
         _details = hc.run_details(selected_run)
     else:
-        _body = None
         if selected_record is not None:
             _heading = hc.record_heading(selected_record)
-            _root = os.environ.get("HIRAKU_DASHBOARD_RECORDS_URL")
-            if _root:
-                _source = quote(selected_record.id)
-                _body = mo.Html(
-                    '<hiraku-record class="record-markdown" '
-                    f'data-root="{html.escape(_root, quote=True)}" '
-                    f'data-source="{_source}" data-revision="{refresh.value}">'
-                    "Loading record…</hiraku-record>"
-                )
         _runs = (
             all_runs_df.loc[all_runs_df["record"] == selected_record.id].to_dict(
                 "records"
@@ -270,7 +257,7 @@ def record_details(
             runs=_runs,
             open_run_id=selected_run["run"] if selected_run is not None else None,
             show_id=False,
-            body=_body,
+            records_url=os.environ.get("HIRAKU_DASHBOARD_RECORDS_URL", ""),
         )
     mo.vstack([_heading, _details])
     return

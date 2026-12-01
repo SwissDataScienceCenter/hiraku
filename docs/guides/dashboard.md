@@ -28,11 +28,11 @@ dashboard without writing project files. Press Ctrl-C to stop the server.
 
 When you run `hiraku dashboard serve`, the server makes the records directory's
 visible files available under `/records/` (after any `--base-url`). For example,
-`/records/experiment/baseline` serves the original Markdown and front matter
-for the OKF ID `experiment/baseline`. Asset URLs follow their paths within the
-records directory. A record ID takes precedence if it matches an asset path.
-The bundled view renders the selected record in the browser. Use image paths
-relative to the Markdown file, such as `![Example](figures/example.png)`.
+`/records/experiment/baseline.md` serves the original Markdown and front matter.
+Record and asset URLs follow their file paths within the records directory.
+The bundled view renders the selected record and loads images from their
+published URLs. Use image paths relative to the Markdown file, such as
+`![Example](figures/example.png)`.
 Keep private files outside the records directory when sharing the server.
 
 In the leaderboard's **Table** view, use **Columns** to show more metrics,
@@ -59,9 +59,9 @@ hiraku dashboard create
 Edit the cells in `hiraku/dashboards/dashboard.py` directly or open the notebook
 editor with `hiraku dashboard edit`. The Studio layout and styles
 live in `hiraku/dashboards/studio/dashboard/html/`.
-New dashboard copies use Studio's built-in Vanilla provider. For a copy that
-uses `hiraku/html`, update the provider to `marimo-studio/vanilla` in `view.toml`
-and remove the old footer or move its logo into a cell output.
+New dashboard copies use Studio's built-in Vanilla provider. The old
+`hiraku/html` name also uses Vanilla. For existing copies with a local footer
+image, remove the footer or inline its SVG directly in `index.html`.
 
 To open your copy in the browser, run:
 
