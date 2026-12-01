@@ -37,7 +37,6 @@ from hiraku.job import (
     run_local,
     submit_job,
     validate_command,
-    wait_for_submissions,
 )
 from hiraku.project import Project
 
@@ -978,7 +977,7 @@ def test_cli_wait_returns_final_status_and_exit_code(project, detached, monkeypa
     job_id = _submit_detached(runner, "import time; time.sleep(1); raise SystemExit(7)")
     waited = runner.invoke(main, ["job", "wait", job_id[:8], "--json"])
     assert waited.exit_code == 1, waited.output
-    [shown] = json.loads(waited.output)
+    shown = json.loads(waited.output)
     assert shown["id"] == job_id
     assert shown["status"]["state"] == "FAILED"
     assert shown["status"]["exit_code"] == 7
@@ -993,37 +992,32 @@ def test_cli_wait_returns_final_status_and_exit_code(project, detached, monkeypa
     assert "FAILED" in again.output
 
 
-def test_cli_wait_for_several_jobs(project, detached, monkeypatch):
+def test_cli_wait_returns_success(project, detached, monkeypatch):
     monkeypatch.chdir(project.root)
     runner = CliRunner()
-    first = _submit_detached(runner, "pass")
-    second = _submit_detached(runner, "import time; time.sleep(1)")
-    waited = runner.invoke(main, ["job", "wait", first, second, "--json"])
+    job_id = _submit_detached(runner, "pass")
+    waited = runner.invoke(main, ["job", "wait", job_id, "--json"])
     assert waited.exit_code == 0, waited.output
     shown = json.loads(waited.output)
-    assert [item["id"] for item in shown] == [first, second]
-    assert {item["status"]["state"] for item in shown} == {"COMPLETED"}
+    assert shown["id"] == job_id
+    assert shown["status"]["state"] == "COMPLETED"
 
 
-def test_cli_wait_any_and_timeout(project, detached, monkeypatch):
+@pytest.mark.parametrize("timeout", ["0", "1s"])
+def test_cli_wait_timeout(project, detached, monkeypatch, timeout):
     monkeypatch.chdir(project.root)
     runner = CliRunner()
     slow = _submit_detached(runner, "import time; time.sleep(60)")
-    fast = _submit_detached(runner, "pass")
     try:
         started = time.monotonic()
-        timed_out = runner.invoke(main, ["job", "wait", slow, "--timeout", "1s"])
+        timed_out = runner.invoke(
+            main, ["job", "wait", slow, "--timeout", timeout, "--json"]
+        )
         assert timed_out.exit_code == 124, timed_out.output
         assert time.monotonic() - started < 30
-        assert not Submission.load(project, slow).status.final
-
-        either = runner.invoke(main, ["job", "wait", slow, fast, "--any", "--json"])
-        assert either.exit_code == 0, either.output
-        states = {
-            item["id"]: item["status"]["state"] for item in json.loads(either.output)
-        }
-        assert states[fast] == "COMPLETED"
-        assert states[slow] not in {"COMPLETED", "FAILED", "CANCELED"}
+        entry = Submission.load(project, slow)
+        assert not entry.status.final
+        assert json.loads(timed_out.output) == entry.model_dump(mode="json")
     finally:
         runner.invoke(main, ["job", "cancel", slow])
 
@@ -1037,22 +1031,20 @@ def test_cli_wait_rejects_invalid_timeout(project, timeout):
     assert "--timeout" in result.output
 
 
-def test_wait_rejects_repeated_jobs_and_negative_timeout(
-    project, detached, monkeypatch
-):
-    monkeypatch.chdir(project.root)
+def test_cli_wait_rejects_multiple_job_ids(project):
+    result = CliRunner().invoke(main, ["job", "wait", "0", "1"])
+    assert result.exit_code == 2
+    assert "unexpected extra argument" in result.output
+
+
+def test_wait_rejects_negative_timeout(project, detached):
     job = prepare_job([sys.executable, "-c", "pass"], project=project)
     entry = submit_job(job, project=project, executor="local-detached")
-    result = CliRunner().invoke(main, ["job", "wait", entry.id, entry.id[:8]])
-    assert result.exit_code == 1
-    assert "only once" in result.output
     with pytest.raises(ValidationError, match="negative"):
-        wait_for_submissions([entry], project=project, timeout=timedelta(seconds=-1))
+        entry.wait(project, timeout=timedelta(seconds=-1))
 
 
-def test_wait_deadline_never_passes_a_zero_timeout(project, detached, monkeypatch):
-    # A sub-microsecond remainder rounds to timedelta(0), which PSI/J's
-    # Job.wait() treats as "wait without a timeout".
+def test_wait_delegates_to_psij_once(project, detached, monkeypatch):
     job = prepare_job([sys.executable, "-c", "pass"], project=project)
     entry = submit_job(job, project=project, executor="local-detached")
     entry.status = Status(
@@ -1061,20 +1053,19 @@ def test_wait_deadline_never_passes_a_zero_timeout(project, detached, monkeypatc
     timeouts = []
 
     class Pending:
+        status = SimpleNamespace(state=psij.JobState.QUEUED)
+
         def wait(self, *, timeout):
-            assert timeout > timedelta(0), "a zero timeout would never return"
             timeouts.append(timeout)
 
-    clock = iter([100.0, 101.0 - 4e-7])
-    monkeypatch.setattr(
-        "hiraku.job.time", SimpleNamespace(monotonic=lambda: next(clock))
-    )
     monkeypatch.setattr(Submission, "get_psi_job", lambda self: Pending())
     monkeypatch.setattr(Submission, "sync", lambda self, job=None: None)
     monkeypatch.setattr(Submission, "save", lambda self, project: None)
-    met = wait_for_submissions([entry], project=project, timeout=timedelta(seconds=1))
-    assert met is False
+    assert entry.wait(project, timeout=timedelta(0)) is None
     assert timeouts == []
+    timeout = timedelta(microseconds=1)
+    assert entry.wait(project, timeout=timeout) is None
+    assert timeouts == [timeout]
 
 
 def test_interrupting_foreground_cleans_up(project, monkeypatch):

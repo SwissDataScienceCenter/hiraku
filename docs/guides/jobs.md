@@ -67,25 +67,26 @@ hiraku job logs JOB_ID --json
 hiraku job cancel JOB_ID
 ```
 
-## Wait for jobs
+## Wait for a job
 
-`hiraku job wait` blocks until submitted jobs reach a final state, saves their
-final status to the submission history, and then shows them like
-`hiraku job status`. It works for every executor and needs no repeated
-`job status` calls:
+`hiraku job wait` blocks until a submitted job reaches a final state, saves
+the observed status to submission history, and displays it like
+`hiraku job status`. Pass a full job ID or a unique prefix.
 
 ```bash
 hiraku job wait JOB_ID
-hiraku job wait JOB_ID OTHER_JOB_ID --any --timeout 30m --json
+hiraku job wait JOB_ID --timeout 30m --json
 ```
 
-By default it waits for all given jobs; `--any` returns as soon as one of them
-is final. `--timeout` (seconds, or a number ending in `s`, `m` or `h`) returns
-earlier, with the current status of jobs that are still running. `--json`
-prints a list with one submission per job. The exit code is 0 when the final
-jobs completed successfully, 1 when one of them failed or was canceled, and 124
-when the timeout was reached first. Jobs that are already final are answered
-from history without contacting the executor.
+`--timeout` accepts seconds or a number ending in `s`, `m` or `h`. If the wait
+times out, the command shows the current status and exits with code 124.
+A timeout of zero checks the current status without waiting for an update.
+`--json` prints one submission object. The exit code is 0 for successful
+completion and 1 for failure or cancellation. Jobs that are already final are
+answered from history without contacting the executor.
+
+In Python, `submission.wait(project, timeout=...)` accepts a
+`datetime.timedelta` and returns the final Hiraku `Status`, or `None` on timeout.
 
 Only the calling process blocks: the jobs and other `hiraku` commands are not
 affected, and the command can be run again if it is interrupted. Agents can run

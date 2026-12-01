@@ -43,7 +43,6 @@ from .job import (
     prepare_job,
     run_local,
     submit_job,
-    wait_for_submissions,
 )
 from .project import Project
 from .record import Record, RecordUpdate, validate_identifier
@@ -788,8 +787,7 @@ def _parse_duration(
 
 
 @job_group.command("wait")
-@click.argument("job_ids", nargs=-1, required=True)
-@click.option("--any", "any_final", is_flag=True, help="Return when one job is final.")
+@click.argument("job_id")
 @click.option(
     "--timeout",
     callback=_parse_duration,
@@ -800,31 +798,17 @@ def _parse_duration(
 @click.pass_obj
 def job_wait(
     state: CLIContext,
-    job_ids: tuple[str, ...],
-    any_final: bool,
+    job_id: str,
     timeout: timedelta | None,
     json_output: bool,
 ) -> None:
-    """Block until jobs are final, then show them; exit 1 if one failed."""
-    entries = [Submission.from_prefix(state.project, job_id) for job_id in job_ids]
-    if len({entry.id for entry in entries}) != len(entries):
-        raise ValidationError("Each job may be given only once")
-    met = wait_for_submissions(
-        entries, project=state.project, any_final=any_final, timeout=timeout
-    )
-    results = [entry.model_dump(mode="json") for entry in entries]
-    if json_output:
-        _emit_json(results)
-    else:
-        for result in results:
-            _show_submission(result, json_output=False)
-    if not met:
+    """Wait for a job by full ID or unique prefix and show its status."""
+    entry = Submission.from_prefix(state.project, job_id)
+    status = entry.wait(state.project, timeout=timeout)
+    _show_submission(entry.model_dump(mode="json"), json_output)
+    if status is None:
         raise click.exceptions.Exit(_WAIT_TIMEOUT_EXIT)
-    final = [entry.status for entry in entries if entry.status.final]
-    if any(
-        status.state != "COMPLETED" or status.exit_code not in (None, 0)
-        for status in final
-    ):
+    if status.state != "COMPLETED" or status.exit_code not in (None, 0):
         raise click.exceptions.Exit(1)
 
 
