@@ -9,7 +9,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -22,7 +22,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send, interrupt
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from hiraku.job import (
     Submission,
@@ -104,6 +104,27 @@ proposal_reviser = model.with_structured_output(
 # Campaign state
 
 
+class CampaignInput(BaseModel):
+    """Public input contract for the Agent Server graph."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    parent_record_id: str = Field(
+        min_length=1,
+        description="Hiraku record ID providing context and receiving the synthesis.",
+    )
+    objective: str = Field(
+        min_length=1,
+        description="Research question for the campaign.",
+    )
+    budget: int = Field(
+        default=1,
+        ge=1,
+        le=10,
+        description="Experiments per hypothesis, from 1 to 10.",
+    )
+
+
 @dataclass
 class State:
     parent_record_id: str
@@ -171,11 +192,20 @@ def campaign_slug(parent_record_id: str) -> str:
 # Campaign nodes
 
 
+def validate_campaign_input(state: State) -> dict[str, Any]:
+    """Validate the request before planning or other campaign work begins."""
+    CampaignInput.model_validate(
+        {
+            "parent_record_id": state.parent_record_id,
+            "objective": state.objective,
+            "budget": state.budget,
+        }
+    )
+    return {}
+
+
 def approve(state: State):
     budget = state.budget
-
-    if not 1 <= budget <= 10:
-        raise ValueError("Budget must be between 1 and 10")
 
     decision = interrupt(
         {
@@ -749,12 +779,14 @@ async def synthesize(state: State):
 
 def build_graph():
     return (
-        StateGraph(State)
+        StateGraph(State, input_schema=CampaignInput)
+        .add_node("validate_input", validate_campaign_input)
         .add_node("approve", approve)
         .add_node("research", research)
         .add_node("plan", plan)
         .add_node("synthesize", synthesize)
-        .add_edge(START, "plan")
+        .add_edge(START, "validate_input")
+        .add_edge("validate_input", "plan")
         .add_edge("plan", "approve")
         .add_conditional_edges("approve", dispatch, ["plan", "research", END])
         .add_edge("research", "synthesize")

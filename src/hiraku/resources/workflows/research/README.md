@@ -47,7 +47,16 @@ For example, start with an existing record ID and your research question:
 
 The planner proposes testable hypotheses, then the graph pauses at its only human interrupt.
 
+The graph input schema marks `parent_record_id` and `objective` as required and
+constrains `budget` to 1–10 (default 1). The workflow validates these inputs
+before calling the planner.
+
 The plan can be approved, revised, or rejected. A revision returns to planning while approval starts one researcher per hypothesis in parallel.
+
+An interrupt pauses the thread for a decision. The current run can report
+success when it reaches that pause; check the workflow status for
+`waiting_for_input`, then inspect the state for the approval prompt before
+resuming.
 
 Each researcher creates an isolated Git worktree, investigates the project, implements and runs experiments, and records results.
 
