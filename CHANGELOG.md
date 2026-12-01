@@ -21,6 +21,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   from a Git worktree of its commit with a PSI/J executor and waits for its jobs,
   so launch and wait no longer need the harness. The workflow also ships
   `studio.py` to show its graph in LangGraph Studio.
+- Add `hiraku.workflows.executors.CliAgent` to answer workflow steps with a coding
+  agent CLI run headless (`claude -p` by default, `codex exec`, or a custom
+  command). The research workflow accepts it for every external step and for
+  design, implement and fix, which run in Git worktrees of their own, and its
+  `out_of_harness` option runs an autonomous study with one agent and Hiraku
+  jobs. A step that an executor keeps answering without meeting the workflow's
+  checks is handed back to the harness instead of being asked again.
 
 ## [0.2.0] - 2026-11-27
 

@@ -1309,3 +1309,123 @@ def test_studio_entry_point_exports_the_research_graph(runner: CliRunner) -> Non
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     assert "launch" in module.graph.get_graph().nodes
+
+
+# Headless coding agents
+
+
+FAKE_AGENT = Path(__file__).parent / "fixtures" / "fake_agent.py"
+
+
+def _fake_agent(**fields: Any) -> dict[str, Any]:
+    return {
+        "kind": "cli",
+        "agent": "custom",
+        "command": [sys.executable, str(FAKE_AGENT)],
+        **fields,
+    }
+
+
+def test_a_headless_agent_implements_in_the_experiments_own_worktree(
+    runner: CliRunner,
+) -> None:
+    project = _project()
+    _commit("initial")
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        reviews=["acceptance"],
+        executors={"implement": _fake_agent()},
+    )
+    response = _design(project, started["workflow_session_id"])
+    assert _step(response) == "launch"
+    experiment = project.vault.load("baseline")
+    assert experiment.smoke_output == "loss 0.5"
+    branches = subprocess.check_output(
+        ["git", "branch", "--list", "hiraku/research/*/baseline"], text=True
+    )
+    assert branches.strip()
+    tip = subprocess.check_output(
+        ["git", "rev-parse", branches.split()[-1]], text=True
+    ).strip()
+    assert experiment.commit == tip
+    # The person's checkout is untouched.
+    assert not Path("train.py").exists()
+
+
+def test_an_uncommitted_change_is_handed_back_to_the_harness(
+    runner: CliRunner, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_AGENT_NO_COMMIT", "1")
+    project = _project()
+    _commit("initial")
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        reviews=["acceptance"],
+        executors={"implement": _fake_agent(max_attempts=1)},
+    )
+    response = _design(project, started["workflow_session_id"])
+    assert _step(response) == "implement"
+    assert "uncommitted changes" in _value(response)["error"]
+
+
+def test_a_study_runs_out_of_harness_from_design_to_acceptance(
+    runner: CliRunner, monkeypatch, tmp_path: Path
+) -> None:
+    log = tmp_path / "agent.log"
+    monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
+    project = _project()
+    _commit("initial")
+    _write_runs(project)
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        command=_job_command(project),
+        out_of_harness=_fake_agent(),
+        jobs={"executor": "local-detached", "wait_timeout": 60.0},
+    )
+    # No step needed the harness: the study ran to its end.
+    assert not started.get("interrupts"), started["interrupts"][0]["value"].get("error")
+    steps = [line.split("\t")[0] for line in log.read_text().splitlines()]
+    assert steps == [
+        "Design",
+        "Review design",
+        "Implement",
+        "Analyze",
+        "Review result",
+        "Triage",
+        "Summarize",
+        "Acceptance review",
+    ]
+    design_dir = log.read_text().splitlines()[0].split("\t")[1]
+    assert "/.hiraku/worktrees/" in design_dir
+    experiment = project.vault.load("baseline")
+    assert experiment.verdict == "supports"
+    assert experiment.result_review == "approved"
+    assert project.vault.load("task").acceptance["outcome"] == "accept"
+
+
+def test_out_of_harness_needs_an_autonomous_study(runner: CliRunner) -> None:
+    project = _project()
+    with pytest.raises(Exception, match="needs `autonomous`"):
+        _start(project, task="task", out_of_harness=_fake_agent())
+
+
+def test_an_answer_the_node_keeps_rejecting_is_handed_back(
+    runner: CliRunner, monkeypatch
+) -> None:
+    wrong = json.loads(APPROVED_RESULT)
+    wrong["evidence"] = [{**LOSS, "value": 0.1}]
+    calls = _reviewer(monkeypatch, json.dumps(wrong))
+    executor = {**EXECUTOR, "max_attempts": 2}
+    project, session, _ = _autonomous_study(executors={"review_result": executor})
+    response, sha = _to_code_review(project, session)
+    _approve_code(project, session)
+    handed_back = _analyze(project, session, sha)
+    assert _step(handed_back) == "review_result"
+    assert "without meeting the workflow's checks" in _value(handed_back)["error"]
+    assert len(calls) <= 3

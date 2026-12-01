@@ -111,6 +111,54 @@ Code diffs are inlined for an executor that reviews code. Calls run while
 `workflow start` or `workflow resume` is in progress, so a slow endpoint makes
 those commands wait.
 
+## Run steps with a headless coding agent
+
+An executor with `"kind": "cli"` runs a coding agent CLI headless for a step:
+Claude Code (`claude -p`, the default), Codex (`codex exec`), or any other agent
+through a `custom` command template. The agent runs its own loop of reading,
+editing, running and fixing, then ends its answer with the step's JSON reply.
+It can answer every step a chat executor can, and also `design`, `implement` and
+`fix`:
+
+- `design` runs in a read-only Git worktree of the code the new experiments
+  start from.
+- `implement` and `fix` run in the experiment's own worktree, on a branch
+  `hiraku/research/<session>/<record>`, and may edit, run and commit. Hiraku
+  accepts the answer only if the reported commit is the worktree's HEAD, builds
+  on the starting commit, and leaves nothing uncommitted.
+- Every other step runs read-only, in a worktree of the experiment's commit when
+  it has one.
+
+```json
+{
+  "executors": {
+    "implement": {"kind": "cli", "agent": "claude", "model": "sonnet"},
+    "review_result": {"kind": "cli", "agent": "codex"},
+    "analyze": {
+      "kind": "cli",
+      "agent": "custom",
+      "command": ["opencode", "run", "--model", "{model}"],
+      "model": "vllm/qwen"
+    }
+  }
+}
+```
+
+`out_of_harness` applies one agent to every step that can leave the harness and
+launches jobs with `jobs` (`local-detached` if omitted). Only setup, drafting the
+task and the researcher's questions then need a person:
+
+```json
+{"autonomous": true, "out_of_harness": {"agent": "claude"}}
+```
+
+A writing agent runs commands on the machine that runs the workflow, with the
+tools its configuration allows (for Claude Code, `Bash`, edits and reads by
+default). Run studies with untrusted code in a container or another sandbox.
+The command-line flags of agent CLIs change between versions; check them
+against your installed version, and use `extra_args`, `allowed_tools` or a
+`custom` command where they differ.
+
 ## Run a study without the harness
 
 Steps answered by an executor never pause the graph, so `workflow start` and

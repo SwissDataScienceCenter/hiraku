@@ -8,7 +8,7 @@ import math
 import shlex
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypedDict
@@ -19,7 +19,15 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    TypeAdapter,
+    model_validator,
+)
 from pydantic import ValidationError as PydanticValidationError
 
 from hiraku import job as hiraku_job
@@ -33,9 +41,11 @@ from hiraku.tracking import Run
 from hiraku.tracking.leaderboard import Leaderboard
 from hiraku.workflows.executors import (
     ChatExecutor,
+    CliAgent,
     ExecutorError,
     agent_id,
     call_chat,
+    run_cli,
     write_log,
 )
 
@@ -99,6 +109,12 @@ EXTERNAL_STEPS = (
     "triage",
     "summarize",
 )
+# Steps a headless coding agent may answer: it reads the code itself, and it
+# may change it in `WRITE_STEPS`, each in the experiment's own worktree.
+CLI_STEPS = (*EXTERNAL_STEPS, "design", "implement", "fix")
+WRITE_STEPS = ("implement", "fix")
+# Steps that wait for a person's approval unless the study is autonomous.
+APPROVAL_STEPS = ("design", "triage")
 # Keep an inlined diff within a model's context.
 DIFF_LIMIT = 60000
 Sources = Annotated[
@@ -140,6 +156,19 @@ class ResearchState(TypedDict, total=False):
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+def _executor_kind(value: Any) -> str:
+    if isinstance(value, dict):
+        return str(value.get("kind", "chat"))
+    return str(getattr(value, "kind", "chat"))
+
+
+Executor = Annotated[
+    Annotated[ChatExecutor, Tag("chat")] | Annotated[CliAgent, Tag("cli")],
+    Discriminator(_executor_kind),
+]
+EXECUTOR = TypeAdapter(Executor)
 
 
 class JobRunner(_Strict):
@@ -206,12 +235,20 @@ class ResearchInput(_Strict):
         le=3,
         description="Times the acceptance review may reopen experiments.",
     )
-    executors: dict[str, ChatExecutor] = Field(
+    executors: dict[str, Executor] = Field(
         default_factory=dict,
-        description="Steps answered outside the harness, by step name, through an "
-        "OpenAI-compatible chat endpoint; the others go to the harness as before. "
-        f"Allowed steps: {', '.join(EXTERNAL_STEPS)}. A step whose executor fails "
-        "is handed back to the harness.",
+        description="Steps answered outside the harness, by step name; the others "
+        "go to the harness. `kind: chat` (the default) calls an OpenAI-compatible "
+        f"chat endpoint, for {', '.join(EXTERNAL_STEPS)}. `kind: cli` runs a coding "
+        "agent headless (Claude Code by default), also for design, implement and "
+        "fix. A step whose executor fails is handed back to the harness.",
+    )
+    out_of_harness: CliAgent | None = Field(
+        default=None,
+        description="Run every step that can leave the harness with this coding "
+        "agent, unless `executors` names another, and launch and wait for jobs "
+        "with `jobs` (`local-detached` if omitted). Setup, drafting the task and "
+        "the researcher's questions stay with the harness. Needs `autonomous`.",
     )
 
     jobs: JobRunner | None = Field(
@@ -223,14 +260,34 @@ class ResearchInput(_Strict):
 
     @model_validator(mode="after")
     def _check_executors(self) -> ResearchInput:
-        unknown = sorted(set(self.executors) - set(EXTERNAL_STEPS))
-        if unknown:
-            raise ValueError(
-                f"Steps that cannot run outside the harness: {', '.join(unknown)}"
-            )
-        if "triage" in self.executors and not self.autonomous:
-            raise ValueError("Triage needs a person's approval unless autonomous")
+        for step, executor in self.executors.items():
+            allowed = CLI_STEPS if isinstance(executor, CliAgent) else EXTERNAL_STEPS
+            if step not in allowed:
+                raise ValueError(
+                    f"Step {step!r} cannot run outside the harness with a "
+                    f"{executor.kind} executor"
+                )
+        if not self.autonomous:
+            if self.out_of_harness:
+                raise ValueError("`out_of_harness` needs `autonomous`")
+            for step in APPROVAL_STEPS:
+                if step in self.executors:
+                    raise ValueError(
+                        f"{step.title()} needs a person's approval unless autonomous"
+                    )
         return self
+
+    def resolved_executors(self) -> dict[str, ChatExecutor | CliAgent]:
+        """Executors by step, with `out_of_harness` filling the unnamed steps."""
+        executors: dict[str, ChatExecutor | CliAgent] = {}
+        if self.out_of_harness:
+            executors = {step: self.out_of_harness for step in CLI_STEPS}
+        return {**executors, **self.executors}
+
+    def resolved_jobs(self) -> JobRunner | None:
+        if self.jobs is None and self.out_of_harness:
+            return JobRunner()
+        return self.jobs
 
 
 def _agent() -> Any:
@@ -457,7 +514,14 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         capabilities: list[str],
         approval: str = "",
         role: str = "",
+        workspace: Callable[[], Path] | None = None,
+        check: Callable[[Any], str] | None = None,
     ) -> Any:
+        """Answer a step: through its executor if it has one, else the harness.
+
+        `workspace` gives a headless coding agent its working directory, and
+        `check` vets its answer (an empty string when it holds).
+        """
         instruction = markdown.section(f"## {title}")
         if title.startswith("Review "):
             rules = markdown.section("## Review rules").removeprefix("## Review rules")
@@ -476,7 +540,12 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         config = (state.get("executors") or {}).get(payload["step"])
         if config:
             parsed, handback = _execute(
-                ChatExecutor.model_validate(config), payload, response_model, project
+                EXECUTOR.validate_python(config),
+                payload,
+                response_model,
+                project,
+                workspace=workspace,
+                check=check,
             )
             if parsed is not None:
                 return parsed
@@ -525,9 +594,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 "agents": {},
                 "executors": {
                     step: executor.model_dump()
-                    for step, executor in arguments.executors.items()
+                    for step, executor in arguments.resolved_executors().items()
                 },
-                "jobs": arguments.jobs.model_dump() if arguments.jobs else None,
+                "jobs": (
+                    jobs.model_dump()
+                    if (jobs := arguments.resolved_jobs()) is not None
+                    else None
+                ),
                 "feedback": "",
             },
             goto="select",
@@ -650,6 +723,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "remaining": remaining,
             "tree": tree,
         }
+        base = parent.commit if parent.type == "experiment" else None
+
+        def design_workspace() -> Path:
+            # Read-only: the code the new experiments will start from.
+            commit = base or _head(project)
+            return _worktree(project, f"design-{parent.id}", commit)
+
         response = ask(
             state,
             "Design",
@@ -658,6 +738,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             ["record.read", "record.create", "workflow.user_input"],
             approval=_approval(state),
             role="author",
+            workspace=design_workspace,
         )
 
         def retry(message: str) -> Command[Literal["design", "select"]]:
@@ -703,6 +784,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "smoke_test_required": _autonomous(state),
             "project_setup": _project_setup(project),
         }
+        work: dict[str, Any] = {}
+
+        def implement_workspace() -> Path:
+            work["base"] = _parent_commit(experiment, project) or _head(project)
+            work["path"] = _work_tree(project, experiment.id, work["base"])
+            return work["path"]
+
         response = ask(
             state,
             "Implement",
@@ -710,6 +798,8 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             CommitResponse,
             ["filesystem.read", "filesystem.write", "shell.execute", "git.commit"],
             role="author",
+            workspace=implement_workspace,
+            check=lambda reply: _check_commit(work["path"], reply.commit, work["base"]),
         )
 
         def retry(message: str) -> Command[Literal["implement", "select"]]:
@@ -990,6 +1080,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             CodeReviewResponse,
             [*REVIEW_CAPABILITIES, "shell.execute"],
             role="code_review",
+            workspace=lambda: _experiment_tree(experiment, project),
         )
         experiment = project.vault.load(state["current"])
         if experiment.commit != state.get("review_commit"):
@@ -1037,6 +1128,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             ResultReviewResponse,
             REVIEW_CAPABILITIES,
             role="result_review",
+            workspace=lambda: _experiment_tree(experiment, project),
         )
         problem = _check_evidence(response.evidence, [evidence])
         if problem:
@@ -1089,7 +1181,36 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             )
         if kind == "code":
             data["diff"] = _diff(experiment, project)
-        response = ask(state, "Fix", data, FixResponse, FIX_CAPABILITIES, role="author")
+        work: dict[str, Any] = {}
+
+        def fix_workspace() -> Path:
+            start = experiment.commit or _parent_commit(experiment, project)
+            work["base"] = experiment.commit
+            work["path"] = _work_tree(
+                project,
+                experiment.id,
+                start or _head(project),
+                at=experiment.commit,
+            )
+            return work["path"]
+
+        def fix_check(reply: FixResponse) -> str:
+            if reply.commit:
+                return _check_commit(work["path"], reply.commit, work["base"])
+            if _git(work["path"], "status", "--porcelain"):
+                return "The worktree has uncommitted changes; commit or discard them."
+            return ""
+
+        response = ask(
+            state,
+            "Fix",
+            data,
+            FixResponse,
+            FIX_CAPABILITIES,
+            role="author",
+            workspace=fix_workspace,
+            check=fix_check,
+        )
 
         def retry(message: str) -> Command[Literal["fix", "select"]]:
             return _next("fix", state, "author", response, feedback=message)
@@ -1157,6 +1278,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             MetaReviewResponse,
             [*REVIEW_CAPABILITIES, "shell.execute"],
             role="meta_review",
+            workspace=lambda: _experiment_tree(experiment, project),
         )
 
         def retry(message: str) -> Command[Literal["meta_review", "select"]]:
@@ -1374,18 +1496,22 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
 
 
 def _execute(
-    executor: ChatExecutor,
+    executor: ChatExecutor | CliAgent,
     payload: dict[str, Any],
     response_model: type[BaseModel],
     project: Project,
+    *,
+    workspace: Callable[[], Path] | None = None,
+    check: Callable[[Any], str] | None = None,
 ) -> tuple[BaseModel | None, str]:
     """Answer a step through `executor`, or say why it goes back to the harness.
 
-    Each call is logged. The outcome is kept under a key of the step's payload,
+    Each attempt is logged. The outcome is kept under a key of the step's payload,
     so when LangGraph re-runs the node, for example on resuming after a handback,
-    the step is neither called again nor answered twice.
+    the step is neither answered again nor answered twice.
     """
-    request = _external_payload(payload, project)
+    cli = isinstance(executor, CliAgent)
+    request = payload if cli else _external_payload(payload, project)
     key = hashlib.sha256(
         json.dumps(
             {"executor": executor.model_dump(), "payload": request},
@@ -1395,39 +1521,64 @@ def _execute(
     ).hexdigest()[:16]
     directory = _executor_dir(project)
     outcome_path = directory / f"{key}.json"
+    rejected = _rejections(directory, payload)
+    if rejected > executor.max_attempts:
+        # The node keeps rejecting this executor's answers with the same feedback.
+        return None, (
+            f"The external executor {executor.label()} answered this step "
+            f"{rejected - 1} times without meeting the workflow's checks, so it is "
+            f"handed back to you. Last feedback: {payload['feedback']}"
+        )
     if outcome_path.is_file():
         outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
         if outcome["outcome"] == "accepted":
             return response_model.model_validate(outcome["reply"]), ""
         return None, outcome["handback"]
+    step = payload["step"]
     errors: list[str] = []
     for attempt in range(1, executor.max_attempts + 1):
         entry: dict[str, Any] = {
-            "step": payload["step"],
+            "step": step,
             "executor": executor.model_dump(),
             "attempt": attempt,
             "key": key,
         }
         try:
-            reply = call_chat(executor, request)
+            if cli:
+                workdir = workspace() if workspace else project.root
+                reply, details = run_cli(
+                    executor,
+                    request,
+                    workdir,
+                    directory / f"{key}-{attempt}",
+                    write=step in WRITE_STEPS,
+                )
+                entry["run"] = details
+            else:
+                reply = call_chat(executor, request)
             entry["reply"] = reply
-            reply = {key: value for key, value in reply.items() if key != "agent"}
+            reply = {name: value for name, value in reply.items() if name != "agent"}
             if "agent" in response_model.model_fields:
                 reply["agent"] = agent_id(executor)
             parsed = response_model.model_validate(reply)
+            problem = check(parsed) if check else ""
         except ExecutorError as exc:
             error = str(exc)
+        except subprocess.CalledProcessError as exc:
+            error = f"Preparing the workspace failed: {(exc.stderr or '').strip()}"
         except PydanticValidationError as exc:
             error = f"Response does not match the schema: {exc}"
         else:
-            write_log(directory, payload["step"], {**entry, "outcome": "accepted"})
-            outcome_path.write_text(
-                json.dumps({"outcome": "accepted", "reply": reply}, default=str),
-                encoding="utf-8",
-            )
-            return parsed, ""
+            if not problem:
+                write_log(directory, step, {**entry, "outcome": "accepted"})
+                outcome_path.write_text(
+                    json.dumps({"outcome": "accepted", "reply": reply}, default=str),
+                    encoding="utf-8",
+                )
+                return parsed, ""
+            error = problem
         errors.append(error)
-        write_log(directory, payload["step"], {**entry, "error": error})
+        write_log(directory, step, {**entry, "error": error})
         request = {**request, "error": error}
     handback = (
         f"The external executor {executor.label()} could not answer this step "
@@ -1439,6 +1590,24 @@ def _execute(
         encoding="utf-8",
     )
     return None, handback
+
+
+def _rejections(directory: Path, payload: dict[str, Any]) -> int:
+    """How many times in a row the node has sent this step back with its feedback.
+
+    An executor that keeps giving an answer the node rejects would otherwise loop
+    without end, since the node asks again with the same feedback.
+    """
+    path = directory / f"feedback-{payload['step']}.json"
+    feedback = payload.get("feedback") or ""
+    if not feedback:
+        path.unlink(missing_ok=True)
+        return 0
+    previous = json.loads(path.read_text()) if path.is_file() else {}
+    count = previous.get("count", 0) + 1 if previous.get("feedback") == feedback else 1
+    directory.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"feedback": feedback, "count": count}))
+    return count
 
 
 def _external_payload(payload: dict[str, Any], project: Project) -> dict[str, Any]:
@@ -1532,6 +1701,78 @@ def _worktree(project: Project, record_id: str, commit: str) -> Path:
             text=True,
         )
     return path / project.root.resolve().relative_to(top.resolve())
+
+
+def _head(project: Project) -> str:
+    """The commit checked out in the project, where a study's code starts."""
+    return GitRepository(project.root).resolve("HEAD")
+
+
+def _git(directory: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(directory), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _work_tree(
+    project: Project, record_id: str, start: str, *, at: str | None = None
+) -> Path:
+    """The experiment's writable worktree, on a branch of its own.
+
+    It is created from `start` once, so a later attempt continues from the
+    previous one. With `at`, it is moved to that commit first if it is clean,
+    for example to fix the commit that a review found wanting.
+    Returns the directory inside it that corresponds to the project root.
+    """
+    top = Path(_git(project.root, "rev-parse", "--show-toplevel"))
+    path = (
+        project.root
+        / ".hiraku"
+        / "worktrees"
+        / _session()
+        / (record_id.replace("/", "-") + "-work")
+    )
+    branch = f"hiraku/research/{_session()[:8]}/{record_id}"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _git(project.root, "worktree", "add", "-b", branch, str(path), start)
+    elif at and _git(path, "rev-parse", "HEAD") != at:
+        if _git(path, "status", "--porcelain"):
+            raise ExecutorError(f"The worktree {path} has uncommitted changes")
+        _git(path, "reset", "--hard", at)
+    return path / project.root.resolve().relative_to(top.resolve())
+
+
+def _experiment_tree(experiment: Record, project: Project) -> Path:
+    """A read-only view of the experiment's code, or the project before a commit."""
+    if not experiment.commit:
+        return project.root
+    return _worktree(project, experiment.id, str(experiment.commit))
+
+
+def _check_commit(workdir: Path, commit: str, base: str | None) -> str:
+    """Why an agent's reported commit cannot be accepted, or an empty string."""
+    try:
+        sha = _git(workdir, "rev-parse", "--verify", f"{commit}^{{commit}}")
+        head = _git(workdir, "rev-parse", "HEAD")
+        dirty = _git(workdir, "status", "--porcelain")
+    except subprocess.CalledProcessError:
+        return f"Commit {commit!r} does not exist in the worktree."
+    if sha != head:
+        return f"Commit {commit} is not the worktree's HEAD ({head}); commit there."
+    if dirty:
+        return "The worktree has uncommitted changes; commit or discard them."
+    if base and sha == base:
+        return "No new commit: commit your change before you answer."
+    if base:
+        try:
+            _git(workdir, "merge-base", "--is-ancestor", base, sha)
+        except subprocess.CalledProcessError:
+            return f"Commit {sha} does not build on {base}."
+    return ""
 
 
 def _no_run(submissions: list[Submission], stray: list[dict[str, Any]]) -> str:

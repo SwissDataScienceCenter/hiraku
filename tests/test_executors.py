@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -101,3 +102,104 @@ def test_reply_may_be_fenced(text: str, expected: dict[str, Any]) -> None:
 def test_reply_must_be_a_json_object(text: str) -> None:
     with pytest.raises(ExecutorError):
         parse_json_object(text)
+
+
+# Headless coding agents
+
+
+def _paths(tmp_path) -> dict[str, Any]:
+    return {
+        "prompt_file": tmp_path / "prompt.md",
+        "schema_file": tmp_path / "schema.json",
+        "reply_file": tmp_path / "reply.json",
+    }
+
+
+def test_claude_reads_by_default_and_writes_only_where_allowed(tmp_path) -> None:
+    from hiraku.workflows.executors import CliAgent, cli_command
+
+    agent = CliAgent(model="sonnet", max_turns=30)
+    read = cli_command(agent, _paths(tmp_path), write=False)
+    write = cli_command(agent, _paths(tmp_path), write=True)
+    assert read[:4] == ["claude", "-p", "--output-format", "json"]
+    assert "Bash" not in read[read.index("--allowedTools") + 1]
+    assert "--permission-mode" not in read
+    assert "Bash" in write[write.index("--allowedTools") + 1]
+    assert write[write.index("--permission-mode") + 1] == "acceptEdits"
+    assert write[write.index("--model") + 1] == "sonnet"
+    assert write[write.index("--max-turns") + 1] == "30"
+
+
+def test_codex_uses_its_sandbox_and_writes_the_reply_to_a_file(tmp_path) -> None:
+    from hiraku.workflows.executors import CliAgent, cli_command
+
+    agent = CliAgent(agent="codex", model="gpt-x")
+    read = cli_command(agent, _paths(tmp_path), write=False)
+    write = cli_command(agent, _paths(tmp_path), write=True)
+    assert read[read.index("--sandbox") + 1] == "read-only"
+    assert write[write.index("--sandbox") + 1] == "workspace-write"
+    assert str(tmp_path / "reply.json") in write
+    assert write[-1] == "-"
+
+
+def test_a_custom_command_fills_its_placeholders(tmp_path) -> None:
+    from hiraku.workflows.executors import CliAgent, cli_command
+
+    agent = CliAgent(
+        agent="custom",
+        model="qwen",
+        command=["run", "{model}", "{reply_file}", "{access}"],
+    )
+    assert cli_command(agent, _paths(tmp_path), write=True) == [
+        "run",
+        "qwen",
+        str(tmp_path / "reply.json"),
+        "write",
+    ]
+    with pytest.raises(ValueError, match="needs a `command`"):
+        CliAgent(agent="custom")
+
+
+def test_a_claude_reply_is_read_from_its_json_envelope(monkeypatch, tmp_path) -> None:
+    import subprocess
+
+    from hiraku.workflows.executors import CliAgent, run_cli
+
+    envelope = {
+        "type": "result",
+        "is_error": False,
+        "result": 'I committed it.\n{"commit": "abc", "nested": {"a": 1}}',
+        "session_id": "s-1",
+        "total_cost_usd": 0.1,
+    }
+
+    def run(argv, prompt, workdir, timeout):
+        assert "Work only inside the current directory" in prompt
+        return subprocess.CompletedProcess(argv, 0, json.dumps(envelope), "")
+
+    monkeypatch.setattr(executors, "_run", run)
+    reply, details = run_cli(
+        CliAgent(), PAYLOAD, tmp_path, tmp_path / "scratch", write=True
+    )
+    assert reply == {"commit": "abc", "nested": {"a": 1}}
+    assert details["session_id"] == "s-1"
+
+
+def test_an_agent_that_fails_is_an_executor_error(monkeypatch, tmp_path) -> None:
+    import subprocess
+
+    from hiraku.workflows.executors import CliAgent, run_cli
+
+    def run(argv, prompt, workdir, timeout):
+        return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+    monkeypatch.setattr(executors, "_run", run)
+    with pytest.raises(ExecutorError, match="exited with code 1: boom"):
+        run_cli(CliAgent(), PAYLOAD, tmp_path, tmp_path / "s", write=False)
+
+
+def test_the_last_top_level_object_is_the_answer() -> None:
+    from hiraku.workflows.executors import last_json_object
+
+    text = 'First {"draft": 1}.\nFinal:\n{"answer": {"inner": [1, {"x": 2}]}}'
+    assert last_json_object(text) == {"answer": {"inner": [1, {"x": 2}]}}

@@ -1,10 +1,14 @@
-"""Run a workflow step outside the harness through an OpenAI-compatible chat API.
+"""Run a workflow step outside the harness.
 
 A workflow step is an instruction, its data, and a JSON Schema for the reply. In
-harness, a person's agent session answers it through an interrupt. A
-`ChatExecutor` answers the same step with one model call instead: it has no
-tools, so it suits steps whose data already holds everything the step needs,
-such as reviews, analysis and summaries.
+harness, a person's agent session answers it through an interrupt. Outside the
+harness:
+
+- A `ChatExecutor` answers with one call to an OpenAI-compatible chat API. It
+  has no tools, so it suits steps whose data already holds what they need.
+- A `CliAgent` runs a coding agent CLI headless (Claude Code by default, Codex,
+  or any other) in a working directory. It runs its own loop of reading,
+  editing, running and fixing, so it suits design and implementation.
 
 API keys are read from the environment when a call is made. They are never part
 of the configuration, so they never reach workflow checkpoints or logs.
@@ -15,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import urllib.error
 import urllib.request
 import uuid
@@ -22,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SYSTEM_PROMPT = (
     "You carry out one step of a Hiraku research workflow. You run outside any "
@@ -152,7 +157,7 @@ def parse_json_object(text: str) -> dict[str, Any]:
     return value
 
 
-def agent_id(executor: ChatExecutor) -> str:
+def agent_id(executor: ChatExecutor | CliAgent) -> str:
     """A fresh ID for one call, so each call is its own agent in a study."""
     return f"{executor.label()}#{uuid.uuid4().hex[:8]}"
 
@@ -180,3 +185,220 @@ def _post_json(
         raise ExecutorError(f"{url} returned HTTP {exc.code}: {detail}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise ExecutorError(f"Calling {url} failed: {exc}") from exc
+
+
+# Coding agents run headless
+
+
+CLI_SYSTEM = (
+    "You carry out one step of a Hiraku research workflow as a headless coding "
+    "agent. Nobody will answer questions: decide on your own. Work only inside the "
+    "current directory, which is a Git worktree prepared for this step. {access} "
+    "When you are done, end your final message with one JSON object that matches "
+    "the response schema, and nothing after it. Leave any `agent` field empty; the "
+    "workflow fills it in."
+)
+WRITE_ACCESS = (
+    "You may edit files, run commands and commit with Git on the current branch. "
+    "Commit all your changes before you answer."
+)
+READ_ACCESS = "Read the code as you need, but do not change any file."
+# Tools a headless Claude Code may use without asking, by access.
+CLAUDE_TOOLS = {
+    "read": ["Read", "Glob", "Grep", "LS", "WebSearch", "WebFetch"],
+    "write": ["Read", "Glob", "Grep", "LS", "Edit", "MultiEdit", "Write", "Bash"],
+}
+
+
+class CliAgent(BaseModel):
+    """A coding agent CLI that answers a step headless in a working directory.
+
+    `claude` runs `claude -p`, `codex` runs `codex exec`. `custom` runs `command`,
+    for any other agent CLI (for example OpenCode or Pi on a local model).
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    kind: Literal["cli"] = "cli"
+    agent: Literal["claude", "codex", "custom"] = Field(
+        default="claude", description="Which agent CLI runs the step."
+    )
+    model: str | None = Field(
+        default=None, description="Model name passed to the agent, if any."
+    )
+    command: list[str] | None = Field(
+        default=None,
+        description="For `custom`: the argument list. Placeholders `{prompt_file}`, "
+        "`{schema_file}`, `{reply_file}`, `{model}` and `{access}` (read or write) "
+        "are filled in; the prompt is also sent on standard input. The reply is "
+        "read from `{reply_file}` if the agent writes it, otherwise from its output.",
+    )
+    extra_args: list[str] = Field(
+        default_factory=list,
+        description="Arguments appended to the `claude` or `codex` command.",
+    )
+    allowed_tools: list[str] | None = Field(
+        default=None,
+        description="For `claude`: tools allowed without asking. Defaults depend on "
+        "whether the step may write.",
+    )
+    max_turns: int | None = Field(default=None, ge=1, description="For `claude`.")
+    timeout: float = Field(default=3600, gt=0, description="Seconds per run.")
+    max_attempts: int = Field(
+        default=2,
+        ge=1,
+        le=10,
+        description="Runs before the step is handed back to the harness.",
+    )
+
+    @model_validator(mode="after")
+    def _custom_needs_command(self) -> CliAgent:
+        if self.agent == "custom" and not self.command:
+            raise ValueError("A custom agent needs a `command`")
+        return self
+
+    def label(self) -> str:
+        return f"cli:{self.agent}:{self.model or 'default'}"
+
+
+def cli_prompt(payload: dict[str, Any], *, write: bool) -> str:
+    """The full prompt for a headless agent: rules, then the step's payload."""
+    rules = CLI_SYSTEM.format(access=WRITE_ACCESS if write else READ_ACCESS)
+    return rules + "\n\n" + chat_messages(payload)[1]["content"]
+
+
+def cli_command(agent: CliAgent, paths: dict[str, Path], *, write: bool) -> list[str]:
+    """The argument list that runs `agent` for one step."""
+    if agent.agent == "claude":
+        tools = agent.allowed_tools or CLAUDE_TOOLS["write" if write else "read"]
+        argv = ["claude", "-p", "--output-format", "json"]
+        argv += ["--allowedTools", ",".join(tools)]
+        if write:
+            argv += ["--permission-mode", "acceptEdits"]
+        if agent.model:
+            argv += ["--model", agent.model]
+        if agent.max_turns:
+            argv += ["--max-turns", str(agent.max_turns)]
+        return argv + agent.extra_args
+    if agent.agent == "codex":
+        argv = [
+            "codex",
+            "exec",
+            "--sandbox",
+            "workspace-write" if write else "read-only",
+        ]
+        argv += ["--output-last-message", str(paths["reply_file"])]
+        if agent.model:
+            argv += ["-m", agent.model]
+        return argv + agent.extra_args + ["-"]
+    values = {
+        "prompt_file": str(paths["prompt_file"]),
+        "schema_file": str(paths["schema_file"]),
+        "reply_file": str(paths["reply_file"]),
+        "model": agent.model or "",
+        "access": "write" if write else "read",
+    }
+    return [part.format(**values) for part in agent.command or []]
+
+
+def run_cli(
+    agent: CliAgent,
+    payload: dict[str, Any],
+    workdir: Path,
+    scratch: Path,
+    *,
+    write: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run the agent once in `workdir` and return its JSON reply and run details.
+
+    `scratch` receives the prompt, schema and reply files; keep it outside
+    `workdir` so the agent's commits do not pick them up.
+
+    Raises:
+        ExecutorError: The agent failed, timed out or ended without a JSON object.
+    """
+    scratch.mkdir(parents=True, exist_ok=True)
+    prompt = cli_prompt(payload, write=write)
+    paths = {
+        "prompt_file": scratch / "prompt.md",
+        "schema_file": scratch / "schema.json",
+        "reply_file": scratch / "reply.json",
+    }
+    paths["prompt_file"].write_text(prompt, encoding="utf-8")
+    paths["schema_file"].write_text(
+        json.dumps(payload["response_schema"], indent=2), encoding="utf-8"
+    )
+    paths["reply_file"].unlink(missing_ok=True)
+    argv = cli_command(agent, paths, write=write)
+    details: dict[str, Any] = {"argv": argv, "workdir": str(workdir)}
+    try:
+        result = _run(argv, prompt, workdir, agent.timeout)
+    except FileNotFoundError as exc:
+        raise ExecutorError(f"Agent command not found: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ExecutorError(f"The agent did not finish in {agent.timeout} s") from exc
+    details.update(
+        returncode=result.returncode,
+        stdout_tail=result.stdout[-4000:],
+        stderr_tail=result.stderr[-4000:],
+    )
+    if result.returncode != 0:
+        raise ExecutorError(
+            f"The agent exited with code {result.returncode}: "
+            f"{(result.stderr or result.stdout)[-1000:]}"
+        )
+    text = result.stdout
+    if agent.agent == "claude":
+        try:
+            envelope = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ExecutorError(f"Unexpected output from claude: {exc}") from exc
+        details["session_id"] = envelope.get("session_id")
+        details["cost_usd"] = envelope.get("total_cost_usd")
+        if envelope.get("is_error"):
+            raise ExecutorError(f"claude ended with an error: {envelope!r:.1000}")
+        text = str(envelope.get("result") or "")
+    elif paths["reply_file"].is_file():
+        text = paths["reply_file"].read_text(encoding="utf-8")
+    return last_json_object(text), details
+
+
+def last_json_object(text: str) -> dict[str, Any]:
+    """The last top-level JSON object in an agent's final message.
+
+    Agents often explain their work before the JSON. The text is scanned from the
+    start, skipping over each object found, so an object nested in the answer is
+    never taken for the answer itself.
+    """
+    try:
+        return parse_json_object(text)
+    except ExecutorError:
+        pass
+    decoder = json.JSONDecoder()
+    found: dict[str, Any] | None = None
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(value, dict):
+            found = value
+        index = text.find("{", end)
+    if found is None:
+        raise ExecutorError("The agent's final message holds no JSON object")
+    return found
+
+
+def _run(
+    argv: list[str], prompt: str, workdir: Path, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        argv,
+        input=prompt,
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
