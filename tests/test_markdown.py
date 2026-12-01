@@ -37,6 +37,24 @@ def markdown() -> Markdown:
     return Markdown(DOCUMENT)
 
 
+def test_render_html_rewrites_links_and_images_and_escapes_raw_html() -> None:
+    markdown = Markdown(
+        "[Record](record.md) ![Chart][chart] `![Code](code.png)`\n\n"
+        '[chart]: plot.svg#detail "Example"\n\n'
+        '<img src="raw.png">'
+    )
+
+    def resolve_url(value: str) -> str | None:
+        return f"/records/{value}" if value.startswith("plot.svg") else None
+
+    rendered = markdown.render_html(resolve_url)
+
+    assert "<a>Record</a>" in rendered
+    assert 'src="/records/plot.svg#detail" alt="Chart" title="Example"' in rendered
+    assert "<code>![Code](code.png)</code>" in rendered
+    assert "&lt;img src=&quot;raw.png&quot;&gt;" in rendered
+
+
 def test_headings_are_top_level_sections_with_their_lines(markdown: Markdown) -> None:
     assert [str(item) for item in markdown.headings] == [
         "# Research",

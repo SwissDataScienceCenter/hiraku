@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import html
 from collections.abc import Callable, Mapping, Sequence
-from html.parser import HTMLParser
-from itertools import accumulate
 from posixpath import normpath
 from typing import Any
 from urllib.parse import quote, unquote, urljoin, urlsplit
@@ -20,6 +18,7 @@ import marimo as mo
 import pandas as pd
 
 from ..io import dump_yaml
+from ..markdown import Markdown
 from ..record import Record
 from .data import (
     RUN_TABLE_COLUMNS,
@@ -49,55 +48,17 @@ def record_heading(record: Record) -> mo.Html:
     )
 
 
-class _RecordLinks(HTMLParser):
-    """Rewrite record-relative links and images in Marimo's rendered markup."""
-
-    def __init__(self, markup: str, record_id: str, records_url: str) -> None:
-        super().__init__(convert_charrefs=False)
-        self.line_offsets = list(
-            accumulate((len(line) + 1 for line in markup.split("\n")), initial=0)
-        )
-        self.records_url = records_url
-        self.record_url = records_url + quote(record_id) + ".md"
-        self.replacements: list[tuple[int, int, str]] = []
-
-    def resolve(self, value: str) -> str | None:
-        try:
-            url = urlsplit(value)
-            if url.scheme or url.netloc or (not url.path and not url.query):
-                return value
-            resolved = urljoin(self.record_url, value)
-            path = unquote(urlsplit(resolved).path).replace("\\", "/")
-        except ValueError:
-            return None
-        prefix = unquote(urlsplit(self.records_url).path)
-        return resolved if normpath(path).startswith(prefix) else None
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attribute = {"img": "src", "a": "href"}.get(tag)
-        if attribute is None:
-            return
-        for index, (name, value) in enumerate(attrs):
-            if name != attribute or value is None:
-                continue
-            resolved = self.resolve(value)
-            if resolved == value:
-                return
-            if resolved is None:
-                del attrs[index]
-            else:
-                attrs[index] = (name, resolved)
-            attributes = "".join(
-                f' {key}="{html.escape(val, quote=True)}"'
-                if val is not None
-                else f" {key}"
-                for key, val in attrs
-            )
-            line, column = self.getpos()
-            start = self.line_offsets[line - 1] + column
-            end = start + len(self.get_starttag_text())
-            self.replacements.append((start, end, f"<{tag}{attributes}>"))
-            return
+def _resolve_record_url(value: str, record_url: str, records_url: str) -> str | None:
+    try:
+        url = urlsplit(value)
+        if url.scheme or url.netloc or (not url.path and not url.query):
+            return value
+        resolved = urljoin(record_url, value)
+        path = unquote(urlsplit(resolved).path).replace("\\", "/")
+    except ValueError:
+        return None
+    prefix = unquote(urlsplit(records_url).path)
+    return resolved if normpath(path).startswith(prefix) else None
 
 
 def markdown_view(
@@ -120,14 +81,17 @@ def markdown_view(
         open_run_id=open_run_id,
         show_id=show_id,
     )
-    markup = mo.md(record.markdown if record.markdown.strip() else empty_message).text
+    markdown = record.markdown if record.markdown.strip() else Markdown(empty_message)
     if records_url:
-        links = _RecordLinks(markup, record.id, records_url)
-        links.feed(markup)
-        links.close()
-        for start, end, replacement in reversed(links.replacements):
-            markup = markup[:start] + replacement + markup[end:]
-    body = mo.Html(f'<div class="record-markdown">{markup}</div>')
+        record_url = f"{records_url}{quote(record.id)}.md"
+        markup = markdown.render_html(
+            lambda value: _resolve_record_url(value, record_url, records_url)
+        )
+    else:
+        markup = markdown.render_html()
+    body = mo.Html(
+        f'<div class="record-markdown markdown prose dark:prose-invert">{markup}</div>'
+    )
     return mo.vstack([metadata, body])
 
 

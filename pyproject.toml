@@ -34,8 +34,8 @@ dependencies = [
 [project.scripts]
 hiraku = "hiraku.cli:main"
 
-[project.entry-points."marimo_studio.view_provider"]
 # Keep the hiraku/html name working for existing dashboards by aliasing Vanilla.
+[project.entry-points."marimo_studio.view_provider"]
 html = "marimo_studio.view_providers._builtin.vanilla:provider"
 
 [project.optional-dependencies]

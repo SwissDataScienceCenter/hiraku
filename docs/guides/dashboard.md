@@ -33,6 +33,7 @@ Record and asset URLs follow their file paths within the records directory.
 The bundled view renders the selected record and loads images from their
 published URLs. Use image paths relative to the Markdown file, such as
 `![Example](figures/example.png)`.
+Record bodies use CommonMark, with raw HTML shown as text.
 Keep private files outside the records directory when sharing the server.
 
 In the leaderboard's **Table** view, use **Columns** to show more metrics,
