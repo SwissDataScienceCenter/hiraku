@@ -33,6 +33,7 @@ dependencies = [
     "langchain-openai>=1.8.5",
     "langchain-mcp-adapters>=0.3.1",
     "langgraph-api>=0.19.1",
+    "langgraph-sdk>=0.4.14",
     "langchain[mcp]>=1.5.2",
     "python-dotenv>=1.2.4",
 ]

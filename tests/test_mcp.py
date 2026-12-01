@@ -15,31 +15,21 @@ from click.testing import CliRunner
 pytest.importorskip("mcp")
 
 from mcp import (  # noqa: E402
-    Client,
     ClientSession,
     StdioServerParameters,
-    types,
 )
 from mcp.client.stdio import stdio_client  # noqa: E402
-from mcp.server.elicitation import render_elicitation_schema  # noqa: E402
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError  # noqa: E402
 
 from hiraku.cli import main  # noqa: E402
-from hiraku.errors import ObservationError, ValidationError  # noqa: E402
+from hiraku.errors import ObservationError  # noqa: E402
 from hiraku.job import Submission  # noqa: E402
 from hiraku.mcp import (  # noqa: E402
-    WorkflowApproval,
     create_server,
     register_tools,
-    register_workflow_tools,
 )
 from hiraku.project import Project  # noqa: E402
-from hiraku.workflows.langgraph import resume_workflow as _resume_workflow  # noqa: E402
-from hiraku.workflows.langgraph import (  # noqa: E402
-    start_workflow,
-    workflow_mermaid,
-    workflow_status,
-)
+from hiraku.workflows import langgraph as graph_api  # noqa: E402
 
 
 def test_registration_exposes_described_tools(tmp_path: Path, monkeypatch) -> None:
@@ -48,7 +38,6 @@ def test_registration_exposes_described_tools(tmp_path: Path, monkeypatch) -> No
     project = Project.create(tmp_path, install_skill=False)
     server = MCPServer("test")
     register_tools(server, project)
-    register_workflow_tools(server, project)
 
     async def run_inline(func, *args, **kwargs):
         return func(*args)
@@ -71,7 +60,7 @@ def test_registration_exposes_described_tools(tmp_path: Path, monkeypatch) -> No
         assert {"job_show", "job_sync"}.isdisjoint(tools)
         assert tools["job_list"].annotations.read_only_hint is False
         assert tools["job_list"].annotations.open_world_hint is True
-        assert tools["workflow_start"].title == "Start workflow"
+        assert tools["workflow_start"].title == "Start graph"
         assert tools["workflow_start"].description
         record_schema = tools["record_create"].input_schema
         create_input = record_schema["$defs"]["Record"]
@@ -794,402 +783,142 @@ def test_cli_serves_project(tmp_path, monkeypatch, args):
     factory.return_value.run.assert_called_once_with(transport="stdio")
 
 
-def test_workflow_mcp_uses_generic_langgraph_controls(
-    workflow_project: Project,
-) -> None:
-    config = workflow_project
-    server = create_server(config)
-
-    tools = asyncio.run(server.list_tools())
-    names = {tool.name for tool in tools}
-    assert {
-        "workflow_list",
-        "workflow_start",
-        "workflow_status",
-        "workflow_resume",
-        "workflow_approval",
-    } <= names
-
-
-def resume_workflow(session_id, response, *, project):
-    status = workflow_status(session_id, project=project)
-    return _resume_workflow(
-        session_id, response, project=project, checkpoint_id=status["checkpoint_id"]
-    )
-
-
 def _tool_names(server: Any) -> set[str]:
     return {tool.name for tool in asyncio.run(server.list_tools())}
 
 
-def _interrupt(result: dict[str, Any]) -> dict[str, Any]:
-    assert result["status"] == "waiting"
-    assert len(result["interrupts"]) == 1
-    return result["interrupts"][0]["value"]
-
-
-def test_workflow_approval_schema_omits_codex_unsupported_root_title() -> None:
-    schema = render_elicitation_schema(WorkflowApproval)
-    assert set(schema) <= {"type", "properties", "required", "$schema"}
-    assert schema["properties"]["decision"]["enum"] == [
-        "approve",
-        "revise",
-        "stop",
-    ]
-    assert set(schema["properties"]) == {"decision", "feedback"}
-
-
-def test_count_steps_mcp_tools_and_graph_loop(workflow_project: Project) -> None:
-    config = workflow_project
-    server = create_server(config)
-    assert {"workflow_start", "workflow_status", "workflow_resume"}.issubset(
-        _tool_names(server)
-    )
-    assert "workflow_approval" in _tool_names(server)
-
-    started = start_workflow("count-steps", {"count": 2}, project=config)
-    first = _interrupt(started)
-    assert "Step 1/2: token" in first["instruction"]
-    assert first["data"]["step"] == 1
-    assert first["response_schema"]["type"] == "object"
-    assert first["response_schema"]["additionalProperties"] is False
-    assert first["response_schema"]["properties"]["decision"]["enum"] == [
-        "continue",
-        "finish",
-    ]
-
-    wrong = resume_workflow(
-        started["workflow_session_id"],
-        {"token": "wrong", "decision": "continue"},
-        project=config,
-    )
-    retry = _interrupt(wrong)
-    assert retry["data"] == first["data"]
-    assert "does not match" in retry["error"]
-
-    invalid_decision = resume_workflow(
-        started["workflow_session_id"],
-        {"token": first["data"]["token"], "decision": "skip"},
-        project=config,
-    )
-    retry = _interrupt(invalid_decision)
-    assert retry["data"] == first["data"]
-    assert "continue" in retry["error"] and "finish" in retry["error"]
-
-    next_step = resume_workflow(
-        started["workflow_session_id"],
-        {"token": first["data"]["token"], "decision": "continue"},
-        project=config,
-    )
-    second = _interrupt(next_step)
-    assert "Step 2/2: token" in second["instruction"]
-    assert second["data"]["token"] != first["data"]["token"]
-
-    done = resume_workflow(
-        started["workflow_session_id"],
-        {"token": second["data"]["token"], "decision": "continue"},
-        project=config,
-    )
-    assert done["status"] == "completed"
-    assert "Finished after 2 of 2 steps." in done["result"]
-    assert workflow_status(started["workflow_session_id"], project=config) == done
-
-
-def test_count_steps_can_finish_early_and_resume_after_server_restart(
-    workflow_project: Project,
-) -> None:
-    config = workflow_project
-    server = create_server(config)
-    assert "workflow_resume" in _tool_names(server)
-
-    started = start_workflow("count-steps", {}, project=config)
-    first = _interrupt(started)
-    assert first["data"]["count"] == 5
-
-    # Recreate the server to verify that the run lives in LangGraph's SQLite state.
-    server = create_server(config)
-    assert "workflow_status" in _tool_names(server)
-    completed = resume_workflow(
-        started["workflow_session_id"],
-        {"token": first["data"]["token"], "decision": "finish"},
-        project=config,
-    )
-    assert completed["status"] == "completed"
-    assert "Finished after 1 of 5 steps." in completed["result"]
-
-
-def test_count_steps_rejects_invalid_arguments(workflow_project: Project) -> None:
-    config = workflow_project
-    with pytest.raises(ValidationError, match="positive integer"):
-        start_workflow("count-steps", {"count": 0}, project=config)
-
-
-def test_workflow_graph_is_available_from_cli_and_mcp(
-    tmp_path, monkeypatch, workflow_project: Project
-) -> None:
-    config = workflow_project
-    server = create_server(config)
-
-    monkeypatch.chdir(tmp_path)
-    cli_result = CliRunner().invoke(main, ["workflow", "graph", "count-steps"])
-    assert cli_result.exit_code == 0, cli_result.output
-    assert "graph TD" in cli_result.output
-    assert "harness_step" in cli_result.output
-
-    templates = anyio.run(server.list_resource_templates)
-    assert "hiraku://workflows/{workflow_id}/graph" in {
-        template.uri_template for template in templates
+def test_graph_mcp_tools_have_typed_schemas_and_annotations(tmp_path: Path) -> None:
+    server = create_server(Project.create(tmp_path, install_skill=False))
+    tools = asyncio.run(server.list_tools())
+    by_name = {tool.name: tool for tool in tools}
+    graph_tools = {
+        "workflow_list",
+        "workflow_schema",
+        "workflow_start",
+        "workflow_status",
+        "workflow_state",
+        "workflow_resume",
+        "workflow_cancel",
+        "workflow_feedback",
     }
-    mermaid = workflow_mermaid("count-steps", project=config)
-    assert "graph TD" in mermaid
-    assert "harness_step" in mermaid
+    assert graph_tools <= by_name.keys()
+    assert not any(name.startswith("graph_") for name in by_name)
+    assert by_name["workflow_start"].annotations.read_only_hint is False
+    assert by_name["workflow_status"].annotations.read_only_hint is True
+    start_schema = by_name["workflow_start"].input_schema
+    assert {"graph_id", "inputs"} <= set(start_schema["required"])
+    assert start_schema["properties"]["graph_id"]["description"]
+    assert start_schema["properties"]["inputs"]["description"]
+    assert "request" not in start_schema["properties"]
 
 
-def test_collaborative_workflow_is_a_checkpointed_langgraph(tmp_path) -> None:
-    config = Project.create(tmp_path, install_skill=False)
-    config.vault.create("task/task", type="task", title="task")
-    started = start_workflow(
-        "collaborative",
-        {
-            "task": "task/task",
-            "rounds": 1,
-            "command": ["python", "train.py"],
-        },
-        project=config,
+def test_graph_schema_resolves_graph_id_to_assistant_id(monkeypatch) -> None:
+    calls: dict[str, Any] = {}
+
+    class Assistants:
+        async def search(self, **kwargs):
+            calls["search"] = kwargs
+            return [{"assistant_id": "assistant-123"}]
+
+        async def get_schemas(self, assistant_id):
+            calls["assistant_id"] = assistant_id
+            return {"input_schema": {"type": "object"}}
+
+    class Client:
+        assistants = Assistants()
+
+    monkeypatch.setattr(graph_api, "graph_client", lambda **kwargs: Client())
+    result = asyncio.run(
+        graph_api.graph_schema(graph_api.GraphSchema(graph_id="research"))
     )
-    assert started["status"] == "waiting"
-    interrupt = _interrupt(started)
-    assert interrupt["step"] == "draft"
-    assert interrupt["data"]["task"] == config.vault.load("task/task").id
 
-    bypass = resume_workflow(
-        started["workflow_session_id"], {"event": "finish"}, project=config
-    )
-    assert bypass["status"] == "waiting"
-    assert "approval decision is required" in _interrupt(bypass)["error"]
-    invalid = resume_workflow(
-        started["workflow_session_id"], {"approval": {"decision": []}}, project=config
-    )
-    assert "approval decision is required" in _interrupt(invalid)["error"]
-    revised = resume_workflow(
-        started["workflow_session_id"],
-        {"approval": {"decision": "revise", "feedback": "Use a smaller model."}},
-        project=config,
-    )
-    assert _interrupt(revised)["feedback"] == "Use a smaller model."
-    completed = resume_workflow(
-        started["workflow_session_id"],
-        {"approval": {"decision": "stop"}},
-        project=config,
-    )
-    assert completed["status"] == "completed"
-    assert "results" in completed["result"]
-
-
-def test_collaborative_approval_uses_mcp_elicitation(tmp_path) -> None:
-    config = Project.create(tmp_path, install_skill=False)
-    config.vault.create("task/task", type="task", title="task")
-    started = start_workflow(
-        "collaborative",
-        {
-            "task": "task/task",
-            "rounds": 1,
-            "command": ["python", "train.py"],
-        },
-        project=config,
-    )
-    requested = []
-
-    async def elicit(_context, params):
-        requested.append(params)
-        return types.ElicitResult(
-            action="accept",
-            content={"decision": "approve"},
-        )
-
-    async def exercise() -> tuple[Any, Any]:
-        async with Client(
-            create_server(config),
-            elicitation_callback=elicit,
-        ) as client:
-            approval = await client.call_tool(
-                "workflow_approval",
-                {
-                    "workflow_session_id": started["workflow_session_id"],
-                    "interrupt_id": started["interrupts"][0]["id"],
-                    "proposal": "Try a larger learning rate.",
-                    "response": {"event": "finish"},
-                },
-            )
-            resumed = await client.call_tool(
-                "workflow_resume",
-                {
-                    "request": {
-                        "workflow_session_id": started["workflow_session_id"],
-                        "response": approval.structured_content,
-                        "checkpoint_id": started["checkpoint_id"],
-                    }
-                },
-            )
-            return approval, resumed
-
-    result, resumed = anyio.run(exercise)
-    assert resumed.structured_content["status"] == "completed"
-    assert len(requested) == 1
-    assert "draft" in requested[0].message
-    assert "larger learning rate" in requested[0].message
-    schema = requested[0].requested_schema
-    assert set(schema) <= {"type", "properties", "required", "$schema"}
-    assert schema["properties"]["decision"]["enum"] == [
-        "approve",
-        "revise",
-        "stop",
-    ]
-    assert set(schema["properties"]) == {"decision", "feedback"}
-    assert result.structured_content == {
-        "approval": {"decision": "approve"},
-        "response": {"event": "finish"},
+    assert calls == {
+        "search": {"graph_id": "research", "limit": 1},
+        "assistant_id": "assistant-123",
     }
+    assert result["input_schema"]["type"] == "object"
 
 
-def test_cancelled_collaborative_approval_leaves_run_waiting(tmp_path) -> None:
-    config = Project.create(tmp_path, install_skill=False)
-    config.vault.create("task/task", type="task", title="task")
-    started = start_workflow(
-        "collaborative",
-        {
-            "task": "task/task",
-            "rounds": 1,
-            "command": ["python", "train.py"],
-        },
-        project=config,
+def test_graph_status_reports_interrupt_even_when_latest_run_succeeded(
+    monkeypatch,
+) -> None:
+    calls: dict[str, Any] = {}
+
+    class Threads:
+        async def search(self, **kwargs):
+            calls["thread_search"] = kwargs
+            return [
+                {
+                    "thread_id": "thread-1",
+                    "status": "interrupted",
+                    "interrupts": {
+                        "task-1": [
+                            {
+                                "id": "interrupt-1",
+                                "value": {"message": "Approve the campaign?"},
+                            }
+                        ]
+                    },
+                }
+            ]
+
+    class Runs:
+        async def list(self, thread_id, **kwargs):
+            calls["run_thread_id"] = thread_id
+            calls["run_list"] = kwargs
+            return [{"run_id": "run-1", "status": "success"}]
+
+    class Client:
+        threads = Threads()
+        runs = Runs()
+
+    monkeypatch.setattr(graph_api, "graph_client", lambda **kwargs: Client())
+    result = asyncio.run(
+        graph_api.graph_status(graph_api.GraphThread(thread_id="thread-1"))
     )
 
-    async def elicit(_context, _params):
-        return types.ElicitResult(action="cancel")
-
-    async def exercise() -> tuple[Any, Any]:
-        async with Client(
-            create_server(config),
-            elicitation_callback=elicit,
-        ) as client:
-            approval = await client.call_tool(
-                "workflow_approval",
-                {
-                    "workflow_session_id": started["workflow_session_id"],
-                    "interrupt_id": started["interrupts"][0]["id"],
-                    "proposal": "Try a larger learning rate.",
-                    "response": {"event": "finish"},
-                },
-            )
-            status = await client.call_tool(
-                "workflow_status",
-                {"workflow_session_id": started["workflow_session_id"]},
-            )
-            return approval, status
-
-    approval, status = anyio.run(exercise)
-    assert approval.structured_content == {"decision": "cancel"}
-    assert status.structured_content["status"] == "waiting"
+    assert result == {
+        "thread_id": "thread-1",
+        "status": "waiting_for_input",
+        "thread_status": "interrupted",
+        "run_status": "success",
+        "pending_interrupts": [
+            {"id": "interrupt-1", "summary": "Approve the campaign?"}
+        ],
+        "runs": [{"run_id": "run-1", "status": "success"}],
+    }
+    assert calls["thread_search"]["select"] == [
+        "thread_id",
+        "status",
+        "interrupts",
+    ]
+    assert "values" not in calls["thread_search"]["select"]
+    assert calls["run_list"]["limit"] == 5
+    assert "kwargs" not in calls["run_list"]["select"]
 
 
-def test_mcp_approval_supports_other_workflows(tmp_path) -> None:
-    config = Project.create(tmp_path, install_skill=False)
-    directory = config.workflows_dir / "review"
-    directory.mkdir()
-    (directory / "workflow.py").write_text(
-        "from langgraph.graph import START, END, StateGraph\n"
-        "from langgraph.types import interrupt\n"
-        "from typing import TypedDict\n"
-        "class State(TypedDict, total=False):\n"
-        "    run_id: str\n"
-        "    final: str\n"
-        "def input_schema():\n"
-        "    return {\n"
-        "        'type': 'object',\n"
-        "        'properties': {},\n"
-        "        'additionalProperties': False,\n"
-        "    }\n"
-        "def build_graph(checkpointer, *, project):\n"
-        "    def review(state):\n"
-        "        answer = interrupt({'approval': {'message': 'Review this'}})\n"
-        "        return {'final': answer['response']['value']}\n"
-        "    graph = StateGraph(State)\n"
-        "    graph.add_node('review', review)\n"
-        "    graph.add_edge(START, 'review')\n"
-        "    graph.add_edge('review', END)\n"
-        "    return graph.compile(checkpointer=checkpointer)\n",
-        encoding="utf-8",
-    )
-    started = start_workflow("review", project=config)
+def test_graph_start_reports_fast_failure_after_submission(monkeypatch) -> None:
+    class Threads:
+        async def create(self, **kwargs):
+            return {"thread_id": "thread-1"}
 
-    async def elicit(_context, _params):
-        return types.ElicitResult(action="accept", content={"decision": "approve"})
+    class Runs:
+        async def create(self, **kwargs):
+            return {"run_id": "run-1", "status": "pending"}
 
-    async def exercise():
-        async with Client(create_server(config), elicitation_callback=elicit) as client:
-            approval = await client.call_tool(
-                "workflow_approval",
-                {
-                    "workflow_session_id": started["workflow_session_id"],
-                    "interrupt_id": started["interrupts"][0]["id"],
-                    "proposal": "Accept the value",
-                    "response": {"value": "approved"},
-                },
-            )
-            return await client.call_tool(
-                "workflow_resume",
-                {
-                    "request": {
-                        "workflow_session_id": started["workflow_session_id"],
-                        "response": approval.structured_content,
-                        "checkpoint_id": started["checkpoint_id"],
-                    }
-                },
-            )
+        async def get(self, thread_id, run_id):
+            return {"run_id": run_id, "status": "error"}
 
-    result = anyio.run(exercise)
-    assert result.structured_content["result"] == "approved"
+    class Client:
+        threads = Threads()
+        runs = Runs()
 
-
-def test_approval_result_can_resume_after_server_restart(tmp_path) -> None:
-    config = Project.create(tmp_path, install_skill=False)
-    config.vault.create("task/task", type="task", title="task")
-    first = start_workflow(
-        "collaborative",
-        {
-            "task": "task/task",
-            "rounds": 1,
-            "command": ["python", "train.py"],
-        },
-        project=config,
+    monkeypatch.setattr(graph_api, "graph_client", lambda **kwargs: Client())
+    result = asyncio.run(
+        graph_api.graph_start(graph_api.GraphStart(graph_id="research", inputs={}))
     )
 
-    async def elicit(_context, _params):
-        return types.ElicitResult(action="accept", content={"decision": "stop"})
-
-    async def exercise():
-        async with Client(create_server(config), elicitation_callback=elicit) as client:
-            approval = await client.call_tool(
-                "workflow_approval",
-                {
-                    "workflow_session_id": first["workflow_session_id"],
-                    "interrupt_id": first["interrupts"][0]["id"],
-                    "proposal": "Stop the workflow",
-                    "response": {},
-                },
-            )
-        async with Client(create_server(config)) as client:
-            return await client.call_tool(
-                "workflow_resume",
-                {
-                    "request": {
-                        "workflow_session_id": first["workflow_session_id"],
-                        "response": approval.structured_content,
-                        "checkpoint_id": first["checkpoint_id"],
-                    }
-                },
-            )
-
-    resumed = anyio.run(exercise)
-    assert resumed.structured_content["status"] == "completed"
+    assert result["thread_id"] == "thread-1"
+    assert result["run_id"] == "run-1"
+    assert result["status"] == "error"
+    assert "failed during startup" in result["message"]

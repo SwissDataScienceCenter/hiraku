@@ -96,14 +96,27 @@ resources are loaded on each request, including after changes made outside MCP.
 | URI | Content |
 | --- | --- |
 | `hiraku://records/{record_id}` | Record fields and Markdown as JSON. |
-| `hiraku://workflows/{workflow_id}` | Prompt document of a workflow. |
-| `hiraku://workflows/{workflow_id}/graph` | LangGraph topology as Mermaid text. |
 
 Percent-encode record IDs when constructing resource URIs, including slashes:
 the ID `literature/review` becomes `hiraku://records/literature%2Freview`.
 
-## Run a workflow
+## Run a graph on LangGraph Agent Server
 
-Discover workflows with `workflow_list`. Use `workflow_start` to start a session, `workflow_status` to inspect it, and `workflow_resume` with the checkpoint ID and response to continue after an interrupt. When an interrupt requests approval, `workflow_approval` can collect an approve, revise, or stop decision. Leave the session paused if the client cancels the request.
+The graph tools call an independently running LangGraph Agent Server. Set
+`HIRAKU_GRAPH_URL` to its base URL; it defaults to `http://127.0.0.1:2024`.
+Use `workflow_list` to find graph or assistant IDs and `workflow_schema` to
+inspect graph input/output schemas. Call `workflow_start` with `graph_id` and
+`inputs`;
+the returned `pending` status means the server accepted the run. Execution is
+asynchronous. Poll `workflow_status` with the returned `thread_id` for a compact
+summary. It reports `waiting_for_input` when the thread has pending interrupts,
+even if the latest run itself reports success. Call `workflow_state` for the
+full state and interrupt payload.
+For an interrupted run, pass the graph's expected response to `workflow_resume`.
+Use `workflow_cancel` with the thread and run IDs to interrupt execution.
+
+`workflow_feedback` writes a caller-provided value under a caller-provided key
+and namespace in the Agent Server shared store. The deployment must have its
+store configured and enabled.
 
 See [Workflows](workflows.md) for graph authoring and checkpoint behavior.

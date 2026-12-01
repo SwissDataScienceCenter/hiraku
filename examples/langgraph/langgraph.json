@@ -1,7 +1,0 @@
-{
-  "dependencies": ["."],
-  "graphs": {
-    "research": "./research.py:graph"
-  },
-  "env": ".env"
-}

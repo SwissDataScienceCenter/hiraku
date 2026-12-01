@@ -233,7 +233,7 @@ def _show_version(ctx: click.Context, param: click.Parameter, value: bool) -> No
 )
 @click.pass_context
 def main(ctx: click.Context) -> None:
-    """Manage research records, leaderboards, job submissions, and workflows."""
+    """Manage research records, leaderboards, and job submissions."""
     ctx.ensure_object(CLIContext)
 
 
@@ -530,128 +530,6 @@ def record_tree(state: CLIContext, json_output: bool, pretty: bool) -> None:
         stack.extend(
             (child, depth + 1) for child in reversed(children.get(record.id, []))
         )
-
-
-@main.group("workflow")
-def workflow_group() -> None:
-    """List and run project LangGraph workflows."""
-
-
-@workflow_group.command("list")
-@click.option("--json", "json_output", is_flag=True)
-@click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
-@click.pass_obj
-def workflow_list(state: CLIContext, json_output: bool, pretty: bool) -> None:
-    """List project LangGraph workflows."""
-    _validate_json_options(json_output, pretty)
-    from .workflows.langgraph import workflow_details
-
-    workflows = workflow_details(project=state.project)
-    if json_output:
-        _emit_json(workflows, pretty=pretty)
-        return
-    _print_table(
-        ("id", "description"),
-        [
-            (workflow["id"], (workflow["description"] or "").split("\n", 1)[0])
-            for workflow in workflows
-        ],
-    )
-
-
-@workflow_group.command("graph")
-@click.argument("workflow_id")
-@click.pass_obj
-def workflow_graph_command(state: CLIContext, workflow_id: str) -> None:
-    """Print a workflow's LangGraph topology as a Mermaid diagram."""
-    from .workflows.langgraph import workflow_mermaid
-
-    click.echo(workflow_mermaid(workflow_id, project=state.project), nl=False)
-
-
-_ARGUMENTS_FILE = click.option(
-    "--arguments-file",
-    type=click.File("r", encoding="utf-8"),
-    help="JSON object with the arguments; use - for standard input.",
-)
-
-
-def _arguments(arguments_file: Any, *, name: str = "arguments") -> dict[str, Any]:
-    if arguments_file is None:
-        return {}
-    try:
-        arguments = json.load(arguments_file)
-    except ValueError as exc:
-        raise ValidationError(f"Cannot read {name}: {exc}") from exc
-    if not isinstance(arguments, dict):
-        raise ValidationError(f"{name.capitalize()} must be a JSON object")
-    return arguments
-
-
-@workflow_group.command("start")
-@click.argument("workflow_id")
-@_ARGUMENTS_FILE
-@click.option("--pretty", is_flag=True, help="Pretty-print the JSON response.")
-@click.pass_obj
-def workflow_start(
-    state: CLIContext,
-    workflow_id: str,
-    arguments_file: Any,
-    pretty: bool,
-) -> None:
-    """Start a LangGraph workflow and print its interrupt or result."""
-    from .workflows.langgraph import start_workflow
-
-    _emit_json(
-        start_workflow(
-            workflow_id,
-            _arguments(arguments_file),
-            project=state.project,
-        ),
-        pretty=pretty,
-    )
-
-
-@workflow_group.command("status")
-@click.argument("workflow_session_id")
-@click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
-@click.pass_obj
-def workflow_status_command(
-    state: CLIContext, workflow_session_id: str, pretty: bool
-) -> None:
-    """Inspect a checkpointed LangGraph workflow run."""
-    from .workflows.langgraph import workflow_status
-
-    _emit_json(
-        workflow_status(workflow_session_id, project=state.project), pretty=pretty
-    )
-
-
-@workflow_group.command("resume")
-@click.argument("workflow_session_id")
-@click.option("--checkpoint-id", required=True, help="Checkpoint ID from status.")
-@_ARGUMENTS_FILE
-@click.option("--pretty", is_flag=True, help="Pretty-print the JSON response.")
-@click.pass_obj
-def workflow_resume_command(
-    state: CLIContext,
-    workflow_session_id: str,
-    checkpoint_id: str,
-    arguments_file: Any,
-    pretty: bool,
-) -> None:
-    """Resume a paused LangGraph workflow with a JSON response."""
-    from .workflows.langgraph import resume_workflow
-
-    _emit_json(
-        resume_workflow(
-            workflow_session_id,
-            _arguments(arguments_file),
-            project=state.project,
-            checkpoint_id=checkpoint_id,
-        ),
-        pretty=pretty,
-    )
 
 
 @main.group("job")

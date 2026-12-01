@@ -15,9 +15,12 @@ from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain.agents.structured_output import ToolStrategy
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from langgraph.types import Send, interrupt
 from pydantic import BaseModel, Field, model_validator
 
@@ -65,11 +68,20 @@ class Experiment(BaseModel):
     implementation: str
     script: str = Field(description="Relative path of the Python entrypoint")
     args: list[str] = Field(default_factory=list)
+    feedback_response: str = Field(
+        default="",
+        description="Explain which guidance IDs were incorporated or why not.",
+    )
 
 
 class CampaignProposal(BaseModel):
     objective: str
     hypotheses: list[str]
+    rationale: str
+    methodology: str
+    evaluation: str
+    limitations: str
+    revision_summary: str
 
 
 class Approval(BaseModel):
@@ -98,6 +110,7 @@ class State:
     objective: str
     hypotheses: list[str] = field(default_factory=list)
     budget: int = 1
+    proposal: dict = field(default_factory=dict)
     approved: bool = False
     approval_decision: Literal["approve", "revise", "reject"] | None = None
     approval_feedback: str | None = None
@@ -124,6 +137,9 @@ class WorkerState:
     commit: str | None = None
     iteration: int = 0
     evidence: str = ""
+    methodology: str = ""
+    evaluation: str = ""
+    guidance: list[dict] = field(default_factory=list)
     experiment: dict | None = None
     record_id: str | None = None
     job_id: str | None = None
@@ -167,6 +183,7 @@ def approve(state: State):
             "objective": state.objective,
             "hypotheses": state.hypotheses,
             "experiments_per_agent": budget,
+            "proposal": state.proposal,
         },
         response_schema=Approval,
     )
@@ -211,6 +228,8 @@ def dispatch(state: State):
                 "worker_id": worker_id,
                 "base_commit": state.base_commit,
                 "budget": state.budget,
+                "methodology": state.proposal.get("methodology", ""),
+                "evaluation": state.proposal.get("evaluation", ""),
                 "iteration": 0,
                 "findings": [],
             },
@@ -233,20 +252,25 @@ async def plan(state: State):
                 "and hypotheses scientifically testable. Preserve the number of "
                 "hypotheses in the current proposal unless reviewer feedback "
                 "explicitly requests a different number. Return an objective and "
-                "hypothesis list for approval; do not start research.",
+                "hypothesis list, rationale, methodology, evaluation, limitations and "
+                "revision summary for approval; do not start research. "
+                "Preserve the baseline evaluation and flag changes with conflicts.",
             ),
             (
                 "human",
                 f"Project context: {str(parent.markdown)[:12000]}\n"
                 f"Current objective: {state.objective}\n"
                 f"Current hypotheses: {json.dumps(state.hypotheses)}\n"
+                f"Previous proposal: {json.dumps(state.proposal)}\n"
                 f"Reviewer feedback: {feedback_text}\n"
                 f"Experiments per agent: {state.budget}",
             ),
         ]
     )
 
+    get_stream_writer()({"type": "proposal", "proposal": proposal.model_dump()})
     return {
+        "proposal": proposal.model_dump(),
         "objective": proposal.objective,
         "hypotheses": proposal.hypotheses,
         "approved": False,
@@ -256,7 +280,7 @@ async def plan(state: State):
 # Researcher nodes
 
 
-def observe(state: WorkerState):
+async def observe(state: WorkerState, runtime: Runtime, config: RunnableConfig):
     p = project()
 
     parent = p.vault.load(state.parent_record_id)
@@ -267,7 +291,35 @@ def observe(state: WorkerState):
         for record in [parent, *records[-20:]]
     )
 
-    return {"evidence": evidence}
+    guidance = []
+    thread_id = config.get("configurable", {}).get("thread_id")
+    if runtime.store is not None and thread_id:
+        namespace = ("research", thread_id, "feedback")
+        offset = 0
+        while True:
+            items = await runtime.store.asearch(namespace, limit=100, offset=offset)
+            for item in items:
+                if item.value.get("target") in {"*", state.worker_id}:
+                    guidance.append(
+                        {
+                            "id": item.key,
+                            "message": item.value["message"],
+                            "created_at": str(item.created_at),
+                        }
+                    )
+            if len(items) < 100:
+                break
+            offset += len(items)
+        guidance.sort(key=lambda item: (item["created_at"], item["id"]))
+    get_stream_writer()(
+        {
+            "type": "observation",
+            "worker_id": state.worker_id,
+            "iteration": state.iteration + 1,
+            "feedback_available": [item["id"] for item in guidance],
+        }
+    )
+    return {"evidence": evidence, "guidance": guidance}
 
 
 def git(directory: Path, *args: str) -> str:
@@ -371,6 +423,14 @@ def make_agent(workspace: Path):
 
 async def investigate(state: WorkerState):
     workspace = Path(state.workspace)
+    get_stream_writer()(
+        {
+            "type": "progress",
+            "worker_id": state.worker_id,
+            "phase": "investigate",
+            "iteration": state.iteration + 1,
+        }
+    )
     agent = make_agent(workspace)
     result = await agent.ainvoke(
         {
@@ -381,6 +441,10 @@ async def investigate(state: WorkerState):
                         f"Objective: {state.objective}\n"
                         f"Assigned hypothesis: {state.hypothesis}\n"
                         f"Iteration: {state.iteration + 1}/{state.budget}\n\n"
+                        f"Approved methodology: {state.methodology}\n"
+                        f"Approved evaluation: {state.evaluation}\n"
+                        f"Human guidance: {json.dumps(state.guidance)}\n"
+                        "Explain how you addressed each in feedback_response.\n"
                         f"Shared evidence:\n{state.evidence}\n\n"
                         f"Own previous results:\n{json.dumps(state.findings)[-16000:]}"
                     ),
@@ -396,6 +460,13 @@ async def investigate(state: WorkerState):
     if not entrypoint.is_file():
         raise ValueError(f"Missing experiment script: {experiment.script}")
     compile(entrypoint.read_text(encoding="utf-8"), str(entrypoint), "exec")
+    get_stream_writer()(
+        {
+            "type": "experiment_proposed",
+            "worker_id": state.worker_id,
+            "experiment": experiment.model_dump(),
+        }
+    )
     return {"experiment": experiment.model_dump()}
 
 
@@ -439,6 +510,8 @@ def submit(state: WorkerState):
     markdown = (
         f"## Hypothesis\n\n{exp['hypothesis']}\n\n"
         f"## Motivation\n\n{exp['motivation']}\n\n"
+        f"## Implementation\n\n{exp['implementation']}\n\n"
+        f"## Human guidance response\n\n{exp.get('feedback_response', '')}\n\n"
     )
 
     if not p.vault.file_path(record_id).exists():
@@ -486,6 +559,14 @@ def submit(state: WorkerState):
         executor="local-detached",
     )
 
+    get_stream_writer()(
+        {
+            "type": "job_submitted",
+            "worker_id": state.worker_id,
+            "job_id": submission.id,
+            "record_id": record_id,
+        }
+    )
     print(f"[{state.worker_id}] Submitted {submission.id}")
 
     return {
@@ -549,6 +630,7 @@ async def analyze(state: WorkerState):
                 f"Hypothesis: {state.hypothesis}\n"
                 f"Experiment: {state.experiment}\n"
                 f"Job status: {state.job_status}\n"
+                f"Tracked runs: {json.dumps(state.runs, indent=2)}\n"
                 f"Previous findings: {state.findings}",
             ),
         ]
@@ -576,8 +658,10 @@ async def analyze(state: WorkerState):
         "job_status": state.job_status,
         "runs": state.runs,
         "interpretation": response.text,
+        "feedback_response": state.experiment.get("feedback_response", ""),
     }
 
+    get_stream_writer()({"type": "scientific_finding", **finding})
     print(f"[{state.worker_id}] Experiment analyzed")
 
     return {
@@ -622,8 +706,8 @@ def build_researcher():
 researcher = build_researcher().compile()
 
 
-async def research(state: WorkerState):
-    result = await researcher.ainvoke(state, config={"recursion_limit": 100})
+async def research(state: WorkerState, config: RunnableConfig):
+    result = await researcher.ainvoke(state, config={**config, "recursion_limit": 100})
 
     return {"findings": result["findings"]}
 
