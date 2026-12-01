@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
@@ -15,6 +15,7 @@ from pydantic_core import CoreSchema, core_schema
 from .errors import SectionNotFoundError, ValidationError
 
 _PARSER = MarkdownIt("commonmark")
+_HTML_RENDERER = MarkdownIt("commonmark", {"html": False})
 # A heading line; like in Markdown, a closing sequence of # is not part of it.
 _SELECTOR = re.compile(r"^(#{1,6})[ \t]+(\S.*?)(?:[ \t]+#+)?$")
 
@@ -61,6 +62,32 @@ class Markdown(str):
             core_schema.str_schema(),
             serialization=core_schema.plain_serializer_function_ser_schema(str),
         )
+
+    def render_html(
+        self, resolve_url: Callable[[str], str | None] | None = None
+    ) -> str:
+        """Render CommonMark with raw HTML escaped.
+
+        A URL resolver may replace link and image destinations or return
+        None to remove the corresponding attribute.
+        """
+        env: dict[str, Any] = {}
+        tokens = _HTML_RENDERER.parse(self, env)
+        if resolve_url is not None:
+            attributes = {"image": "src", "link_open": "href"}
+            for block in tokens:
+                for token in block.children or ():
+                    attribute = attributes.get(token.type)
+                    if attribute is None:
+                        continue
+                    value = token.attrGet(attribute)
+                    if isinstance(value, str):
+                        resolved = resolve_url(value)
+                        if resolved is None:
+                            del token.attrs[attribute]
+                        else:
+                            token.attrSet(attribute, resolved)
+        return _HTML_RENDERER.renderer.render(tokens, _HTML_RENDERER.options, env)
 
     @cached_property
     def _lines(self) -> list[str]:

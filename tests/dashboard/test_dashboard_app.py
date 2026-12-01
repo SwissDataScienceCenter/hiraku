@@ -80,6 +80,37 @@ def test_app_runs_every_cell_against_a_project(
     ]
 
 
+def test_record_details_resolve_urls_and_refresh_markdown(project, monkeypatch):
+    record = project.vault.load("root/a/a")
+    record.markdown = (
+        "![Chart][plot]\n\n[plot]: figures/chart.svg#detail\n\n"
+        "[Sibling](../b/b.md) [Anchor](#detail) "
+        "[External](https://example.com/) ![Outside](../../../outside.png)"
+    )
+    project.vault.save(record, overwrite=True)
+    monkeypatch.setenv("HIRAKU_PROJECT_ROOT", str(project.root))
+    monkeypatch.setenv("HIRAKU_DASHBOARD_RECORD", record.id)
+    monkeypatch.setenv("HIRAKU_DASHBOARD_RECORDS_URL", "/session/records/")
+    from hiraku.resources.dashboards.dashboard.app import app
+
+    outputs, definitions = app.run()
+
+    rendered = "\n".join(getattr(output, "text", "") for output in outputs)
+    assert 'src="/session/records/root/a/figures/chart.svg#detail"' in rendered
+    assert 'href="/session/records/root/b/b.md"' in rendered
+    assert 'href="#detail"' in rendered
+    assert 'href="https://example.com/"' in rendered
+    assert "outside.png" not in rendered
+
+    record.markdown = "Updated Markdown"
+    project.vault.save(record, overwrite=True)
+    refresh = definitions["refresh"]
+    refresh._update(1)
+    outputs, _ = app.run(defs={"refresh": refresh})
+    rendered = "\n".join(getattr(output, "text", "") for output in outputs)
+    assert "Updated Markdown" in rendered
+
+
 def test_leaderboard_axes_switch_to_tradeoffs(project, monkeypatch):
     (project.leaderboards_dir / "default.yml").write_text(
         "source: {type: csv, path: runs.csv}\n"

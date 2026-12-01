@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import html
 from collections.abc import Callable, Mapping, Sequence
+from posixpath import normpath
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import altair as alt
 import marimo as mo
 import pandas as pd
 
 from ..io import dump_yaml
+from ..markdown import Markdown
 from ..record import Record
 from .data import (
     RUN_TABLE_COLUMNS,
@@ -46,6 +48,19 @@ def record_heading(record: Record) -> mo.Html:
     )
 
 
+def _resolve_record_url(value: str, record_url: str, records_url: str) -> str | None:
+    try:
+        url = urlsplit(value)
+        if url.scheme or url.netloc or (not url.path and not url.query):
+            return value
+        resolved = urljoin(record_url, value)
+        path = unquote(urlsplit(resolved).path).replace("\\", "/")
+    except ValueError:
+        return None
+    prefix = unquote(urlsplit(records_url).path)
+    return resolved if normpath(path).startswith(prefix) else None
+
+
 def markdown_view(
     record: Record | None,
     *,
@@ -54,11 +69,11 @@ def markdown_view(
     runs: Sequence[Mapping[str, Any]] = (),
     open_run_id: str | None = None,
     show_id: bool = True,
+    records_url: str = "",
 ) -> mo.Html:
-    """Render a Record's front matter and Markdown body."""
+    """Render metadata and Markdown, resolving links against a published record."""
     if record is None:
         return mo.md("No record selected.")
-    body = mo.md(record.markdown if record.markdown.strip() else empty_message)
     metadata = record_summary(
         record,
         repository_url=repository_url,
@@ -66,9 +81,18 @@ def markdown_view(
         open_run_id=open_run_id,
         show_id=show_id,
     )
-    return mo.vstack(
-        [metadata, mo.Html(f'<div class="record-markdown">{body.text}</div>')]
+    markdown = record.markdown if record.markdown.strip() else Markdown(empty_message)
+    if records_url:
+        record_url = f"{records_url}{quote(record.id)}.md"
+        markup = markdown.render_html(
+            lambda value: _resolve_record_url(value, record_url, records_url)
+        )
+    else:
+        markup = markdown.render_html()
+    body = mo.Html(
+        f'<div class="record-markdown markdown prose dark:prose-invert">{markup}</div>'
     )
+    return mo.vstack([metadata, body])
 
 
 def record_summary(
