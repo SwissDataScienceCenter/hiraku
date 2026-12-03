@@ -61,6 +61,27 @@ Hiraku indexes each session in `.hiraku/sessions/<session>.json` and appends its
 events to `.hiraku/events/<session>.jsonl`: each finished step, and when the
 session starts, waits, resumes, completes or fails.
 
+## Watch and answer sessions in the browser
+
+```bash
+hiraku serve            # http://localhost:8765/, --port to change, --no-browser
+```
+
+`hiraku serve` opens a page that follows every workflow session of the project
+as it runs: a board of sessions, grouped under the study that started them, an
+inbox of what each one waits for, and the event log. An answer is a form drawn
+from the step's response schema (or JSON); sending it resumes the session in a
+background runner, like `workflow resume --detach`. A failed session can be run
+again, and a running one stopped, from its page; workflows can be started from
+there too.
+
+The page uses a REST API under `/api/` (`sessions`, `pending`, `events`,
+`events/stream` for server-sent events, and `resume`, `run`, `stop` on a
+session) over the same files and functions as the MCP tools. The server never
+advances a graph itself, so closing it leaves every runner going. It listens on
+the loopback interface only and has no login: it answers requests that name a
+local host, and changes need the token the page receives from the server.
+
 The same operations are available through MCP as `workflow_list`,
 `workflow_start`, `workflow_status`, and `workflow_resume` (with `detach`). The MCP tools pass
 workflow inputs and interrupt responses to LangGraph; the graph owns transitions

@@ -36,6 +36,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   experiment in its own detached session, at most that many at a time, and
   summarizes when none has work left. An experiment session (`experiment`
   argument) waits only for its own jobs.
+- Add `hiraku serve`, a local web page and REST API to follow workflow sessions
+  live (board, inbox, events over server-sent events) and to answer what they
+  wait for, run failed sessions again, stop them or start new ones, without the
+  harness.
 
 ### Changed
 

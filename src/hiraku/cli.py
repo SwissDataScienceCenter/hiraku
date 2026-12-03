@@ -279,6 +279,17 @@ def mcp_install_command() -> None:
     click.echo(f"Installed Hiraku MCP server for {project.root}")
 
 
+@main.command("serve")
+@click.option("--port", type=click.IntRange(1, 65535), default=8765, show_default=True)
+@click.option("--no-browser", is_flag=True, help="Do not open a browser window.")
+@click.pass_obj
+def serve_command(state: CLIContext, port: int, no_browser: bool) -> None:
+    """Serve a local web page to watch workflow sessions and answer them."""
+    from .server import serve
+
+    serve(state.project, port=port, open_browser=not no_browser)
+
+
 @main.command("init")
 @click.argument("path", required=False, type=click.Path(path_type=Path))
 @click.option(

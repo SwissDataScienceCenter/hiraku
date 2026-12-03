@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--hiraku-meta-->
+<title>Hiraku sessions</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e7e9ee);--mute:light-dark(#5b6170,#9aa1b0);--line:light-dark(#e3e5ea,#252a33);--card:light-dark(#fafbfc,#151920);--red:light-dark(#c1121f,#ff5a63);--blue:light-dark(#0b4f8a,#5aa7ec);--green:light-dark(#2d6a3e,#6cc58a);--redbg:light-dark(#fdf0f1,#2a1517)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,h3{font-family:Georgia,"Times New Roman",serif;font-weight:600;line-height:1.15;margin:0}
+h1{font-size:26px}h2{font-size:21px}h3{font-size:16px}
+a{color:var(--blue)}
+.band{padding:18px max(4vw,16px);max-width:1240px;margin:0 auto}
+header{border-bottom:1px solid var(--line)}
+.top{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:flex-end;justify-content:space-between}
+.sub,.meta{color:var(--mute);font-size:13px}
+nav{display:flex;gap:4px;flex-wrap:wrap;margin-top:14px}
+nav a,button{font:inherit;font-size:14px;min-height:36px;padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+nav a[aria-current=page]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.pri{background:var(--blue);color:#fff;border-color:var(--blue)}
+button.warn{color:var(--red);border-color:var(--red)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.badge{display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--red);color:#fff;font-size:12px;text-align:center}
+.live{font-size:13px;color:var(--mute);display:inline-flex;gap:6px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}.live.on .dot{background:var(--green)}
+.kpis{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:10px;font-size:13px;color:var(--mute)}
+.kpis b{font-size:18px;color:var(--ink);margin-right:4px}
+.study{border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
+.study>.head{padding:12px 16px;background:var(--card);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;justify-content:space-between;cursor:pointer}
+.row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,2fr) auto;gap:6px 16px;padding:10px 16px;border-top:1px solid var(--line);align-items:center;cursor:pointer}
+.row:hover,.study>.head:hover{background:light-dark(#f3f5f8,#1a1f27)}
+.row.need{background:var(--redbg)}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chips span{font-size:12px;padding:1px 7px;border-radius:9px;border:1px solid var(--line);color:var(--mute)}
+.chips span:last-child{border-color:var(--blue);color:var(--blue)}
+.st{font-weight:600;font-size:13px;white-space:nowrap;text-align:right}
+.s-running{color:var(--blue)}.s-waiting,.s-failed{color:var(--red)}.s-completed{color:var(--green)}.s-queued{color:var(--mute)}
+.item{border:1px solid var(--line);border-left:4px solid var(--red);border-radius:10px;padding:14px 16px;margin-bottom:14px}
+.item .err{color:var(--red);font-size:14px;margin:6px 0}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;overflow:auto;white-space:pre-wrap;max-height:420px;margin:6px 0}
+details>summary{cursor:pointer;color:var(--mute);font-size:13px;margin-top:6px}
+label{display:block;font-size:13px;margin-top:10px;font-weight:600}
+label .meta{font-weight:400}
+input,select,textarea{font:inherit;font-size:14px;width:100%;padding:7px 9px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input[type=checkbox]{width:auto}
+textarea{min-height:44px}textarea.json{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;min-height:90px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.grid2{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px}
+.panel{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+.ev{display:grid;grid-template-columns:5.2em 9em 11em minmax(0,1fr);gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.ev .t{color:var(--mute)}.ev .t.w{color:var(--red)}
+.empty{color:var(--mute);padding:20px 0}
+.toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 15px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}
+.toast.on{opacity:1}
+@media(max-width:800px){.grid2{grid-template-columns:minmax(0,1fr)}.row{grid-template-columns:minmax(0,1fr) auto}.row .chips{grid-column:1/-1;order:3}.ev{grid-template-columns:5em minmax(0,1fr)}.ev .t,.ev .s{display:none}}
+</style>
+</head>
+<body>
+<header><div class="band">
+  <div class="top">
+    <div><div class="sub" id="proj"></div><h1>Workflow sessions</h1></div>
+    <span class="live" id="live"><span class="dot"></span><span id="liveTxt">Connecting…</span></span>
+  </div>
+  <div class="kpis" id="kpis"></div>
+  <nav id="nav"></nav>
+</div></header>
+<main class="band" id="main"><p class="empty">Loading…</p></main>
+<div class="toast" id="toast" role="status"></div>
+<script>
+{
+const TOKEN = document.querySelector('meta[name=hiraku-token]')?.content || '';
+const PROJECT = document.querySelector('meta[name=hiraku-project]')?.content || '';
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hm = at => at ? new Date(at).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
+const day = at => at ? new Date(at).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'}) : '';
+const slug = id => id.replace(/:/g, '-');
+let S = {sessions: [], pending: [], events: [], workflows: null, filter: '', detail: null, log: ''};
+
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),3000)}
+async function api(path, body){
+  const opts = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json','X-Hiraku-Token':TOKEN}, body:JSON.stringify(body)};
+  const r = await fetch(path, opts);
+  const text = await r.text();
+  let data; try { data = JSON.parse(text); } catch { data = text; }
+  if (!r.ok) throw new Error(data && data.error ? data.error : text);
+  return data;
+}
+const byId = id => S.sessions.find(s => s.workflow_session_id === id);
+const bySlug = sl => S.sessions.find(s => slug(s.workflow_session_id) === sl);
+const name = s => s.label || (s.task ? `${s.workflow_id} · ${s.task}` : `${s.workflow_id} · ${s.workflow_session_id.split(':')[1]?.slice(0,8)}`);
+// Routing nodes say nothing to a person; leave them out of the views.
+const HIDDEN = new Set(['select', 'initialize']);
+const shown = e => !(e.type === 'step.finished' && HIDDEN.has(e.node));
+const nodes = id => S.events.filter(e => e.session === id && e.type === 'step.finished' && shown(e)).map(e => e.node).slice(-6);
+const pendingOf = id => S.pending.filter(p => p.workflow_session_id === id);
+
+async function load(){
+  const [sessions, pending, events] = await Promise.all([api('/api/sessions'), api('/api/pending'), api('/api/events?limit=500')]);
+  Object.assign(S, {sessions, pending, events});
+  render();
+}
+let refreshTimer;
+function refreshSoon(){clearTimeout(refreshTimer);refreshTimer=setTimeout(async()=>{try{const [sessions,pending]=await Promise.all([api('/api/sessions'),api('/api/pending')]);Object.assign(S,{sessions,pending});if(S.detail)await loadDetail(S.detail.workflow_session_id,false);render(true)}catch(e){toast(e.message)}},300)}
+
+function connect(){
+  const es = new EventSource('/api/events/stream');
+  es.onopen = () => {$('#live').classList.add('on');$('#liveTxt').textContent='Live';};
+  es.onerror = () => {$('#live').classList.remove('on');$('#liveTxt').textContent='Reconnecting…';};
+  es.onmessage = m => {
+    const e = JSON.parse(m.data);
+    S.events.push(e); if (S.events.length > 2000) S.events.splice(0, 500);
+    refreshSoon();
+  };
+}
+
+function kpis(){
+  const c = st => S.sessions.filter(s => s.status === st).length;
+  $('#proj').textContent = PROJECT ? `Project ${PROJECT}` : '';
+  $('#kpis').innerHTML = `<span><b>${c('running')}</b>running</span><span><b style="color:var(--red)">${S.pending.length}</b>waiting for an answer</span><span><b>${c('failed')}</b>failed</span><span><b>${c('completed')}</b>completed</span>`;
+}
+function nav(view){
+  const items = [['board','Board'],['inbox',`Inbox <span class="badge">${S.pending.length}</span>`],['events','Events'],['new','Start']];
+  $('#nav').innerHTML = items.map(([k,l]) => `<a href="#${k}" ${view===k?'aria-current="page"':''}>${l}</a>`).join('');
+}
+
+function row(s){
+  const need = pendingOf(s.workflow_session_id).length;
+  const waiting = (s.waiting_for||[]).filter(Boolean).join(', ');
+  return `<div class="row ${need?'need':''}" data-go="${esc(slug(s.workflow_session_id))}" tabindex="0">
+    <div><b>${esc(name(s))}</b><div class="meta">${esc(s.workflow_session_id.split(':')[1]?.slice(0,8))} · ${esc(day(s.updated))}</div></div>
+    <div class="chips">${nodes(s.workflow_session_id).map(n=>`<span>${esc(n)}</span>`).join('')}</div>
+    <div class="st s-${esc(s.status)}">${need?'needs you':esc(s.status)}${waiting?`<div class="meta">${esc(waiting)}</div>`:''}</div></div>`;
+}
+function board(){
+  if (!S.sessions.length) return '<p class="empty">No workflow sessions yet. Start one from the harness, with <code>hiraku workflow start --detach</code>, or from Start.</p>';
+  const tops = S.sessions.filter(s => !s.parent || !byId(s.parent)).reverse();
+  return tops.map(t => {
+    const kids = S.sessions.filter(s => s.parent === t.workflow_session_id);
+    const head = `<div class="head" data-go="${esc(slug(t.workflow_session_id))}" tabindex="0"><div><h3>${esc(name(t))}</h3><div class="meta">${esc(t.workflow_session_id)} · started ${esc(day(t.created))}${kids.length?` · ${kids.length} experiment sessions`:''}</div></div><div class="st s-${esc(t.status)}">${pendingOf(t.workflow_session_id).length?'needs you':esc(t.status)}</div></div>`;
+    return `<section class="study">${head}${kids.map(row).join('')}</section>`;
+  }).join('');
+}
+
+// A form from the response's JSON Schema; anything it cannot draw is a JSON field.
+function resolve(s, root){ while (s && s.$ref) s = (root.$defs||{})[s.$ref.split('/').pop()]; if (s && s.anyOf) { const n = s.anyOf.filter(x => x.type !== 'null'); if (n.length === 1) return {...resolve(n[0], root), nullable:true, description: s.description || n[0].description, default: s.default}; } return s || {}; }
+function field(key, prop, root, required, id){
+  const p = resolve(prop, root);
+  const lab = `<label for="${id}">${esc(p.title||key)}${required?'':' <span class="meta">optional</span>'}${p.description?` <span class="meta">— ${esc(p.description)}</span>`:''}</label>`;
+  const options = p.enum || (p.const !== undefined ? [p.const] : null);
+  if (options) return lab + `<select id="${id}" data-k="${esc(key)}" data-t="enum">${required?'':'<option value="">—</option>'}${options.map(o=>`<option ${o===p.default?'selected':''}>${esc(o)}</option>`).join('')}</select>`;
+  if (p.type === 'boolean') return lab + `<input type="checkbox" id="${id}" data-k="${esc(key)}" data-t="bool" ${p.default?'checked':''}>`;
+  if (p.type === 'integer' || p.type === 'number') return lab + `<input type="number" step="any" id="${id}" data-k="${esc(key)}" data-t="num" value="${esc(p.default ?? '')}">`;
+  if (p.type === 'string') return lab + `<textarea id="${id}" data-k="${esc(key)}" data-t="str" rows="2">${esc(p.default ?? '')}</textarea>`;
+  const skeleton = p.default !== undefined ? p.default : (p.type === 'array' ? [] : {});
+  return lab + `<textarea class="json" id="${id}" data-k="${esc(key)}" data-t="json">${esc(JSON.stringify(skeleton, null, 2))}</textarea>`;
+}
+function formFor(item, idx){
+  const schema = item.value?.response_schema || {type:'object', properties:{}};
+  const req = new Set(schema.required || []);
+  const props = Object.entries(schema.properties || {});
+  return `<form data-pend="${idx}">
+    ${props.map(([k,p],i) => field(k, p, schema, req.has(k), `f${idx}-${i}`)).join('')}
+    <details><summary>Edit the whole response as JSON instead</summary><textarea class="json" data-raw rows="6" placeholder="{ }"></textarea></details>
+    <div class="actions"><button class="pri" type="submit">Send answer</button></div></form>`;
+}
+function collect(form){
+  const raw = form.querySelector('[data-raw]').value.trim();
+  if (raw) return JSON.parse(raw);
+  const out = {};
+  for (const el of form.querySelectorAll('[data-k]')) {
+    const k = el.dataset.k, t = el.dataset.t;
+    if (t === 'bool') out[k] = el.checked;
+    else if (t === 'num') { if (el.value !== '') out[k] = Number(el.value); }
+    else if (t === 'json') { const v = el.value.trim(); if (v) out[k] = JSON.parse(v); }
+    else if (el.value !== '') out[k] = el.value;
+  }
+  return out;
+}
+function pendingItem(item, idx, withSession=true){
+  const v = item.value || {};
+  const s = byId(item.workflow_session_id);
+  const parent = s && s.parent && byId(s.parent);
+  return `<div class="item">
+    <div class="meta">${withSession?`<a href="#s-${esc(slug(item.workflow_session_id))}">${esc(s?name(s):item.workflow_session_id)}</a>${parent?` in ${esc(name(parent))}`:''} · `:''}waiting since ${esc(day(item.since))}</div>
+    <h3 style="margin-top:4px">${esc(v.step || 'Answer')}</h3>
+    ${v.error?`<div class="err">${esc(v.error)}</div>`:''}
+    ${v.feedback?`<div class="err">${esc(v.feedback)}</div>`:''}
+    ${v.instruction?`<details ${withSession?'':'open'}><summary>Instruction</summary><pre>${esc(v.instruction)}</pre></details>`:''}
+    ${v.data!==undefined?`<details><summary>Data</summary><pre>${esc(JSON.stringify(v.data, null, 2))}</pre></details>`:''}
+    ${formFor(item, idx)}</div>`;
+}
+function inbox(){
+  if (!S.pending.length) return '<p class="empty">Nothing waits for an answer.</p>';
+  return S.pending.map((p,i) => pendingItem(p,i)).join('');
+}
+function evRow(e){
+  const s = byId(e.session);
+  const what = e.node ? e.node : (e.error || (e.waiting_for||[]).filter(Boolean).join(', ') || e.experiment || '');
+  return `<div class="ev"><span>${esc(hm(e.at))}</span><a class="s" href="#s-${esc(slug(e.session))}">${esc(s?name(s):e.session.slice(0,16))}</a><span class="t ${/waiting|failed|stopped/.test(e.type)?'w':''}">${esc(e.type)}</span><span>${esc(what)}</span></div>`;
+}
+function eventsView(){
+  const opts = S.sessions.map(s => `<option value="${esc(s.workflow_session_id)}" ${S.filter===s.workflow_session_id?'selected':''}>${esc(name(s))}</option>`).join('');
+  const list = S.events.filter(e => shown(e) && (!S.filter || e.session === S.filter)).slice(-400).reverse();
+  return `<div style="max-width:320px;margin-bottom:10px"><select id="ef"><option value="">All sessions</option>${opts}</select></div>${list.map(evRow).join('') || '<p class="empty">No events.</p>'}`;
+}
+async function loadDetail(id, rerender=true){
+  const [d, log] = await Promise.all([api(`/api/sessions/${encodeURIComponent(id)}`), api(`/api/sessions/${encodeURIComponent(id)}/log?tail=200`)]);
+  S.detail = d; S.log = typeof log === 'string' ? log : '';
+  if (rerender) render();
+}
+function detail(){
+  const d = S.detail;
+  if (!d) return '<p class="empty">Loading…</p>';
+  const items = pendingOf(d.workflow_session_id);
+  const parent = d.parent && byId(d.parent);
+  const kids = d.children || [];
+  return `<p><a href="#board">← Board</a>${parent?` · <a href="#s-${esc(slug(parent.workflow_session_id))}">${esc(name(parent))}</a>`:''}</p>
+  <div class="meta">${esc(d.workflow_session_id)} · <span class="s-${esc(d.status)}">${esc(d.status)}</span>${d.pid?` · pid ${esc(d.pid)} on ${esc(d.host)}`:''}</div>
+  <h2 style="margin:4px 0 16px">${esc(name(d))}</h2>
+  ${d.error?`<div class="item"><b>Error</b><pre>${esc(d.error)}</pre></div>`:''}
+  <div class="grid2"><div>
+    ${items.map(p => pendingItem(p, S.pending.indexOf(p), false)).join('')}
+    ${kids.length?`<div class="panel"><h3>Experiment sessions</h3>${kids.map(row).join('')}</div>`:''}
+    <div class="panel"><h3>Events</h3>${(d.events||[]).filter(shown).reverse().map(evRow).join('') || '<p class="meta">None.</p>'}</div>
+  </div><div>
+    <div class="panel"><h3>Runner</h3><div class="actions">
+      <button data-act="run" ${/failed|queued/.test(d.status)?'':'disabled'}>Run again</button>
+      <button class="warn" data-act="stop" ${d.status==='running'?'':'disabled'}>Stop</button></div>
+      <details><summary>Log (last 200 lines)</summary><pre>${esc(S.log || 'No output.')}</pre></details></div>
+    <div class="panel"><h3>Arguments</h3><pre>${esc(JSON.stringify(d.arguments || {}, null, 2))}</pre></div>
+    ${d.result?`<div class="panel"><h3>Result</h3><pre>${esc(d.result)}</pre></div>`:''}
+  </div></div>`;
+}
+function newView(){
+  if (!S.workflows) { api('/api/workflows').then(w => {S.workflows = w; render();}).catch(e => toast(e.message)); return '<p class="empty">Loading workflows…</p>'; }
+  const opts = S.workflows.map(w => `<option value="${esc(w.id)}">${esc(w.id)} — ${esc((w.description||'').split('\n')[0])}</option>`).join('');
+  return `<form id="startf" class="panel" style="max-width:720px"><h3>Start a workflow session</h3>
+   <p class="meta">It runs in a background runner; steps it cannot answer itself wait in the inbox.</p>
+   <label for="wf">Workflow</label><select id="wf">${opts}</select>
+   <label for="wa">Arguments <span class="meta">JSON object, see the schema below</span></label><textarea id="wa" class="json" rows="8">{}</textarea>
+   <details><summary>Input schema</summary><pre id="wsch"></pre></details>
+   <div class="actions"><button class="pri" type="submit">Start</button></div></form>`;
+}
+function showSchema(){const w=S.workflows&&S.workflows.find(x=>x.id===$('#wf')?.value);if(w&&$('#wsch'))$('#wsch').textContent=JSON.stringify(w.input_schema,null,2);}
+
+function view(){ return (location.hash || '#board').slice(1); }
+function render(soft=false){
+  const v = view();
+  // Do not redraw over an answer being written.
+  if (soft && document.activeElement && /TEXTAREA|INPUT|SELECT/.test(document.activeElement.tagName) && document.activeElement.closest('main')) { kpis(); nav(v.startsWith('s-')?'':v); return; }
+  kpis(); nav(v.startsWith('s-') ? '' : v);
+  $('#main').innerHTML = v.startsWith('s-') ? detail() : v === 'inbox' ? inbox() : v === 'events' ? eventsView() : v === 'new' ? newView() : board();
+  if (v === 'new') showSchema();
+}
+async function route(){
+  const v = view();
+  if (v.startsWith('s-')) {
+    const s = bySlug(v.slice(2));
+    if (!s) { $('#main').innerHTML = '<p class="empty">No such session.</p>'; return; }
+    S.detail = null; render(); await loadDetail(s.workflow_session_id);
+  } else { S.detail = null; render(); }
+}
+
+document.addEventListener('click', async ev => {
+  const go = ev.target.closest('[data-go]');
+  if (go && !ev.target.closest('a,button')) { location.hash = 's-' + go.dataset.go; return; }
+  const act = ev.target.closest('[data-act]');
+  if (act && S.detail) {
+    const id = S.detail.workflow_session_id;
+    try { await api(`/api/sessions/${encodeURIComponent(id)}/${act.dataset.act}`, {}); toast(act.dataset.act === 'run' ? 'Runner started' : 'Stopped'); refreshSoon(); }
+    catch (e) { toast(e.message); }
+  }
+});
+document.addEventListener('keydown', ev => { const g = ev.target.closest && ev.target.closest('[data-go]'); if (g && ev.key === 'Enter') location.hash = 's-' + g.dataset.go; });
+document.addEventListener('change', ev => { if (ev.target.id === 'ef') { S.filter = ev.target.value; render(); } if (ev.target.id === 'wf') showSchema(); });
+document.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const f = ev.target;
+  try {
+    if (f.id === 'startf') {
+      const args = JSON.parse($('#wa').value || '{}');
+      const r = await api(`/api/workflows/${encodeURIComponent($('#wf').value)}/sessions`, {arguments: args});
+      toast('Started'); await load(); location.hash = 's-' + slug(r.workflow_session_id); return;
+    }
+    if (f.dataset.pend !== undefined) {
+      const item = S.pending[+f.dataset.pend];
+      const response = collect(f);
+      f.querySelector('button[type=submit]').disabled = true;
+      await api(`/api/sessions/${encodeURIComponent(item.workflow_session_id)}/resume`, {checkpoint_id: item.checkpoint_id, response});
+      toast('Answer sent; the runner goes on'); document.activeElement?.blur(); refreshSoon();
+    }
+  } catch (e) { toast(e.message); const b = f.querySelector('button[type=submit]'); if (b) b.disabled = false; }
+});
+window.addEventListener('hashchange', route);
+load().then(route).catch(e => { $('#main').innerHTML = `<p class="empty">${esc(e.message)}</p>`; });
+connect();
+}
+</script>
+</body>
+</html>
