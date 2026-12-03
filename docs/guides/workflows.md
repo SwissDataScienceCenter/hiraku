@@ -28,10 +28,10 @@ identify the checkpointed run. Inspect it without advancing:
 hiraku workflow status <workflow-session-id>
 ```
 
-LangGraph checkpoints are stored in
-`.hiraku/langgraph-checkpoints.sqlite` at the project root. The returned
-`workflow_session_id` is the LangGraph `thread_id`, and the checkpoint ID
-identifies the exact state to resume.
+Each session keeps its LangGraph checkpoints in a database of its own,
+`.hiraku/checkpoints/<session>.sqlite` at the project root (with `:` in the
+session ID written as `-`). The returned `workflow_session_id` is the LangGraph
+`thread_id`, and the checkpoint ID identifies the exact state to resume.
 
 If the graph pauses with an interrupt, send its structured response to resume:
 
@@ -45,8 +45,24 @@ Use the `checkpoint_id` returned by start or status. A stale checkpoint is
 rejected, so retrying an earlier response cannot answer a later interrupt.
 Resumes of the same session are serialized across local processes.
 
+`--detach` on `workflow start` and `workflow resume` hands the session to a
+background runner, `hiraku workflow run <workflow-session-id>`, and returns at
+once; `workflow status` then reports `running` until the session waits for an
+answer, completes, or fails (with `error`). The runner's output goes to
+`.hiraku/sessions/<session>.log`. `workflow run` also continues a session whose
+runner stopped between steps, from its last checkpoint.
+
+```bash
+hiraku workflow sessions                    # every session and its status
+hiraku workflow events <workflow-session-id> # its events as JSON lines
+```
+
+Hiraku indexes each session in `.hiraku/sessions/<session>.json` and appends its
+events to `.hiraku/events/<session>.jsonl`: each finished step, and when the
+session starts, waits, resumes, completes or fails.
+
 The same operations are available through MCP as `workflow_list`,
-`workflow_start`, `workflow_status`, and `workflow_resume`. The MCP tools pass
+`workflow_start`, `workflow_status`, and `workflow_resume` (with `detach`). The MCP tools pass
 workflow inputs and interrupt responses to LangGraph; the graph owns transitions
 and the SQLite checkpointer owns resumable state. A run can be resumed after
 restarting Hiraku as long as its project and checkpoint database remain
@@ -123,7 +139,7 @@ It can answer every step a chat executor can, and also `design`, `implement` and
 - `design` runs in a read-only Git worktree of the code the new experiments
   start from.
 - `implement` and `fix` run in the experiment's own worktree, on a branch
-  `hiraku/research/<session>/<record>`, and may edit, run and commit. Hiraku
+  `hiraku/research/<study>/<record>`, and may edit, run and commit. Hiraku
   accepts the answer only if the reported commit is the worktree's HEAD, builds
   on the starting commit, and leaves nothing uncommitted.
 - Every other step runs read-only, in a worktree of the experiment's commit when
@@ -178,12 +194,42 @@ path.
 }
 ```
 
-To keep a study running after you close your session, submit the workflow
-itself as a job and follow it with `workflow status`:
+To keep a study running after you close your session, start it with
+`--detach` and follow it with `workflow status`, or submit the workflow itself
+as a job:
 
 ```bash
+hiraku workflow start research --detach --arguments-file study.json
 hiraku job submit -- hiraku workflow start research --arguments-file study.json
 ```
+
+## Run experiments in parallel
+
+With `parallel`, the study runs each experiment in a session of its own, at most
+that many at a time, each advanced by a background runner. The study session
+designs the first experiments, starts an experiment session (`experiment`
+argument) for each experiment with work left, and checks them every `poll`
+seconds; when none has work left, it summarizes and runs the acceptance
+review. An experiment session takes its experiment from implementation to
+triage, including its reviews, fixes and jobs, and designs its follow-ups,
+which the study then starts sessions for.
+
+```json
+{"task": "task", "autonomous": true, "out_of_harness": {"agent": "claude"},
+ "parallel": 3}
+```
+
+Start such a study with `--detach`: its session waits while the experiments
+run. A step without an executor makes its experiment session wait for an answer
+without holding up the others; `hiraku workflow sessions` lists what waits for
+what, and `workflow resume --detach` answers it. When an experiment session
+fails, the study asks whether to start a new one for the experiment or record
+the experiment as failed. The experiment sessions of a study share its Git
+worktrees and branches (`hiraku/research/<study>/<record>`), so a new session
+goes on from the previous one's work. Each experiment session reviews its own
+design rather than the batch of sibling designs a single session reviews
+together, and an agent ID is checked against the roles it took in its own
+session only.
 
 The research workflow also ships `studio.py`, which exposes its graph to
 `langgraph dev` so that LangGraph Studio can show it while you develop. The
@@ -266,8 +312,11 @@ records, launches, tracked runs, and provenance from their nodes.
 
 ## State and persistence
 
-The workflow session ID maps to LangGraph's `thread_id`; checkpoints are stored in
-`.hiraku/langgraph-checkpoints.sqlite` at the project root. The project root's
+The workflow session ID maps to LangGraph's `thread_id`; each session's
+checkpoints are stored in `.hiraku/checkpoints/<session>.sqlite` at the project
+root, so only one runner ever writes a database. Sessions started before Hiraku
+kept a database per session are still read from the shared
+`.hiraku/langgraph-checkpoints.sqlite`. The project root's
 `.gitignore` should ignore `/.hiraku/`. Use the same workflow session ID for
 status and resume.
 Checkpoint state is execution state, while Hiraku research records and tracked

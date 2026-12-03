@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from hiraku.cli import main
 from hiraku.job import Status, Submission
 from hiraku.project import Project
 from hiraku.tracking.leaderboard import Leaderboard
+from hiraku.workflows import sessions
 from hiraku.workflows.langgraph import resume_workflow as _resume_workflow
 from hiraku.workflows.langgraph import start_workflow, workflow_status
 
@@ -1253,7 +1255,8 @@ def _job_command(project: Project, *, loss: str | None = "0.5") -> list[str]:
         "commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True)\n"
         f"with open({str(runs)!r}, 'a') as file:\n"
         "    record = os.environ['HIRAKU_RECORD_ID']\n"
-        f"    file.write(f'run-1,{{record}},{{commit.strip()}},{loss}\\n')\n"
+        "    run = 'run-1' if record == 'baseline' else 'run-' + record\n"
+        f"    file.write(f'{{run}},{{record}},{{commit.strip()}},{loss}\\n')\n"
     )
     return [sys.executable, "-c", script]
 
@@ -1429,3 +1432,126 @@ def test_an_answer_the_node_keeps_rejecting_is_handed_back(
     assert _step(handed_back) == "review_result"
     assert "without meeting the workflow's checks" in _value(handed_back)["error"]
     assert len(calls) <= 3
+
+
+def test_an_experiment_session_works_on_its_experiment_only(
+    runner: CliRunner,
+) -> None:
+    project, study, _ = _autonomous_study(reviews=["acceptance"])
+    designed = _design(project, study, "baseline", "second")
+    assert _step(designed) == "implement"
+    assert _value(designed)["data"]["experiment"]["record_id"] == "baseline"
+
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        reviews=["acceptance"],
+        experiment="second",
+    )
+    assert _step(started) == "implement"
+    assert _value(started)["data"]["experiment"]["record_id"] == "second"
+    sha = _commit("second")
+    analyzing = resume_workflow(
+        started["workflow_session_id"],
+        {"commit": sha, "smoke_command": "true", "smoke_output": "ok"},
+        project=project,
+    )
+    # It launches its own experiment; the other one is not its to launch.
+    assert _step(analyzing) == "launch"
+    assert _value(analyzing)["data"]["experiment"]["record_id"] == "second"
+    # Launched, it waits for its own experiment only, not the study's others.
+    baseline = project.vault.load("baseline")
+    baseline.commit, baseline.state = sha, "launched"
+    project.vault.save(baseline, overwrite=True)
+    waiting = resume_workflow(
+        started["workflow_session_id"], {"event": "launched"}, project=project
+    )
+    assert _step(waiting) == "wait"
+    assert [item["id"] for item in _value(waiting)["data"]["launched"]] == ["second"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"experiment": "baseline"}, "`experiment` needs `task`"),
+        (
+            {"task": "task", "experiment": "baseline", "parallel": 2},
+            "cannot run `parallel`",
+        ),
+        ({"task": "task", "experiment": "task"}, "is not an experiment record"),
+    ],
+)
+def test_experiment_and_parallel_options_are_checked(
+    runner: CliRunner, arguments: dict[str, Any], message: str
+) -> None:
+    project = _project()
+    with pytest.raises(Exception, match=message):
+        _start(project, **arguments)
+
+
+def _until(predicate, timeout: float = 180.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.5)
+    raise AssertionError("Timed out")
+
+
+def test_a_parallel_study_runs_each_experiment_in_its_own_session(
+    runner: CliRunner, monkeypatch, tmp_path: Path
+) -> None:
+    log = tmp_path / "agent.log"
+    monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
+    monkeypatch.setenv("FAKE_AGENT_DESIGNS", "2")
+    project = _project()
+    _commit("initial")
+    _write_runs(project)
+    started = start_workflow(
+        "research",
+        {
+            "command": _job_command(project),
+            "task": "task",
+            "autonomous": True,
+            "out_of_harness": _fake_agent(),
+            "jobs": {"executor": "local-detached", "wait_timeout": 60.0},
+            "parallel": 2,
+            "poll": 0.2,
+        },
+        project=project,
+        detach=True,
+    )
+    study = started["workflow_session_id"]
+
+    def finished() -> dict[str, Any] | None:
+        status = workflow_status(study, project=project)
+        assert status["status"] != "failed", status.get("error")
+        return status if status["status"] in ("completed", "waiting") else None
+
+    status = _until(finished)
+    assert status["status"] == "completed", status["interrupts"]
+    children = sessions.sessions(project, parent=study)
+    assert sorted(entry["label"] for entry in children) == ["baseline", "variant-2"]
+    assert {entry["status"] for entry in children} == {"completed"}
+    for record_id in ("baseline", "variant-2"):
+        assert project.vault.load(record_id).verdict == "supports"
+    assert project.vault.load("task").acceptance["outcome"] == "accept"
+    # The study designed and summarized; each experiment session did the rest.
+    steps = [line.split("\t")[0] for line in log.read_text().splitlines()]
+    assert steps.count("Design") == 1
+    assert steps.count("Implement") == 2
+    assert steps[-2:] == ["Summarize", "Acceptance review"]
+    started_events = [
+        event
+        for event in sessions.events(project, study)
+        if event["type"] == "experiment.started"
+    ]
+    assert len(started_events) == 2
+    branches = subprocess.check_output(
+        ["git", "branch", "--list", "hiraku/research/*"], text=True
+    ).split()
+    key = study.partition(":")[2][:8]
+    assert f"hiraku/research/{key}/baseline" in branches
+    assert f"hiraku/research/{key}/variant-2" in branches

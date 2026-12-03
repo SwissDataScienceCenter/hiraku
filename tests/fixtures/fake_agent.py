@@ -35,15 +35,17 @@ def first_value() -> dict:
 
 
 if title == "Design":
+    count = int(os.environ.get("FAKE_AGENT_DESIGNS", "1"))
     reply = {
         "experiments": [
             {
-                "record_id": "baseline",
-                "summary": "Baseline",
+                "record_id": "baseline" if index == 1 else f"variant-{index}",
+                "summary": "Baseline" if index == 1 else f"Variant {index}",
                 "hypothesis": "Loss falls",
                 "expected": "Lower loss",
                 "change": "Train a model",
             }
+            for index in range(1, count + 1)
         ]
     }
 elif title == "Review design":
@@ -83,14 +85,14 @@ elif title == "Triage":
 elif title == "Summarize":
     reply = {"report": "The baseline supports the hypothesis."}
 elif title == "Acceptance review":
-    evidence = next(iter(data["evidence"].values()))
-    run = evidence["runs"][0]
     metric = data["metrics"][0]["name"]
     reply = {
         "outcome": "accept",
         "sources": ["model knowledge"],
         "evidence": [
             {"run_id": run["run_id"], "metric": metric, "value": run["metrics"][metric]}
+            for evidence in data["evidence"].values()
+            for run in evidence["runs"][:1]
         ],
     }
 else:

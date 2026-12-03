@@ -267,9 +267,11 @@ def test_checkpoint_storage_is_ignored(
     config = workflow_project
     (tmp_path / ".gitignore").write_text("/.hiraku/\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    start_workflow("count-steps", project=config)
-    database = checkpoint_database(config)
-    assert database == tmp_path / ".hiraku" / "langgraph-checkpoints.sqlite"
+    started = start_workflow("count-steps", project=config)
+    session_id = started["workflow_session_id"]
+    database = checkpoint_database(config, session_id)
+    name = session_id.replace(":", "-")
+    assert database == tmp_path / ".hiraku" / "checkpoints" / f"{name}.sqlite"
     assert database.is_file()
     assert (
         subprocess.run(

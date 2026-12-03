@@ -8,6 +8,7 @@ import math
 import shlex
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Annotated, Any, Literal, TypedDict
 
 import frontmatter
 import psij
+from filelock import FileLock
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
@@ -39,6 +41,7 @@ from hiraku.project import Project
 from hiraku.record import Record
 from hiraku.tracking import Run
 from hiraku.tracking.leaderboard import Leaderboard
+from hiraku.workflows import sessions
 from hiraku.workflows.executors import (
     ChatExecutor,
     CliAgent,
@@ -149,6 +152,11 @@ class ResearchState(TypedDict, total=False):
     executors: dict[str, dict[str, Any]]
     # How Hiraku submits and waits for experiment jobs itself, if it does.
     jobs: dict[str, Any] | None
+    # The one experiment an experiment session works on.
+    experiment: str
+    # How many experiment sessions a study session runs at a time, if it does.
+    parallel: int
+    poll: float
     step: str
     feedback: str
     final: str
@@ -257,9 +265,34 @@ class ResearchInput(_Strict):
         "worktree of its commit and wait for it, instead of the harness. The "
         "command's tracking destination must not depend on the working directory.",
     )
+    parallel: int | None = Field(
+        default=None,
+        gt=0,
+        le=32,
+        description="Run each experiment in its own session, at most this many at "
+        "a time, each advanced by a background runner. This session only designs "
+        "the first experiments, starts and watches the experiment sessions, and "
+        "summarizes; start it detached (`hiraku workflow start --detach`). Steps "
+        "without an executor wait for an answer in `hiraku workflow sessions`.",
+    )
+    experiment: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Work on this experiment of `task` only. A study with "
+        "`parallel` starts these experiment sessions itself.",
+    )
+    poll: float = Field(
+        default=10.0,
+        gt=0,
+        description="Seconds between checks of the experiment sessions.",
+    )
 
     @model_validator(mode="after")
     def _check_executors(self) -> ResearchInput:
+        if self.experiment and not self.task:
+            raise ValueError("`experiment` needs `task`")
+        if self.experiment and self.parallel:
+            raise ValueError("An experiment session cannot run `parallel` sessions")
         for step, executor in self.executors.items():
             allowed = CLI_STEPS if isinstance(executor, CliAgent) else EXTERNAL_STEPS
             if step not in allowed:
@@ -485,6 +518,16 @@ class TriageResponse(_Strict):
     reason: str = Field(min_length=1)
 
 
+class SessionFailureResponse(_Strict):
+    decision: Literal["retry", "fail"] = Field(
+        description="`retry` starts a new session for the experiment from its "
+        "records; `fail` records the experiment as failed."
+    )
+    reason: str = Field(
+        default="", description="Why the experiment failed; needed for `fail`."
+    )
+
+
 class SetupResponse(_Strict):
     event: Literal["set_up"]
 
@@ -579,6 +622,16 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             if record.type != "task":
                 raise ValidationError(f"Research root {task!r} must be a task record")
             task = record.id
+        experiment = arguments.experiment or ""
+        if experiment:
+            try:
+                record = project.vault.load(experiment)
+            except HirakuError as exc:
+                raise ValidationError(str(exc)) from exc
+            if record.type != "experiment":
+                raise ValidationError(f"{experiment!r} is not an experiment record")
+            _record_depth(record, str(task), project)
+            experiment = record.id
         return Command(
             update={
                 "task": task or "",
@@ -601,6 +654,9 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                     if (jobs := arguments.resolved_jobs()) is not None
                     else None
                 ),
+                "experiment": experiment,
+                "parallel": arguments.parallel or 0,
+                "poll": arguments.poll,
                 "feedback": "",
             },
             goto="select",
@@ -626,6 +682,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             "triage",
             "summarize",
             "accept",
+            "dispatch",
             "done",
         ]
     ]:
@@ -641,6 +698,17 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         # A study already past `max_experiments` is shown whole; it only gets
         # no new experiments.
         remaining = max(state["max_experiments"] - len(tree), 0)
+        if state.get("experiment"):
+            item = next(item for item in tree if item["id"] == state["experiment"])
+            if not _has_work(item, remaining):
+                return Command(update={"step": "done", "current": ""}, goto="done")
+            step = "wait" if item["step"] == "waiting" else item["step"]
+            update = {"step": step, "current": item["id"]}
+            if step == "review_code":
+                update["review_commit"] = project.vault.load(item["id"]).commit or ""
+            return Command(update=update, goto=step)
+        if state.get("parallel") and any(_has_work(item, remaining) for item in tree):
+            return Command(update={"step": "dispatch", "current": ""}, goto="dispatch")
         candidates = [
             (WORK_PRIORITIES.index(item["step"]), index, item["id"])
             for index, item in enumerate(tree)
@@ -875,7 +943,11 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 )
             }
 
-        waiting = [item for item in _tree(state, project) if item["step"] == "waiting"]
+        waiting = [
+            item
+            for item in _scoped(state, _tree(state, project))
+            if item["step"] == "waiting"
+        ]
         if state.get("jobs"):
             runner = JobRunner.model_validate(state["jobs"])
             submissions = {
@@ -938,7 +1010,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 )
             _failed(response.record_id, response.reason, state, project)
             return Command(update={"feedback": ""}, goto="select")
-        fresh = _tree(state, project)
+        fresh = _scoped(state, _tree(state, project))
         if any(item["step"] == "waiting" for item in fresh) and not any(
             item["step"] in WORK_PRIORITIES for item in fresh
         ):
@@ -1458,6 +1530,75 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         project.vault.save(experiment, overwrite=True)
         return Command(update={"feedback": ""}, goto="select")
 
+    def dispatch(state: ResearchState) -> Command[Literal["dispatch", "select"]]:
+        """Run every experiment with work in its own session, then watch them."""
+        study = _session()
+        tree = _tree(state, project)
+        remaining = max(state["max_experiments"] - len(tree), 0)
+        work = [item["id"] for item in tree if _has_work(item, remaining)]
+        latest = {
+            entry.get("label"): entry
+            for entry in sessions.sessions(project, parent=study)
+        }
+        failed = [
+            latest[record_id]
+            for record_id in work
+            if latest.get(record_id, {}).get("status") == "failed"
+        ]
+        if failed:
+            entry = failed[0]
+            response = ask(
+                state,
+                "Experiment session failed",
+                {
+                    "experiment": entry["label"],
+                    "workflow_session_id": entry["workflow_session_id"],
+                    "error": entry.get("error", ""),
+                    "log": str(
+                        sessions.log_path(project, entry["workflow_session_id"])
+                    ),
+                },
+                SessionFailureResponse,
+                ["workflow.user_input"],
+            )
+            if response.decision == "fail":
+                if not response.reason:
+                    return Command(
+                        update={"feedback": "Give the reason the experiment failed."},
+                        goto="dispatch",
+                    )
+                _failed(entry["label"], response.reason, state, project)
+            else:
+                _start_experiment(entry["label"], state, project)
+            return Command(update={"feedback": ""}, goto="select")
+        active = [
+            entry
+            for entry in latest.values()
+            if entry.get("status") in ("queued", "running")
+        ]
+        slots = state["parallel"] - len(active)
+        for record_id in work:
+            entry = latest.get(record_id)
+            if entry and entry.get("status") in ("queued", "running", "waiting"):
+                continue
+            if slots <= 0:
+                break
+            _start_experiment(record_id, state, project)
+            slots -= 1
+
+        # Sleep until an experiment session changes: it finished, waits for a
+        # person, failed, or goes on after an answer.
+        def statuses() -> list[tuple[str, str]]:
+            return sorted(
+                (entry["workflow_session_id"], str(entry.get("status")))
+                for entry in sessions.sessions(project, parent=study)
+            )
+
+        before = statuses()
+        while statuses() == before:
+            time.sleep(state.get("poll") or 10.0)
+        return Command(update={"feedback": ""}, goto="select")
+
     def done(state: ResearchState) -> dict[str, str]:
         tree, best, acceptance = [], [], None
         if state.get("task"):
@@ -1487,6 +1628,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         ("summarize", summarize),
         ("accept", accept),
         ("triage", triage),
+        ("dispatch", dispatch),
         ("done", done),
     ):
         builder.add_node(name, function)
@@ -1631,6 +1773,24 @@ def _session() -> str:
     return str(configurable.get("thread_id") or "session")
 
 
+def _study(project: Project) -> str:
+    """The study: this session, or the one that started this experiment session.
+
+    The experiment sessions of a study share its worktrees and branches, so a
+    new session for an experiment goes on from the previous one's work.
+    """
+    session = _session()
+    entry = sessions.load(project, session) or {}
+    return str(entry.get("parent") or session)
+
+
+def _git_lock(project: Project) -> FileLock:
+    """Serialize worktree changes: parallel sessions share one repository."""
+    directory = project.root / ".hiraku" / "locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(directory / "git-worktrees.lock"))
+
+
 def _executor_dir(project: Project) -> Path:
     """Where this workflow session keeps its executor logs and outcomes."""
     return project.root / ".hiraku" / "executors" / _session()
@@ -1691,15 +1851,16 @@ def _worktree(project: Project, record_id: str, commit: str) -> Path:
         ).stdout.strip()
     )
     name = f"{record_id.replace('/', '-')}-{commit[:12]}"
-    path = project.root / ".hiraku" / "worktrees" / _session() / name
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [*git, "worktree", "add", "--detach", str(path), commit],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+    path = project.root / ".hiraku" / "worktrees" / _study(project) / name
+    with _git_lock(project):
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [*git, "worktree", "add", "--detach", str(path), commit],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
     return path / project.root.resolve().relative_to(top.resolve())
 
 
@@ -1728,18 +1889,21 @@ def _work_tree(
     Returns the directory inside it that corresponds to the project root.
     """
     top = Path(_git(project.root, "rev-parse", "--show-toplevel"))
+    study = _study(project)
     path = (
         project.root
         / ".hiraku"
         / "worktrees"
-        / _session()
+        / study
         / (record_id.replace("/", "-") + "-work")
     )
-    branch = f"hiraku/research/{_session()[:8]}/{record_id}"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _git(project.root, "worktree", "add", "-b", branch, str(path), start)
-    elif at and _git(path, "rev-parse", "HEAD") != at:
+    key = (study.partition(":")[2] or study)[:8]
+    branch = f"hiraku/research/{key}/{record_id}"
+    with _git_lock(project):
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _git(project.root, "worktree", "add", "-b", branch, str(path), start)
+    if path.exists() and at and _git(path, "rev-parse", "HEAD") != at:
         if _git(path, "status", "--porcelain"):
             raise ExecutorError(f"The worktree {path} has uncommitted changes")
         _git(path, "reset", "--hard", at)
@@ -1919,8 +2083,13 @@ def _held(experiment: Record) -> bool:
 
 
 def _batch(state: ResearchState, project: Project) -> list[Record]:
-    """The experiments under review: the current one's unreviewed siblings."""
+    """The experiments under review: the current one's unreviewed siblings.
+
+    An experiment session reviews its own experiment only.
+    """
     current = project.vault.load(state["current"])
+    if state.get("experiment"):
+        return [current]
     siblings = _children(project).get(str(current.parent_id), [])
     return [
         item
@@ -1930,6 +2099,49 @@ def _batch(state: ResearchState, project: Project) -> list[Record]:
         and not getattr(item, "review_failed", None)
         and not _held(item)
     ] or [current]
+
+
+def _has_work(item: dict[str, Any], remaining: int) -> bool:
+    """Whether an experiment of the tree has a step left that can run."""
+    if item["step"] == "design":
+        return remaining > 0
+    return item["step"] in (*WORK_PRIORITIES, "researcher", "waiting")
+
+
+def _scoped(state: ResearchState, tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The experiments this session works on: one, or the whole tree."""
+    if state.get("experiment"):
+        return [item for item in tree if item["id"] == state["experiment"]]
+    return tree
+
+
+def _start_experiment(record_id: str, state: ResearchState, project: Project) -> str:
+    """Start a detached experiment session under this study session."""
+    from hiraku.workflows.langgraph import start_workflow
+
+    study = _session()
+    arguments = {
+        key: value
+        for key, value in (state.get("arguments") or {}).items()
+        if key != "parallel"
+    }
+    arguments.update(task=state["task"], experiment=record_id)
+    started = start_workflow(
+        study.partition(":")[0],
+        arguments,
+        project=project,
+        detach=True,
+        parent=study,
+        label=record_id,
+    )
+    sessions.append_event(
+        project,
+        study,
+        "experiment.started",
+        experiment=record_id,
+        child=started["workflow_session_id"],
+    )
+    return str(started["workflow_session_id"])
 
 
 def _thread(experiment: Record) -> list[dict[str, Any]]:

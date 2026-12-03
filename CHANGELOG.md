@@ -28,6 +28,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `out_of_harness` option runs an autonomous study with one agent and Hiraku
   jobs. A step that an executor keeps answering without meeting the workflow's
   checks is handed back to the harness instead of being asked again.
+- Add `--detach` to `hiraku workflow start` and `resume` (and `detach` to their
+  MCP tools): a background runner, `hiraku workflow run`, advances the session.
+  `hiraku workflow sessions` lists sessions and their status, and
+  `hiraku workflow events` prints the events each session logs.
+- Add a `parallel` argument to the research workflow: the study runs each
+  experiment in its own detached session, at most that many at a time, and
+  summarizes when none has work left. An experiment session (`experiment`
+  argument) waits only for its own jobs.
+
+### Changed
+
+- Keep each workflow session's checkpoints in its own SQLite database under
+  `.hiraku/checkpoints/`, so parallel sessions never share a writer. Sessions in
+  the shared `.hiraku/langgraph-checkpoints.sqlite` still resume.
+- Name the research workflow's experiment branches and worktrees after the
+  study session, `hiraku/research/<study>/<record>`.
 
 ## [0.2.0] - 2026-11-27
 

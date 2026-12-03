@@ -444,7 +444,10 @@ def register_workflow_tools(server: MCPServer, project: Project) -> None:
 
     def workflow_start(request: WorkflowStart) -> dict[str, Any]:
         return start_langgraph_workflow(
-            request.workflow_id, request.arguments, project=project()
+            request.workflow_id,
+            request.arguments,
+            project=project(),
+            detach=request.detach,
         )
 
     def workflow_status(
@@ -460,6 +463,7 @@ def register_workflow_tools(server: MCPServer, project: Project) -> None:
             request.response,
             project=project(),
             checkpoint_id=request.checkpoint_id,
+            detach=request.detach,
         )
 
     def resolve_workflow_approval(

@@ -246,6 +246,14 @@ ran can be followed up even when its review failed: its verdict is then
 provisional (`review_failed` says why), so say in the reason how the follow-up
 depends on it. One that never ran cannot be followed up.
 
+## Experiment session failed
+
+The study runs each experiment in its own session, and the runner of this one
+stopped with an error. Read `error` and the runner's `log`, fix the cause if it
+is in the setup, and send `retry` to start a new session for the experiment
+from its records. Send `fail` with a `reason` to record the experiment as
+failed instead.
+
 ## Done
 
 Summarize the study for the user from the tree in the data: each experiment,

@@ -596,15 +596,24 @@ def _arguments(arguments_file: Any, *, name: str = "arguments") -> dict[str, Any
     return arguments
 
 
+_DETACH = click.option(
+    "--detach",
+    is_flag=True,
+    help="Advance the session in a background runner and return at once.",
+)
+
+
 @workflow_group.command("start")
 @click.argument("workflow_id")
 @_ARGUMENTS_FILE
+@_DETACH
 @click.option("--pretty", is_flag=True, help="Pretty-print the JSON response.")
 @click.pass_obj
 def workflow_start(
     state: CLIContext,
     workflow_id: str,
     arguments_file: Any,
+    detach: bool,
     pretty: bool,
 ) -> None:
     """Start a LangGraph workflow and print its interrupt or result."""
@@ -615,6 +624,7 @@ def workflow_start(
             workflow_id,
             _arguments(arguments_file),
             project=state.project,
+            detach=detach,
         ),
         pretty=pretty,
     )
@@ -639,6 +649,7 @@ def workflow_status_command(
 @click.argument("workflow_session_id")
 @click.option("--checkpoint-id", required=True, help="Checkpoint ID from status.")
 @_ARGUMENTS_FILE
+@_DETACH
 @click.option("--pretty", is_flag=True, help="Pretty-print the JSON response.")
 @click.pass_obj
 def workflow_resume_command(
@@ -646,6 +657,7 @@ def workflow_resume_command(
     workflow_session_id: str,
     checkpoint_id: str,
     arguments_file: Any,
+    detach: bool,
     pretty: bool,
 ) -> None:
     """Resume a paused LangGraph workflow with a JSON response."""
@@ -657,9 +669,97 @@ def workflow_resume_command(
             _arguments(arguments_file),
             project=state.project,
             checkpoint_id=checkpoint_id,
+            detach=detach,
         ),
         pretty=pretty,
     )
+
+
+@workflow_group.command("run")
+@click.argument("workflow_session_id")
+@click.option("--checkpoint-id", help="Checkpoint the response answers.")
+@click.option("--response", "response_json", help="JSON response to the interrupt.")
+@click.option("--pretty", is_flag=True, help="Pretty-print the JSON response.")
+@click.pass_obj
+def workflow_run_command(
+    state: CLIContext,
+    workflow_session_id: str,
+    checkpoint_id: str | None,
+    response_json: str | None,
+    pretty: bool,
+) -> None:
+    """Advance a session until it completes or waits for input.
+
+    This is what a detached runner executes. A new session starts from its
+    arguments; one that stopped between steps goes on from its last checkpoint.
+    """
+    from .workflows.langgraph import run_session
+
+    response = None
+    if response_json is not None:
+        try:
+            response = json.loads(response_json)
+        except ValueError as exc:
+            raise ValidationError(f"Cannot read response: {exc}") from exc
+        if not isinstance(response, dict):
+            raise ValidationError("Response must be a JSON object")
+    _emit_json(
+        run_session(
+            workflow_session_id,
+            project=state.project,
+            response=response,
+            checkpoint_id=checkpoint_id,
+        ),
+        pretty=pretty,
+    )
+
+
+@workflow_group.command("sessions")
+@click.option("--parent", help="Only the sessions this session started.")
+@click.option("--json", "json_output", is_flag=True)
+@click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
+@click.pass_obj
+def workflow_sessions_command(
+    state: CLIContext, parent: str | None, json_output: bool, pretty: bool
+) -> None:
+    """List workflow sessions and their runners' status."""
+    from .workflows import sessions
+
+    _validate_json_options(json_output, pretty)
+    entries = [
+        {key: value for key, value in entry.items() if key != "arguments"}
+        for entry in sessions.sessions(state.project, parent=parent)
+    ]
+    if json_output:
+        _emit_json(entries, pretty=pretty)
+        return
+    _print_table(
+        ("session", "status", "label", "waiting for", "updated"),
+        [
+            (
+                entry["workflow_session_id"],
+                entry.get("status", ""),
+                entry.get("label") or "",
+                ", ".join(str(step) for step in entry.get("waiting_for") or []),
+                entry.get("updated", ""),
+            )
+            for entry in entries
+        ],
+    )
+
+
+@workflow_group.command("events")
+@click.argument("workflow_session_id", required=False)
+@click.option("--since", type=int, default=0, help="Only events after this number.")
+@click.pass_obj
+def workflow_events_command(
+    state: CLIContext, workflow_session_id: str | None, since: int
+) -> None:
+    """Print logged session events as JSON lines, of one session or all."""
+    from .workflows import sessions
+
+    for event in sessions.events(state.project, workflow_session_id, since=since):
+        click.echo(json.dumps(event))
 
 
 @main.group("job")
