@@ -8,13 +8,17 @@ import time
 import pytest
 
 from hiraku.errors import ValidationError
+from hiraku.job import Submission
 from hiraku.project import Project
 from hiraku.workflows import sessions
 from hiraku.workflows.langgraph import (
     checkpoint_database,
+    continue_session,
+    pause_session,
     resume_workflow,
     run_session,
     start_workflow,
+    stop_session,
     workflow_status,
 )
 
@@ -204,3 +208,107 @@ def test_a_rejected_detached_answer_leaves_the_session_waiting(
             checkpoint_id="stale",
         )
     assert sessions.load(workflow_project, session_id)["status"] == "waiting"
+
+
+PAUSING = """
+from typing import Any, TypedDict
+
+from langgraph.config import get_config
+from langgraph.graph import END, START, StateGraph
+
+from hiraku.workflows import sessions
+
+
+class State(TypedDict, total=False):
+    arguments: dict[str, Any]
+    run_id: str
+    seen: list[str]
+    final: str
+
+
+def input_schema():
+    return {"type": "object", "properties": {}}
+
+
+def build_graph(checkpointer, *, project):
+    def step(name):
+        def node(state):
+            if name == "one":
+                # A person asks to pause while this step runs.
+                session = get_config()["configurable"]["thread_id"]
+                sessions.request_pause(project, session)
+            return {"seen": [*state.get("seen", []), name]}
+
+        return node
+
+    builder = StateGraph(State)
+    for name in ("one", "two", "three"):
+        builder.add_node(name, step(name))
+    builder.add_edge(START, "one")
+    builder.add_edge("one", "two")
+    builder.add_edge("two", "three")
+    builder.add_edge("three", END)
+    return builder.compile(checkpointer=checkpointer)
+"""
+
+
+def test_a_paused_session_goes_on_from_the_next_step(
+    workflow_project: Project,
+) -> None:
+    directory = workflow_project.workflows_dir / "pausing"
+    directory.mkdir()
+    (directory / "workflow.py").write_text(PAUSING, encoding="utf-8")
+    (directory / "workflow.md").write_text("---\nid: pausing\n---\n", encoding="utf-8")
+
+    paused = start_workflow("pausing", project=workflow_project)
+    session_id = paused["workflow_session_id"]
+    assert paused["status"] == "paused"
+    assert workflow_status(session_id, project=workflow_project)["status"] == "paused"
+    assert sessions.events(workflow_project, session_id)[-1]["type"] == (
+        "session.paused"
+    )
+    with pytest.raises(ValidationError, match="not running"):
+        pause_session(session_id, project=workflow_project)
+
+    continue_session(session_id, project=workflow_project)
+    _until(
+        lambda: (
+            workflow_status(session_id, project=workflow_project)["status"]
+            == "completed"
+        )
+    )
+    nodes = [
+        event["node"]
+        for event in sessions.events(workflow_project, session_id)
+        if event["type"] == "step.finished"
+    ]
+    assert nodes == ["one", "two", "three"]
+
+
+def test_stop_cancels_the_jobs_the_session_submitted(
+    workflow_project: Project,
+) -> None:
+    from hiraku.job import prepare_job, submit_job
+
+    started = start_workflow("count-steps", project=workflow_project)
+    session_id = started["workflow_session_id"]
+    child = start_workflow(
+        "count-steps", project=workflow_project, parent=session_id, label="e1"
+    )
+    job = prepare_job(["sleep", "60"], project=workflow_project)
+    submission = submit_job(job, project=workflow_project, executor="local-detached")
+    sessions.append_event(
+        workflow_project,
+        child["workflow_session_id"],
+        "job.submitted",
+        job=submission.id,
+    )
+
+    result = stop_session(session_id, project=workflow_project)
+    assert result["stopped"] == [session_id, child["workflow_session_id"]]
+    assert result["cancelled_jobs"] == []
+    child_entry = sessions.load(workflow_project, child["workflow_session_id"])
+    assert child_entry["status"] == "stopped"
+    child_events = sessions.events(workflow_project, child["workflow_session_id"])
+    assert child_events[-1]["cancelled"] == [submission.id]
+    assert Submission.load(workflow_project, submission.id).status.final

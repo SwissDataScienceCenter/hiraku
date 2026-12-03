@@ -14,12 +14,8 @@ that the page receives from the server (against other sites posting to it).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
-import os
 import secrets
-import signal
-import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from importlib.resources import files
 from pathlib import Path
@@ -42,8 +38,12 @@ from .errors import HirakuError
 from .project import Project
 from .workflows import sessions
 from .workflows.langgraph import (
+    add_hypothesis,
+    continue_session,
+    pause_session,
     resume_workflow,
     start_workflow,
+    stop_session,
     workflow_details,
     workflow_status,
 )
@@ -132,6 +132,7 @@ def create_app(
                     for child in sessions.sessions(project, parent=session_id)
                 ],
                 "events": sessions.events(project, session_id)[-500:],
+                "guidance": sessions.control(project, session_id)["guidance"],
             }
         )
 
@@ -211,37 +212,35 @@ def create_app(
             )
         )
 
-    async def run(request: Request) -> Response:
+    async def control(request: Request) -> Response:
         session_id = request.path_params["session_id"]
-        status = workflow_status(session_id, project=project)
-        if status["status"] in ("running", "completed", "waiting"):
-            raise HirakuError(
-                f"Session {session_id!r} is {status['status']}; only a failed or "
-                "queued session can be run again"
-            )
-        sessions.spawn(project, session_id)
-        sessions.append_event(project, session_id, "session.restarted", by="web")
-        return JSONResponse({"workflow_session_id": session_id, "status": "running"})
+        action = request.path_params["action"]
+        if action == "pause":
+            return JSONResponse(pause_session(session_id, project=project))
+        if action == "continue":
+            return JSONResponse(continue_session(session_id, project=project))
+        if action == "stop":
+            return JSONResponse(stop_session(session_id, project=project, by="web"))
+        raise HirakuError(f"Unknown action {action!r}")
 
-    async def stop(request: Request) -> Response:
+    async def guide(request: Request) -> Response:
         session_id = request.path_params["session_id"]
-        entry = sessions.load(project, session_id) or {}
-        if entry.get("status") != "running":
-            raise HirakuError(f"Session {session_id!r} is not running")
-        if entry.get("host") not in (None, socket.gethostname()):
-            raise HirakuError(
-                f"Session {session_id!r} runs on {entry['host']}; stop it there"
-            )
-        pid = entry.get("pid")
-        sessions.update(
-            project, session_id, status="failed", error="Stopped by a person"
+        text = str((await _body(request)).get("text", "")).strip()
+        if not text:
+            raise HirakuError("`text` must not be empty")
+        if sessions.load(project, session_id) is None:
+            raise HirakuError(f"Workflow session {session_id!r} was not found")
+        note = sessions.add_guidance(project, session_id, text, by="web")
+        sessions.append_event(
+            project, session_id, "guidance.added", note=note["id"], text=text
         )
-        sessions.append_event(project, session_id, "session.stopped", by="web")
-        if isinstance(pid, int):
-            # The runner leads its own process group, with its agents.
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(pid, signal.SIGTERM)
-        return JSONResponse({"workflow_session_id": session_id, "status": "failed"})
+        return JSONResponse(note)
+
+    async def hypotheses(request: Request) -> Response:
+        body = await _body(request)
+        return JSONResponse(
+            add_hypothesis(request.path_params["session_id"], body, project=project)
+        )
 
     async def start(request: Request) -> Response:
         body = await _body(request)
@@ -265,8 +264,9 @@ def create_app(
         Route("/api/sessions/{session_id}", session),
         Route("/api/sessions/{session_id}/log", log),
         Route("/api/sessions/{session_id}/resume", resume, methods=["POST"]),
-        Route("/api/sessions/{session_id}/run", run, methods=["POST"]),
-        Route("/api/sessions/{session_id}/stop", stop, methods=["POST"]),
+        Route("/api/sessions/{session_id}/guidance", guide, methods=["POST"]),
+        Route("/api/sessions/{session_id}/hypotheses", hypotheses, methods=["POST"]),
+        Route("/api/sessions/{session_id}/{action:str}", control, methods=["POST"]),
         Route("/api/pending", pending),
         Route("/api/events", events),
         Route("/api/events/stream", stream),

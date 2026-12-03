@@ -31,18 +31,24 @@ from .errors import ExecutionError, HirakuError, ValidationError
 from .job import JobRequest, Submission, observe_submission, prepare_job, submit_job
 from .project import Project
 from .tracking import Leaderboard
+from .workflows import sessions as workflow_session_index
 from .workflows.langgraph import (
     WorkflowResume,
     WorkflowStart,
     workflow_ids,
     workflow_mermaid,
 )
+from .workflows.langgraph import add_hypothesis as langgraph_add_hypothesis
+from .workflows.langgraph import continue_session as langgraph_continue
+from .workflows.langgraph import pause_session as langgraph_pause
 from .workflows.langgraph import resume_workflow as resume_langgraph_workflow
 from .workflows.langgraph import start_workflow as start_langgraph_workflow
+from .workflows.langgraph import stop_session as langgraph_stop
 from .workflows.langgraph import workflow_details as langgraph_workflow_details
 from .workflows.langgraph import workflow_status as langgraph_workflow_status
 
 logger = logging.getLogger(__name__)
+SessionId = Annotated[str, Field(description="Workflow session ID.")]
 
 INSTRUCTIONS = """\
 Hiraku documents research in records (goals, hypotheses, experiments, findings),
@@ -519,6 +525,103 @@ def register_workflow_tools(server: MCPServer, project: Project) -> None:
         ElicitationResult[WorkflowApproval], Resolve(resolve_workflow_approval)
     ]
 
+    def workflow_sessions(
+        parent: Annotated[
+            str | None, Field(description="Only the sessions this one started.")
+        ] = None,
+    ) -> list[dict[str, Any]]:
+        return [
+            {key: value for key, value in entry.items() if key != "arguments"}
+            for entry in workflow_session_index.sessions(project(), parent=parent)
+        ]
+
+    def workflow_pause(workflow_session_id: SessionId) -> dict[str, Any]:
+        return langgraph_pause(workflow_session_id, project=project())
+
+    def workflow_continue(workflow_session_id: SessionId) -> dict[str, Any]:
+        return langgraph_continue(workflow_session_id, project=project())
+
+    def workflow_stop(workflow_session_id: SessionId) -> dict[str, Any]:
+        return langgraph_stop(workflow_session_id, project=project(), by="harness")
+
+    def workflow_guide(
+        workflow_session_id: SessionId,
+        text: Annotated[str, Field(min_length=1, description="The guidance.")],
+    ) -> dict[str, Any]:
+        current = project()
+        if workflow_session_index.load(current, workflow_session_id) is None:
+            raise ValidationError(
+                f"Workflow session {workflow_session_id!r} was not found"
+            )
+        note = workflow_session_index.add_guidance(
+            current, workflow_session_id, text, by="harness"
+        )
+        workflow_session_index.append_event(
+            current, workflow_session_id, "guidance.added", note=note["id"], text=text
+        )
+        return note
+
+    def workflow_add_hypothesis(
+        workflow_session_id: SessionId,
+        hypothesis: Annotated[
+            dict[str, Any],
+            Field(
+                description="For the research workflow: record_id, summary, "
+                "hypothesis, expected, change, and optionally parent."
+            ),
+        ],
+    ) -> dict[str, Any]:
+        return langgraph_add_hypothesis(
+            workflow_session_id, hypothesis, project=project()
+        )
+
+    for function, title, description, read_only in (
+        (
+            workflow_sessions,
+            "List workflow sessions",
+            "List workflow sessions with their runner status and what they wait "
+            "for; a study's experiment sessions name it as `parent`.",
+            True,
+        ),
+        (
+            workflow_pause,
+            "Pause workflow session",
+            "Pause a running session after its current step.",
+            False,
+        ),
+        (
+            workflow_continue,
+            "Continue workflow session",
+            "Go on with a paused, stopped, failed or queued session in a "
+            "background runner.",
+            False,
+        ),
+        (
+            workflow_stop,
+            "Stop workflow session",
+            "Stop a session, the sessions it started, and the jobs they submitted.",
+            False,
+        ),
+        (
+            workflow_guide,
+            "Guide workflow session",
+            "Give guidance that the session's next step asking for an answer "
+            "receives with its instruction.",
+            False,
+        ),
+        (
+            workflow_add_hypothesis,
+            "Add hypothesis",
+            "Add a hypothesis to a running study; it runs as a new experiment.",
+            False,
+        ),
+    ):
+        server.add_tool(
+            function,
+            title=title,
+            description=description,
+            annotations=ToolAnnotations(read_only_hint=read_only),
+        )
     server.add_tool(
         workflow_list,
         title="List workflows",

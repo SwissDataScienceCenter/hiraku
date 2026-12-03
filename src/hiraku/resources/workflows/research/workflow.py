@@ -75,6 +75,10 @@ APPROVAL = (
     "response; apply their changes first."
 )
 AUTONOMOUS = "Decide on your own; do not wait for the user."
+GUIDANCE = (
+    "Guidance from the person following this study; follow it where it applies "
+    "to this step:\n"
+)
 RESEARCHER = (
     "Ask the researcher this question and wait for their answer. Do not answer "
     "for them, even when the study is autonomous."
@@ -120,6 +124,8 @@ WRITE_STEPS = ("implement", "fix")
 APPROVAL_STEPS = ("design", "triage")
 # Keep an inlined diff within a model's context.
 DIFF_LIMIT = 60000
+# Seconds a wait for jobs blocks before it checks whether to pause.
+WAIT_SLICE = 30.0
 Sources = Annotated[
     list[str],
     Field(
@@ -337,6 +343,14 @@ class Plan(_Strict):
     hypothesis: str = Field(min_length=1)
     expected: str = Field(min_length=1)
     change: str = Field(min_length=1)
+
+
+class Hypothesis(Plan):
+    parent: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Experiment to build on; the task if omitted.",
+    )
 
 
 class DesignedResponse(_Strict):
@@ -580,6 +594,12 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         }
         if state.get("feedback"):
             payload["feedback"] = state["feedback"]
+        guidance, given = sessions.guidance_for(project, _session(), payload["step"])
+        if guidance:
+            payload["guidance"] = guidance
+            payload["instruction"] += (
+                "\n\n" + GUIDANCE + "\n".join(f"- {text}" for text in guidance)
+            )
         config = (state.get("executors") or {}).get(payload["step"])
         if config:
             parsed, handback = _execute(
@@ -591,8 +611,18 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 check=check,
             )
             if parsed is not None:
+                for note in given:
+                    _event(
+                        project,
+                        "guidance.applied",
+                        step=payload["step"],
+                        note=note["id"],
+                    )
                 return parsed
             payload = {**payload, "error": handback}
+        # Guidance is for the agents: a step that a person or the harness answers
+        # leaves it to the next one.
+        sessions.release_guidance(project, _session(), [note["id"] for note in given])
         while True:
             response = interrupt(payload)
             try:
@@ -823,19 +853,16 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         sequence = max((int(item["sequence"]) for item in tree), default=0)
         try:
             for index, plan in enumerate(response.experiments, start=1):
-                project.vault.create(
-                    plan.record_id,
-                    parent_id=parent.id,
-                    type="experiment",
-                    state="designed",
+                _create_experiment(
+                    project, plan, parent.id, sequence + index, _reviews(state)
+                )
+                _event(
+                    project,
+                    "experiment.designed",
+                    experiment=plan.record_id,
+                    parent=parent.id,
                     summary=plan.summary,
-                    hypothesis=plan.hypothesis,
-                    expected=plan.expected,
-                    sequence=sequence + index,
-                    markdown=f"## Change\n\n{plan.change.strip()}\n",
-                    **(
-                        {"review_stages": _reviews(state)} if _autonomous(state) else {}
-                    ),
+                    hypothesis=_short(plan.hypothesis),
                 )
         except HirakuError as exc:
             return retry(str(exc))
@@ -886,18 +913,26 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         experiment.failure = None
         _set_commit(experiment, sha, response)
         project.vault.save(experiment, overwrite=True)
+        _event(project, "experiment.implemented", experiment=experiment.id, commit=sha)
         return _next("select", state, "author", response, feedback="")
 
     def launch(state: ResearchState) -> Command[Literal["launch", "select"]]:
         experiment = project.vault.load(state["current"])
         if state.get("jobs"):
             runner = JobRunner.model_validate(state["jobs"])
-            error = _submit(experiment, state["command"], runner, project)
+            error, job = _submit(experiment, state["command"], runner, project)
             if error:
                 _failed(experiment.id, error, state, project)
             else:
                 experiment.state = "launched"
                 project.vault.save(experiment, overwrite=True)
+                _event(
+                    project,
+                    "job.submitted",
+                    experiment=experiment.id,
+                    job=job,
+                    executor=runner.executor,
+                )
             return Command(update={"feedback": ""}, goto="select")
         command = state["command"]
         rendered = shlex.join(
@@ -926,6 +961,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             return Command(update={"feedback": ""}, goto="select")
         experiment.state = "launched"
         project.vault.save(experiment, overwrite=True)
+        _event(project, "experiment.launched", experiment=experiment.id)
         return Command(update={"feedback": ""}, goto="select")
 
     def wait(state: ResearchState) -> Command[Literal["wait", "select"]]:
@@ -977,13 +1013,32 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 for entry in entries
                 if not entry.status.final
             ]
-            timeout = runner.wait_timeout
-            hiraku_job.wait_for_submissions(
-                pending,
-                project=project,
-                any_final=True,
-                timeout=None if timeout is None else timedelta(seconds=timeout),
+            # Wait in slices, so a pause takes effect while jobs run.
+            deadline = (
+                None
+                if runner.wait_timeout is None
+                else time.monotonic() + runner.wait_timeout
             )
+            while not sessions.pause_requested(project, _session()):
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    break
+                if hiraku_job.wait_for_submissions(
+                    pending,
+                    project=project,
+                    any_final=True,
+                    timeout=timedelta(seconds=min(WAIT_SLICE, left or WAIT_SLICE)),
+                ):
+                    break
+            for entry in pending:
+                if entry.status.final:
+                    _event(
+                        project,
+                        "job.finished",
+                        experiment=entry.record_id,
+                        job=entry.id,
+                        state=str(entry.status.state),
+                    )
             return Command(update={"feedback": ""}, goto="select")
         response = ask(
             state,
@@ -1086,6 +1141,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         experiment.conclusion = response.conclusion
         experiment.result_review = None
         project.vault.save(experiment, overwrite=True)
+        _event(
+            project,
+            "experiment.analyzed",
+            experiment=experiment.id,
+            verdict=response.verdict,
+            conclusion=_short(response.conclusion),
+        )
         return _next("select", state, "author", response, feedback="")
 
     def review_design(
@@ -1128,6 +1190,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 verdict,
                 state["review_rounds"],
                 {"sources": response.sources, "agent": response.agent},
+                project,
             )
             project.vault.save(experiment, overwrite=True)
         return _next("select", state, "design_review", response, feedback="")
@@ -1170,6 +1233,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             response,
             state["review_rounds"],
             {"agent": response.agent},
+            project,
         )
         project.vault.save(experiment, overwrite=True)
         return _next("select", state, "code_review", response, feedback="")
@@ -1219,6 +1283,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
                 "evidence": [item.model_dump() for item in response.evidence],
                 "agent": response.agent,
             },
+            project,
         )
         project.vault.save(experiment, overwrite=True)
         return _next("select", state, "result_review", response, feedback="")
@@ -1368,6 +1433,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         experiment = project.vault.load(state["current"])
         _rule(experiment, kind, pending, response)
         project.vault.save(experiment, overwrite=True)
+        _event(
+            project,
+            "meta_review",
+            experiment=experiment.id,
+            stage=kind,
+            rulings={item.finding_id: item.ruling for item in response.rulings},
+        )
         return _next("select", state, "meta_review", response, feedback="")
 
     def researcher(
@@ -1419,6 +1491,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         task = _task(state["task"], project)
         task.report = response.report
         project.vault.save(task, overwrite=True)
+        _event(project, "study.summarized", report=_short(response.report, 600))
         return _next("select", state, "author", response, feedback="")
 
     def accept(state: ResearchState) -> Command[Literal["accept", "select"]]:
@@ -1496,6 +1569,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             task.acceptance = {"outcome": outcome, "caveats": caveats}
             task.acceptance_log = [*log, entry]
         project.vault.save(task, overwrite=True)
+        _event(
+            project,
+            "acceptance",
+            outcome=response.outcome,
+            reopened=entry.get("reopened"),
+            caveats=[_short(item) for item in response.caveats] or None,
+        )
         return _next("select", state, "accept_review", response, feedback="")
 
     def triage(state: ResearchState) -> Command[Literal["triage", "select"]]:
@@ -1528,6 +1608,13 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         experiment.triage = response.decision
         experiment.triage_reason = response.reason
         project.vault.save(experiment, overwrite=True)
+        _event(
+            project,
+            "triage",
+            experiment=experiment.id,
+            decision=response.decision,
+            reason=_short(response.reason),
+        )
         return Command(update={"feedback": ""}, goto="select")
 
     def dispatch(state: ResearchState) -> Command[Literal["dispatch", "select"]]:
@@ -1545,6 +1632,15 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
             for record_id in work
             if latest.get(record_id, {}).get("status") == "failed"
         ]
+        # An experiment whose session a person stopped ends there.
+        for record_id in work:
+            entry = latest.get(record_id) or {}
+            if entry.get("status") == "stopped":
+                _stopped(record_id, "a person", project)
+        if any(
+            latest.get(record_id, {}).get("status") == "stopped" for record_id in work
+        ):
+            return Command(update={"feedback": ""}, goto="select")
         if failed:
             entry = failed[0]
             response = ask(
@@ -1579,23 +1675,32 @@ def build_graph(checkpointer: BaseCheckpointSaver[Any], *, project: Project) -> 
         slots = state["parallel"] - len(active)
         for record_id in work:
             entry = latest.get(record_id)
-            if entry and entry.get("status") in ("queued", "running", "waiting"):
+            if entry and entry.get("status") in (
+                "queued",
+                "running",
+                "waiting",
+                "paused",
+            ):
                 continue
             if slots <= 0:
                 break
             _start_experiment(record_id, state, project)
             slots -= 1
 
-        # Sleep until an experiment session changes: it finished, waits for a
-        # person, failed, or goes on after an answer.
-        def statuses() -> list[tuple[str, str]]:
-            return sorted(
-                (entry["workflow_session_id"], str(entry.get("status")))
-                for entry in sessions.sessions(project, parent=study)
+        # Sleep until an experiment session changes (it finished, waits for a
+        # person, failed, or goes on after an answer), a person adds a
+        # hypothesis, or asks this session to pause.
+        def statuses() -> tuple[Any, ...]:
+            return (
+                sorted(
+                    (entry["workflow_session_id"], str(entry.get("status")))
+                    for entry in sessions.sessions(project, parent=study)
+                ),
+                sessions.control(project, study)["nudge"],
             )
 
         before = statuses()
-        while statuses() == before:
+        while statuses() == before and not sessions.pause_requested(project, study):
             time.sleep(state.get("poll") or 10.0)
         return Command(update={"feedback": ""}, goto="select")
 
@@ -1791,6 +1896,18 @@ def _git_lock(project: Project) -> FileLock:
     return FileLock(str(directory / "git-worktrees.lock"))
 
 
+def _event(project: Project, event_type: str, **fields: Any) -> None:
+    """Log what the study did, for the people following it."""
+    sessions.append_event(project, _session(), event_type, **fields)
+
+
+def _short(text: Any, limit: int = 240) -> str | None:
+    if not text:
+        return None
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _executor_dir(project: Project) -> Path:
     """Where this workflow session keeps its executor logs and outcomes."""
     return project.root / ".hiraku" / "executors" / _session()
@@ -1798,10 +1915,10 @@ def _executor_dir(project: Project) -> Path:
 
 def _submit(
     experiment: Record, command: list[str], runner: JobRunner, project: Project
-) -> str:
+) -> tuple[str, str]:
     """Submit the experiment's command from a worktree of its commit.
 
-    Returns why the submission failed, or an empty string.
+    Returns why the submission failed (or an empty string) and the job ID.
     """
     commit = str(experiment.commit)
     try:
@@ -1818,11 +1935,14 @@ def _submit(
             if runner.custom_attributes
             else None,
         )
-        hiraku_job.submit_job(
+        submission = hiraku_job.submit_job(
             job, project=project, executor=runner.executor, url=runner.url
         )
     except subprocess.CalledProcessError as exc:
-        return f"Creating a worktree of {commit[:12]} failed: {exc.stderr.strip()}"
+        return (
+            f"Creating a worktree of {commit[:12]} failed: {exc.stderr.strip()}",
+            "",
+        )
     except (
         HirakuError,
         OSError,
@@ -1830,8 +1950,8 @@ def _submit(
         psij.SubmitException,
         psij.InvalidJobException,
     ) as exc:
-        return f"Submitting the job failed: {exc}"
-    return ""
+        return f"Submitting the job failed: {exc}", ""
+    return "", submission.id
 
 
 def _worktree(project: Project, record_id: str, commit: str) -> Path:
@@ -2101,6 +2221,55 @@ def _batch(state: ResearchState, project: Project) -> list[Record]:
     ] or [current]
 
 
+def _create_experiment(
+    project: Project, plan: Plan, parent_id: str, sequence: int, reviews: list[str]
+) -> Record:
+    """Create a designed experiment, with the reviews it is due, if any."""
+    return project.vault.create(
+        plan.record_id,
+        parent_id=parent_id,
+        type="experiment",
+        state="designed",
+        summary=plan.summary,
+        hypothesis=plan.hypothesis,
+        expected=plan.expected,
+        sequence=sequence,
+        markdown=f"## Change\n\n{plan.change.strip()}\n",
+        **({"review_stages": reviews} if reviews else {}),
+    )
+
+
+def add_hypothesis(
+    *, project: Project, arguments: dict[str, Any], plan: dict[str, Any]
+) -> str:
+    """Add a person's hypothesis to a study as a designed experiment.
+
+    It runs like one the study designed: reviewed first if the study reviews
+    designs, then implemented, run and analyzed. Returns its record ID.
+    """
+    try:
+        study = ResearchInput.model_validate(arguments)
+        hypothesis = Hypothesis.model_validate(plan)
+    except PydanticValidationError as exc:
+        raise ValidationError(str(exc)) from exc
+    if not study.task:
+        raise ValidationError("Only a study with a task takes hypotheses")
+    task = _task(study.task, project)
+    parent = project.vault.load(hypothesis.parent or task.id)
+    if parent.id != task.id:
+        if parent.type != "experiment":
+            raise ValidationError(f"{parent.id!r} is not an experiment")
+        _record_depth(parent, task.id, project)
+    existing = [record for record, _ in _ordered(task.id, _children(project))]
+    sequence = max((_sequence(record) for record in existing), default=0) + 1
+    reviews = list(dict.fromkeys(study.reviews)) if study.autonomous else []
+    try:
+        record = _create_experiment(project, hypothesis, parent.id, sequence, reviews)
+    except HirakuError as exc:
+        raise ValidationError(str(exc)) from exc
+    return record.id
+
+
 def _has_work(item: dict[str, Any], remaining: int) -> bool:
     """Whether an experiment of the tree has a step left that can run."""
     if item["step"] == "design":
@@ -2230,8 +2399,32 @@ def _review(
     judgement: Judgement,
     rounds: int,
     extra: dict[str, Any],
+    project: Project,
 ) -> None:
-    """Record a review and route the experiment on its decision."""
+    """Record a review, route the experiment on its decision, and log both."""
+    outcome = _route_review(experiment, kind, judgement, rounds, extra)
+    findings = list(judgement.findings)
+    _event(
+        project,
+        "review",
+        experiment=experiment.id,
+        stage=kind,
+        decision=judgement.decision,
+        outcome=outcome,
+        blocking=sum(1 for item in findings if item.severity == "blocking"),
+        minor=sum(1 for item in findings if item.severity == "minor"),
+        finding=_short(next((item.claim for item in findings), None)),
+    )
+
+
+def _route_review(
+    experiment: Record,
+    kind: str,
+    judgement: Judgement,
+    rounds: int,
+    extra: dict[str, Any],
+) -> str:
+    """Record a review and route the experiment; return where it went."""
     disputed = _disputed(experiment, kind)
     number = 1 + sum(1 for item in _thread(experiment) if item.get("kind") == kind)
     findings = [
@@ -2254,11 +2447,11 @@ def _review(
             _limit(experiment, item, "reviewer")
     if judgement.decision == "approve":
         _approve(experiment, kind, "reviewer")
-        return
+        return "approved"
     unfixable = [item for item in blocking if item["unfixable"]]
     if unfixable:
         _conclude(experiment, kind, "No fix can resolve it", unfixable)
-        return
+        return "concluded"
     outside = [item for item in blocking if item["affects"] in ("task", "setup")]
     if outside:
         experiment.researcher = {
@@ -2267,16 +2460,17 @@ def _review(
             "findings": blocking,
             "records": [],
         }
-        return
+        return "researcher"
     sent_back = dict(getattr(experiment, "rounds", None) or {})
     kept = any(item["continues"] in disputed for item in blocking)
     if kept or sent_back.get(kind, 0) >= rounds:
         # Author and reviewer do not converge.
         experiment.meta_pending = {"kind": kind, "findings": blocking}
-        return
+        return "meta_review"
     sent_back[kind] = sent_back.get(kind, 0) + 1
     experiment.rounds = sent_back
     experiment.fixing = {"kind": kind, "findings": blocking, "snapshot": None}
+    return "fix"
 
 
 def _disputed(experiment: Record, kind: str) -> set[str]:
@@ -2828,6 +3022,34 @@ def _failed(
         experiment.commit = None
         experiment.state = "designed"
     project.vault.save(experiment, overwrite=True)
+    _event(
+        project,
+        "experiment.failed",
+        experiment=record_id,
+        reason=_short(reason),
+        repairs=repairs,
+        final=repairs > state["max_repairs"] or None,
+    )
+
+
+def _stopped(record_id: str, by: str, project: Project) -> None:
+    """End an experiment that a person stopped; it keeps what it has."""
+    experiment = project.vault.load(record_id)
+    experiment.fixing = None
+    experiment.meta_pending = None
+    experiment.researcher = None
+    experiment.state = "analyzed"
+    experiment.verdict = getattr(experiment, "verdict", None) or "inconclusive"
+    experiment.conclusion = (
+        getattr(experiment, "conclusion", None) or f"Stopped by {by} before it ended."
+    )
+    experiment.result_review = getattr(experiment, "result_review", None) or (
+        "not needed"
+    )
+    experiment.triage = "stop"
+    experiment.triage_reason = f"Stopped by {by}."
+    project.vault.save(experiment, overwrite=True)
+    _event(project, "experiment.stopped", experiment=record_id, by=by)
 
 
 def _best_results(state: ResearchState, project: Project) -> list[dict[str, Any]]:

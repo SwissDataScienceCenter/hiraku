@@ -38,8 +38,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   argument) waits only for its own jobs.
 - Add `hiraku serve`, a local web page and REST API to follow workflow sessions
   live (board, inbox, events over server-sent events) and to answer what they
-  wait for, run failed sessions again, stop them or start new ones, without the
-  harness.
+  wait for, pause, continue or stop them, give them guidance, add hypotheses to
+  a study, or start new sessions, without the harness.
+- Add `hiraku workflow pause`, `continue`, `stop`, `guide` and `hypothesis`, and
+  the MCP tools `workflow_sessions`, `workflow_pause`, `workflow_continue`,
+  `workflow_stop`, `workflow_guide` and `workflow_add_hypothesis`. Stopping a
+  session also stops the sessions it started and cancels their jobs.
+- Log the research workflow's progress as session events: experiments designed,
+  implemented, submitted and analyzed, reviews and their outcomes, triage,
+  failures, the summary and the acceptance review.
 
 ### Changed
 

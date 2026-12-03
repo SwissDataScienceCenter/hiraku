@@ -37,7 +37,9 @@ button:disabled{opacity:.5;cursor:default}
 .chips span{font-size:12px;padding:1px 7px;border-radius:9px;border:1px solid var(--line);color:var(--mute)}
 .chips span:last-child{border-color:var(--blue);color:var(--blue)}
 .st{font-weight:600;font-size:13px;white-space:nowrap;text-align:right}
-.s-running{color:var(--blue)}.s-waiting,.s-failed{color:var(--red)}.s-completed{color:var(--green)}.s-queued{color:var(--mute)}
+.s-running{color:var(--blue)}.s-waiting,.s-failed{color:var(--red)}.s-completed{color:var(--green)}.s-queued,.s-paused,.s-stopped{color:var(--mute)}
+.latest{grid-column:1/-1;font-size:13px;color:var(--mute)}
+.note{font-size:13px;border-bottom:1px solid var(--line);padding:5px 0}
 .item{border:1px solid var(--line);border-left:4px solid var(--red);border-radius:10px;padding:14px 16px;margin-bottom:14px}
 .item .err{color:var(--red);font-size:14px;margin:6px 0}
 pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12.5px;overflow:auto;white-space:pre-wrap;max-height:420px;margin:6px 0}
@@ -133,7 +135,8 @@ function row(s){
   return `<div class="row ${need?'need':''}" data-go="${esc(slug(s.workflow_session_id))}" tabindex="0">
     <div><b>${esc(name(s))}</b><div class="meta">${esc(s.workflow_session_id.split(':')[1]?.slice(0,8))} · ${esc(day(s.updated))}</div></div>
     <div class="chips">${nodes(s.workflow_session_id).map(n=>`<span>${esc(n)}</span>`).join('')}</div>
-    <div class="st s-${esc(s.status)}">${need?'needs you':esc(s.status)}${waiting?`<div class="meta">${esc(waiting)}</div>`:''}</div></div>`;
+    <div class="st s-${esc(s.status)}">${need?'needs you':esc(s.status)}${waiting?`<div class="meta">${esc(waiting)}</div>`:''}</div>
+    ${(l => l ? `<div class="latest">${esc(hm(l.at))} · ${esc(says(l))}</div>` : '')(latest(s.workflow_session_id))}</div>`;
 }
 function board(){
   if (!S.sessions.length) return '<p class="empty">No workflow sessions yet. Start one from the harness, with <code>hiraku workflow start --detach</code>, or from Start.</p>';
@@ -197,9 +200,36 @@ function inbox(){
   if (!S.pending.length) return '<p class="empty">Nothing waits for an answer.</p>';
   return S.pending.map((p,i) => pendingItem(p,i)).join('');
 }
+// What an event says, in one line.
+function says(e){
+  const x = e.experiment ? `${e.experiment}: ` : '';
+  switch (e.type) {
+    case 'experiment.designed': return `${x}designed — ${e.summary || ''}`;
+    case 'experiment.implemented': return `${x}implemented at ${String(e.commit||'').slice(0,12)}`;
+    case 'experiment.launched': return `${x}launched`;
+    case 'job.submitted': return `${x}job ${String(e.job).slice(0,8)} submitted (${e.executor||''})`;
+    case 'job.finished': return `${x}job ${String(e.job).slice(0,8)} ${String(e.state||'').toLowerCase()}`;
+    case 'experiment.analyzed': return `${x}${e.verdict} — ${e.conclusion || ''}`;
+    case 'review': return `${x}${e.stage} review ${e.decision} → ${e.outcome} (${e.blocking} blocking, ${e.minor} minor)${e.finding?` — ${e.finding}`:''}`;
+    case 'meta_review': return `${x}meta review on ${e.stage}: ${Object.values(e.rulings||{}).join(', ')}`;
+    case 'triage': return `${x}${e.decision} — ${e.reason || ''}`;
+    case 'experiment.failed': return `${x}failed${e.final?' for good':''} — ${e.reason || ''}`;
+    case 'experiment.stopped': return `${x}stopped by ${e.by}`;
+    case 'study.summarized': return `summary — ${e.report || ''}`;
+    case 'acceptance': return `acceptance: ${e.outcome}${e.reopened?` (reopened ${e.reopened.join(', ')})`:''}`;
+    case 'guidance.added': return `guidance: ${e.text}`;
+    case 'guidance.applied': return `guidance given to ${e.step}`;
+    case 'hypothesis.added': return `hypothesis ${e.experiment} added`;
+    case 'experiment.started': return `${e.experiment} session started`;
+    case 'session.stopped': return `stopped${e.cancelled?`, cancelled ${e.cancelled.length} jobs`:''}`;
+    default: return e.node || e.error || (e.waiting_for||[]).filter(Boolean).join(', ') || '';
+  }
+}
+const RESEARCH = /^(experiment\.|job\.|review|meta_review|triage|study\.|acceptance)/;
+const latest = id => [...S.events].reverse().find(e => e.session === id && RESEARCH.test(e.type));
 function evRow(e){
   const s = byId(e.session);
-  const what = e.node ? e.node : (e.error || (e.waiting_for||[]).filter(Boolean).join(', ') || e.experiment || '');
+  const what = says(e) || (e.error || (e.waiting_for||[]).filter(Boolean).join(', ') || e.experiment || '');
   return `<div class="ev"><span>${esc(hm(e.at))}</span><a class="s" href="#s-${esc(slug(e.session))}">${esc(s?name(s):e.session.slice(0,16))}</a><span class="t ${/waiting|failed|stopped/.test(e.type)?'w':''}">${esc(e.type)}</span><span>${esc(what)}</span></div>`;
 }
 function eventsView(){
@@ -228,9 +258,25 @@ function detail(){
     <div class="panel"><h3>Events</h3>${(d.events||[]).filter(shown).reverse().map(evRow).join('') || '<p class="meta">None.</p>'}</div>
   </div><div>
     <div class="panel"><h3>Runner</h3><div class="actions">
-      <button data-act="run" ${/failed|queued/.test(d.status)?'':'disabled'}>Run again</button>
-      <button class="warn" data-act="stop" ${d.status==='running'?'':'disabled'}>Stop</button></div>
+      <button data-act="pause" ${d.status==='running'?'':'disabled'}>Pause after this step</button>
+      <button class="pri" data-act="continue" ${/paused|stopped|failed|queued/.test(d.status)?'':'disabled'}>Continue</button>
+      <button class="warn" data-act="stop" ${/completed|stopped/.test(d.status)?'disabled':''}>Stop${kids.length?' all':''}</button></div>
+      <p class="meta">Stop also stops the sessions this one started and cancels their jobs. Pause keeps everything and goes on with Continue.</p>
       <details><summary>Log (last 200 lines)</summary><pre>${esc(S.log || 'No output.')}</pre></details></div>
+    <div class="panel"><h3>Guidance</h3>
+      <form id="guidef"><label for="gt">For the next step that asks for an answer <span class="meta">— an agent gets it with its instruction</span></label>
+      <textarea id="gt" rows="2" placeholder="e.g. Log the gradient norm; drop seed 2 if it takes over an hour"></textarea>
+      <div class="actions"><button type="submit">Send guidance</button></div></form>
+      ${(d.guidance||[]).slice().reverse().map(n=>`<div class="note">${esc(n.text)}<div class="meta">${esc(day(n.at))} · ${n.step?`given to ${esc(n.step)}`:'not given yet'}</div></div>`).join('')}</div>
+    ${d.workflow_id==='research' && !d.parent && !/completed|stopped/.test(d.status) ? `<div class="panel"><h3>Add a hypothesis</h3>
+      <form id="hypf">
+      <label for="h-id">Record ID</label><input id="h-id" required placeholder="warmup-longer">
+      <label for="h-sum">Summary</label><input id="h-sum" required>
+      <label for="h-hyp">Hypothesis</label><textarea id="h-hyp" required rows="2"></textarea>
+      <label for="h-exp">Expected outcome</label><textarea id="h-exp" required rows="2"></textarea>
+      <label for="h-chg">Change to make</label><textarea id="h-chg" required rows="2"></textarea>
+      <label for="h-par">Builds on <span class="meta">optional experiment ID; the task if empty</span></label><input id="h-par">
+      <div class="actions"><button class="pri" type="submit">Add to the study</button></div></form></div>` : ''}
     <div class="panel"><h3>Arguments</h3><pre>${esc(JSON.stringify(d.arguments || {}, null, 2))}</pre></div>
     ${d.result?`<div class="panel"><h3>Result</h3><pre>${esc(d.result)}</pre></div>`:''}
   </div></div>`;
@@ -271,7 +317,9 @@ document.addEventListener('click', async ev => {
   const act = ev.target.closest('[data-act]');
   if (act && S.detail) {
     const id = S.detail.workflow_session_id;
-    try { await api(`/api/sessions/${encodeURIComponent(id)}/${act.dataset.act}`, {}); toast(act.dataset.act === 'run' ? 'Runner started' : 'Stopped'); refreshSoon(); }
+    const a = act.dataset.act;
+    if (a === 'stop' && !confirm('Stop this session' + ((S.detail.children||[]).length ? ', its experiment sessions' : '') + ' and cancel their jobs?')) return;
+    try { await api(`/api/sessions/${encodeURIComponent(id)}/${a}`, {}); toast({pause:'Pauses after its current step', continue:'Runner started', stop:'Stopped'}[a]); refreshSoon(); }
     catch (e) { toast(e.message); }
   }
 });
@@ -281,6 +329,17 @@ document.addEventListener('submit', async ev => {
   ev.preventDefault();
   const f = ev.target;
   try {
+    if (f.id === 'guidef' && S.detail) {
+      const text = $('#gt').value.trim(); if (!text) return;
+      await api(`/api/sessions/${encodeURIComponent(S.detail.workflow_session_id)}/guidance`, {text});
+      $('#gt').value = ''; document.activeElement?.blur(); toast('Guidance queued'); await loadDetail(S.detail.workflow_session_id); return;
+    }
+    if (f.id === 'hypf' && S.detail) {
+      const plan = {record_id: $('#h-id').value.trim(), summary: $('#h-sum').value.trim(), hypothesis: $('#h-hyp').value.trim(), expected: $('#h-exp').value.trim(), change: $('#h-chg').value.trim()};
+      if ($('#h-par').value.trim()) plan.parent = $('#h-par').value.trim();
+      const r = await api(`/api/sessions/${encodeURIComponent(S.detail.workflow_session_id)}/hypotheses`, plan);
+      f.reset(); document.activeElement?.blur(); toast(`${r.experiment} added; the study picks it up`); refreshSoon(); return;
+    }
     if (f.id === 'startf') {
       const args = JSON.parse($('#wa').value || '{}');
       const r = await api(`/api/workflows/${encodeURIComponent($('#wf').value)}/sessions`, {arguments: args});

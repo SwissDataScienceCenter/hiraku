@@ -74,16 +74,41 @@ def test_sessions_pending_and_an_answer(
     assert "not waiting" in stale.json()["error"]
 
 
-def test_run_and_stop_check_the_session_state(
+def test_session_controls_check_the_session_state(
     client: TestClient, workflow_project: Project
 ) -> None:
     started = start_workflow("count-steps", project=workflow_project)
     session_id = started["workflow_session_id"]
-    again = _post(client, f"/api/sessions/{session_id}/run", {})
+    again = _post(client, f"/api/sessions/{session_id}/continue", {})
     assert again.status_code == 400
-    assert "only a failed or queued" in again.json()["error"]
-    stop = _post(client, f"/api/sessions/{session_id}/stop", {})
-    assert stop.status_code == 400
+    assert "only a paused, stopped, failed or queued" in again.json()["error"]
+    pause = _post(client, f"/api/sessions/{session_id}/pause", {})
+    assert pause.status_code == 400
+    assert "not running" in pause.json()["error"]
+    assert _post(client, f"/api/sessions/{session_id}/jump", {}).status_code == 400
+
+    stopped = _post(client, f"/api/sessions/{session_id}/stop", {})
+    assert stopped.status_code == 200, stopped.text
+    assert workflow_status(session_id, project=workflow_project)["status"] == "stopped"
+    assert client.get("/api/pending").json() == []
+
+
+def test_guidance_is_queued_for_the_session(
+    client: TestClient, workflow_project: Project
+) -> None:
+    started = start_workflow("count-steps", project=workflow_project)
+    session_id = started["workflow_session_id"]
+    path = f"/api/sessions/{session_id}/guidance"
+    assert _post(client, path, {"text": " "}).status_code == 400
+    note = _post(client, path, {"text": "Use two seeds."}).json()
+    detail = client.get(f"/api/sessions/{session_id}").json()
+    assert detail["guidance"] == [note]
+    assert detail["events"][-1]["type"] == "guidance.added"
+    refused = _post(
+        client, f"/api/sessions/{session_id}/hypotheses", {"record_id": "x"}
+    )
+    assert refused.status_code == 400
+    assert "does not take hypotheses" in refused.json()["error"]
 
 
 def test_start_runs_a_detached_session(

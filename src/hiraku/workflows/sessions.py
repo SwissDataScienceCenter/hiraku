@@ -12,6 +12,8 @@ with ``:`` replaced by ``-``:
 - ``sessions/<name>.json``: status, parent session, label, runner process.
 - ``sessions/<name>.log``: output of a detached runner.
 - ``events/<name>.jsonl``: one event per line, numbered per session.
+- ``sessions/<name>.control.json``: what a person asked of a session while it
+  runs: to pause, guidance for its next steps, and nudges to look again.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ import os
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+import uuid
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,9 +35,10 @@ from ..errors import ValidationError
 from ..project import Project
 
 #: Statuses of a session's runner; ``waiting`` means a person or the harness
-#: has to answer an interrupt before it can go on.
-STATUSES = ("queued", "running", "waiting", "completed", "failed")
-FINAL = ("completed", "failed")
+#: has to answer an interrupt before it can go on, ``paused`` that a person
+#: paused it between steps, and ``stopped`` that a person stopped it.
+STATUSES = ("queued", "running", "waiting", "paused", "completed", "failed", "stopped")
+FINAL = ("completed", "failed", "stopped")
 
 
 def file_name(session_id: str) -> str:
@@ -131,6 +135,8 @@ def sessions(project: Project, *, parent: str | None = None) -> list[dict[str, A
         return []
     entries = []
     for path in directory.glob("*.json"):
+        if path.name.endswith(".control.json"):
+            continue
         try:
             entry = _observed(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
@@ -268,3 +274,94 @@ def spawn(
             entry.update(pid=process.pid, updated=_now())
             _write(project, entry)
     return process.pid
+
+
+def _control_path(project: Project, session_id: str) -> Path:
+    return _root(project, "sessions") / f"{file_name(session_id)}.control.json"
+
+
+def control(project: Project, session_id: str) -> dict[str, Any]:
+    """What a person asked of a session: `pause`, `guidance` and `nudge`."""
+    path = _control_path(project, session_id)
+    if not path.is_file():
+        return {"pause": False, "guidance": [], "nudge": 0}
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return {"pause": False, "guidance": [], "nudge": 0, **data}
+
+
+def _change_control(
+    project: Project, session_id: str, change: Callable[[dict[str, Any]], Any]
+) -> Any:
+    path = _control_path(project, session_id)
+    with FileLock(str(path) + ".lock"):
+        data = control(project, session_id)
+        result = change(data)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(path)
+    return result
+
+
+def request_pause(project: Project, session_id: str, pause: bool = True) -> None:
+    """Ask a session's runner to stop after its current step, or not."""
+    _change_control(project, session_id, lambda data: data.update(pause=pause))
+
+
+def pause_requested(project: Project, session_id: str) -> bool:
+    return bool(control(project, session_id).get("pause"))
+
+
+def add_guidance(
+    project: Project, session_id: str, text: str, *, by: str = "person"
+) -> dict[str, Any]:
+    """Queue guidance for the session's next step that asks for an answer."""
+    note = {"id": uuid.uuid4().hex[:8], "text": text, "at": _now(), "by": by}
+    _change_control(project, session_id, lambda data: data["guidance"].append(note))
+    return note
+
+
+def guidance_for(
+    project: Project, session_id: str, step: str
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Guidance for `step`: notes not yet given to a step go to this one.
+
+    A step that runs again (a retry, or after an interrupt) gets the same notes,
+    so its prompt does not change. Returns the texts and the newly given notes.
+    """
+
+    def take(data: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+        new = []
+        for note in data["guidance"]:
+            if not note.get("step"):
+                note.update(step=step, applied=_now())
+                new.append(note)
+        texts = [note["text"] for note in data["guidance"] if note["step"] == step]
+        return texts, new
+
+    if not control(project, session_id)["guidance"]:
+        return [], []
+    result: tuple[list[str], list[dict[str, Any]]] = _change_control(
+        project, session_id, take
+    )
+    return result
+
+
+def release_guidance(project: Project, session_id: str, ids: list[str]) -> None:
+    """Give notes back, for the next step: the one that took them did not use them."""
+    if not ids:
+        return
+
+    def release(data: dict[str, Any]) -> None:
+        for note in data["guidance"]:
+            if note["id"] in ids:
+                note.pop("step", None)
+                note.pop("applied", None)
+
+    _change_control(project, session_id, release)
+
+
+def nudge(project: Project, session_id: str) -> None:
+    """Tell a session that is watching for changes to look again."""
+    _change_control(
+        project, session_id, lambda data: data.update(nudge=data["nudge"] + 1)
+    )

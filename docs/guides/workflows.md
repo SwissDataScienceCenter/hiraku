@@ -53,13 +53,32 @@ answer, completes, or fails (with `error`). The runner's output goes to
 runner stopped between steps, from its last checkpoint.
 
 ```bash
-hiraku workflow sessions                    # every session and its status
+hiraku workflow sessions                     # every session and its status
 hiraku workflow events <workflow-session-id> # its events as JSON lines
+hiraku workflow pause <workflow-session-id>  # stop after the current step
+hiraku workflow continue <workflow-session-id>
+hiraku workflow stop <workflow-session-id>   # and its sessions and jobs
+hiraku workflow guide <workflow-session-id> "Log the gradient norm."
 ```
+
+`pause` lets the runner finish its current step and keeps the checkpoint;
+`continue` hands the session to a new runner, which goes on from there, and
+also takes up a stopped or failed session. A step that waits for jobs checks
+for a pause between waits, at least every 30 seconds. `stop` ends the runner
+and its agents, stops the sessions this one started, and cancels the jobs they
+logged as submitted (`job.submitted` events with a `job`). `guide` queues a
+note for the session's next step that an executor answers; the research
+workflow adds it to that step's instruction. A step that a person or the
+harness answers leaves the note for the next one.
 
 Hiraku indexes each session in `.hiraku/sessions/<session>.json` and appends its
 events to `.hiraku/events/<session>.jsonl`: each finished step, and when the
-session starts, waits, resumes, completes or fails.
+session starts, waits, resumes, pauses, completes, fails or is stopped. A
+workflow can log its own events with `hiraku.workflows.sessions.append_event`;
+the research workflow logs what happens to the research: experiments designed,
+implemented, submitted as jobs and analyzed (with verdict and conclusion),
+each review and its outcome, meta reviews, triage, failures, the summary and
+the acceptance review.
 
 ## Watch and answer sessions in the browser
 
@@ -71,13 +90,13 @@ hiraku serve            # http://localhost:8765/, --port to change, --no-browser
 as it runs: a board of sessions, grouped under the study that started them, an
 inbox of what each one waits for, and the event log. An answer is a form drawn
 from the step's response schema (or JSON); sending it resumes the session in a
-background runner, like `workflow resume --detach`. A failed session can be run
-again, and a running one stopped, from its page; workflows can be started from
-there too.
+background runner, like `workflow resume --detach`. A session's page pauses,
+continues or stops it, sends guidance, and, for a study of the research
+workflow, adds a hypothesis; workflows can be started from there too.
 
 The page uses a REST API under `/api/` (`sessions`, `pending`, `events`,
-`events/stream` for server-sent events, and `resume`, `run`, `stop` on a
-session) over the same files and functions as the MCP tools. The server never
+`events/stream` for server-sent events, and `resume`, `pause`, `continue`,
+`stop`, `guidance` and `hypotheses` on a session) over the same files and functions as the MCP tools. The server never
 advances a graph itself, so closing it leaves every runner going. It listens on
 the loopback interface only and has no login: it answers requests that name a
 local host, and changes need the token the page receives from the server.
@@ -245,7 +264,15 @@ run. A step without an executor makes its experiment session wait for an answer
 without holding up the others; `hiraku workflow sessions` lists what waits for
 what, and `workflow resume --detach` answers it. When an experiment session
 fails, the study asks whether to start a new one for the experiment or record
-the experiment as failed. The experiment sessions of a study share its Git
+the experiment as failed. Stopping an experiment session ends its experiment
+with what it has; pause it instead to go on later.
+
+`hiraku workflow hypothesis <study-session-id> --arguments-file plan.json` (or
+the `workflow_add_hypothesis` MCP tool, or the study's page) adds a person's
+hypothesis to a running study: an experiment with `record_id`, `summary`,
+`hypothesis`, `expected` and `change`, under the task or the experiment named
+as `parent`. It is reviewed and run like one the study designed, and a
+parallel study starts its session right away. The experiment sessions of a study share its Git
 worktrees and branches (`hiraku/research/<study>/<record>`), so a new session
 goes on from the previous one's work. Each experiment session reviews its own
 design rather than the batch of sibling designs a single session reviews

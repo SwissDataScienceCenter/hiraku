@@ -17,8 +17,8 @@ from hiraku.job import Status, Submission
 from hiraku.project import Project
 from hiraku.tracking.leaderboard import Leaderboard
 from hiraku.workflows import sessions
+from hiraku.workflows.langgraph import add_hypothesis, start_workflow, workflow_status
 from hiraku.workflows.langgraph import resume_workflow as _resume_workflow
-from hiraku.workflows.langgraph import start_workflow, workflow_status
 
 
 def resume_workflow(session_id, response, *, project):
@@ -1549,9 +1549,88 @@ def test_a_parallel_study_runs_each_experiment_in_its_own_session(
         if event["type"] == "experiment.started"
     ]
     assert len(started_events) == 2
+    # The sessions tell what happened to the research, not only which step ran.
+    logged = {event["type"] for event in sessions.events(project)}
+    assert {
+        "experiment.designed",
+        "experiment.implemented",
+        "job.submitted",
+        "job.finished",
+        "experiment.analyzed",
+        "review",
+        "triage",
+        "study.summarized",
+        "acceptance",
+    } <= logged
+    [analyzed, *_] = [
+        event
+        for event in sessions.events(project)
+        if event["type"] == "experiment.analyzed"
+    ]
+    assert analyzed["verdict"] == "supports"
     branches = subprocess.check_output(
         ["git", "branch", "--list", "hiraku/research/*"], text=True
     ).split()
     key = study.partition(":")[2][:8]
     assert f"hiraku/research/{key}/baseline" in branches
     assert f"hiraku/research/{key}/variant-2" in branches
+
+
+def test_guidance_goes_to_the_next_step_an_agent_answers(
+    runner: CliRunner, monkeypatch, tmp_path: Path
+) -> None:
+    log = tmp_path / "agent.log"
+    monkeypatch.setenv("FAKE_AGENT_LOG", str(log))
+    project = _project()
+    _commit("initial")
+    started = _start(
+        project,
+        task="task",
+        autonomous=True,
+        reviews=["acceptance"],
+        executors={"implement": _fake_agent()},
+    )
+    study = started["workflow_session_id"]
+    assert _step(started) == "design"
+    note = sessions.add_guidance(project, study, "Try a cosine schedule.")
+    # The harness answers the design; the agent that implements gets the note.
+    launching = _design(project, study)
+    assert _step(launching) == "launch"
+    assert "guidance" not in _value(launching)
+    [taken] = sessions.control(project, study)["guidance"]
+    assert taken["step"] == "implement"
+    applied = [
+        (event["step"], event["note"])
+        for event in sessions.events(project, study)
+        if event["type"] == "guidance.applied"
+    ]
+    assert applied == [("implement", note["id"])]
+    assert log.read_text().splitlines()[0].endswith("\tguided")
+
+
+def test_a_hypothesis_joins_the_study_as_a_designed_experiment(
+    runner: CliRunner,
+) -> None:
+    project, study, _ = _autonomous_study(reviews=["design", "acceptance"])
+    _design(project, study)
+    added = add_hypothesis(
+        study,
+        {
+            **_plan("person-idea"),
+            "hypothesis": "Warmup matters",
+        },
+        project=project,
+    )
+    assert added["experiment"] == "person-idea"
+    record = project.vault.load("person-idea")
+    assert record.parent_id == "task"
+    assert record.state == "designed"
+    assert record.review_stages == ["design", "acceptance"]
+    assert record.sequence == 2
+    with pytest.raises(Exception, match="not an experiment"):
+        add_hypothesis(
+            study, {**_plan("other"), "parent": "project-setup"}, project=project
+        )
+    events = [event["type"] for event in sessions.events(project, study)]
+    assert "hypothesis.added" in events
+    assert sessions.control(project, study)["nudge"] == 1

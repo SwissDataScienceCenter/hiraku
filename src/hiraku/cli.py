@@ -759,6 +759,62 @@ def workflow_sessions_command(
     )
 
 
+def _session_action(name: str, doc: str) -> None:
+    @workflow_group.command(name, help=doc)
+    @click.argument("workflow_session_id")
+    @click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
+    @click.pass_obj
+    def command(state: CLIContext, workflow_session_id: str, pretty: bool) -> None:
+        from .workflows import langgraph
+
+        action = getattr(langgraph, f"{name}_session")
+        _emit_json(action(workflow_session_id, project=state.project), pretty=pretty)
+
+
+_session_action("pause", "Pause a running session after its current step.")
+_session_action("continue", "Go on with a paused, stopped, failed or queued session.")
+_session_action("stop", "Stop a session, the sessions it started and their jobs.")
+
+
+@workflow_group.command("guide")
+@click.argument("workflow_session_id")
+@click.argument("text")
+@click.pass_obj
+def workflow_guide_command(
+    state: CLIContext, workflow_session_id: str, text: str
+) -> None:
+    """Give guidance to a session's next step that asks for an answer."""
+    from .workflows import sessions
+
+    if sessions.load(state.project, workflow_session_id) is None:
+        raise ValidationError(f"Workflow session {workflow_session_id!r} was not found")
+    note = sessions.add_guidance(state.project, workflow_session_id, text, by="cli")
+    sessions.append_event(
+        state.project, workflow_session_id, "guidance.added", note=note["id"], text=text
+    )
+    _emit_json(note, pretty=False)
+
+
+@workflow_group.command("hypothesis")
+@click.argument("workflow_session_id")
+@_ARGUMENTS_FILE
+@click.pass_obj
+def workflow_hypothesis_command(
+    state: CLIContext, workflow_session_id: str, arguments_file: Any
+) -> None:
+    """Add a hypothesis to a running study (record_id, summary, hypothesis, ...)."""
+    from .workflows.langgraph import add_hypothesis
+
+    _emit_json(
+        add_hypothesis(
+            workflow_session_id,
+            _arguments(arguments_file, name="hypothesis"),
+            project=state.project,
+        ),
+        pretty=False,
+    )
+
+
 @workflow_group.command("events")
 @click.argument("workflow_session_id", required=False)
 @click.option("--since", type=int, default=0, help="Only events after this number.")

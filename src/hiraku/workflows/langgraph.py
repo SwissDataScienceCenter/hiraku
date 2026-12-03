@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import os
@@ -23,7 +24,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..errors import ValidationError, WorkflowError
+from ..errors import HirakuError, ValidationError, WorkflowError
 from ..project import Project
 from . import sessions
 
@@ -285,6 +286,7 @@ def _run_locked(
             result = _snapshot_result(graph_workflow, workflow_session_id, snapshot)
             _record_status(project, result)
             return result
+        sessions.request_pause(project, workflow_session_id, False)
         sessions.update(
             project,
             workflow_session_id,
@@ -363,7 +365,13 @@ def workflow_status(workflow_session_id: str, *, project: Project) -> dict[str, 
             }
         else:
             result = _snapshot_result(graph_workflow, workflow_session_id, snapshot)
-    if entry and entry.get("status") in ("queued", "running", "failed"):
+    if entry and entry.get("status") in (
+        "queued",
+        "running",
+        "paused",
+        "failed",
+        "stopped",
+    ):
         result["status"] = entry["status"]
         if entry.get("error"):
             result["error"] = entry["error"]
@@ -488,7 +496,12 @@ def _invoke_workflow(
     project: Project,
 ) -> dict[str, Any]:
     config = _thread_config(workflow_session_id)
-    for chunk in graph.stream(invocation, config, stream_mode="updates"):
+    paused = False
+    # Each step's checkpoint is saved before the next starts, so a pause between
+    # steps loses nothing.
+    for chunk in graph.stream(
+        invocation, config, stream_mode="updates", durability="sync"
+    ):
         for node, update in chunk.items():
             if node.startswith("__"):
                 continue
@@ -500,8 +513,14 @@ def _invoke_workflow(
                 node=node,
                 next=following if isinstance(following, str) else None,
             )
+        if sessions.pause_requested(project, workflow_session_id):
+            paused = True
+            break
     snapshot = graph.get_state(config)
-    return _snapshot_result(workflow_id, workflow_session_id, snapshot)
+    result = _snapshot_result(workflow_id, workflow_session_id, snapshot)
+    if paused and snapshot.next and not result["interrupts"]:
+        result["status"] = "paused"
+    return result
 
 
 def _snapshot_result(
@@ -523,3 +542,119 @@ def _snapshot_result(
     if completed:
         result["result"] = snapshot.values.get("final")
     return result
+
+
+def stop_session(
+    workflow_session_id: str, *, project: Project, by: str = "person"
+) -> dict[str, Any]:
+    """Stop a session, the sessions it started, and the jobs they submitted.
+
+    A running runner and its agents get SIGTERM; jobs that the session logged as
+    submitted and that are not final are cancelled. The session's checkpoint is
+    kept, so `run_session` can take it up again.
+    """
+    import signal
+
+    from ..job import Submission
+
+    entry = sessions.load(project, workflow_session_id)
+    if entry is None:
+        raise ValidationError(f"Workflow session {workflow_session_id!r} was not found")
+    stopped = []
+    for child in sessions.sessions(project, parent=workflow_session_id):
+        if child.get("status") not in sessions.FINAL:
+            stopped += stop_session(
+                child["workflow_session_id"], project=project, by=by
+            )["stopped"]
+    if entry.get("status") == "running" and entry.get("host") not in (
+        None,
+        socket.gethostname(),
+    ):
+        raise ValidationError(
+            f"Session {workflow_session_id!r} runs on {entry['host']}; stop it there"
+        )
+    was = entry.get("status")
+    sessions.update(
+        project, workflow_session_id, status="stopped", error=f"Stopped by {by}"
+    )
+    if was == "running" and isinstance(entry.get("pid"), int):
+        # The runner leads its own process group, with its agents.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(entry["pid"], signal.SIGTERM)
+    cancelled, errors = [], []
+    for event in sessions.events(project, workflow_session_id):
+        if event.get("type") != "job.submitted" or not event.get("job"):
+            continue
+        try:
+            submission = Submission.load(project, str(event["job"]))
+            if not submission.status.final:
+                submission.cancel(project)
+                cancelled.append(submission.id)
+        except HirakuError as exc:
+            errors.append(str(exc))
+    sessions.append_event(
+        project,
+        workflow_session_id,
+        "session.stopped",
+        by=by,
+        cancelled=cancelled or None,
+        errors=errors or None,
+    )
+    return {
+        "workflow_session_id": workflow_session_id,
+        "status": "stopped",
+        "stopped": [workflow_session_id, *stopped],
+        "cancelled_jobs": cancelled,
+        "errors": errors,
+    }
+
+
+def pause_session(workflow_session_id: str, *, project: Project) -> dict[str, Any]:
+    """Ask a running session to pause after its current step."""
+    status = workflow_status(workflow_session_id, project=project)
+    if status["status"] != "running":
+        raise ValidationError(
+            f"Session {workflow_session_id!r} is {status['status']}, not running"
+        )
+    sessions.request_pause(project, workflow_session_id)
+    sessions.nudge(project, workflow_session_id)
+    sessions.append_event(project, workflow_session_id, "session.pause_requested")
+    return {**status, "pause_requested": True}
+
+
+def continue_session(workflow_session_id: str, *, project: Project) -> dict[str, Any]:
+    """Hand a paused, stopped, failed or queued session to a new runner."""
+    status = workflow_status(workflow_session_id, project=project)
+    if status["status"] not in ("paused", "stopped", "failed", "queued"):
+        raise ValidationError(
+            f"Session {workflow_session_id!r} is {status['status']}; only a paused, "
+            "stopped, failed or queued session can go on"
+        )
+    sessions.spawn(project, workflow_session_id)
+    sessions.append_event(project, workflow_session_id, "session.continued")
+    return _detached(status["workflow_id"], workflow_session_id)
+
+
+def add_hypothesis(
+    workflow_session_id: str, plan: Mapping[str, Any], *, project: Project
+) -> dict[str, Any]:
+    """Add a hypothesis to a study, through its workflow's `add_hypothesis`.
+
+    The study picks it up the next time it looks at its experiments.
+    """
+    workflow_id = _session_workflow_id(workflow_session_id, project)
+    entry = sessions.load(project, workflow_session_id)
+    if entry is None or "arguments" not in entry:
+        raise ValidationError(
+            f"Workflow session {workflow_session_id!r} has no recorded arguments"
+        )
+    module = _import_graph(project.workflows_dir / workflow_id / "workflow.py")
+    hook = getattr(module, "add_hypothesis", None)
+    if not callable(hook):
+        raise ValidationError(f"Workflow {workflow_id!r} does not take hypotheses")
+    record_id = hook(project=project, arguments=entry["arguments"], plan=dict(plan))
+    sessions.append_event(
+        project, workflow_session_id, "hypothesis.added", experiment=record_id
+    )
+    sessions.nudge(project, workflow_session_id)
+    return {"workflow_session_id": workflow_session_id, "experiment": record_id}

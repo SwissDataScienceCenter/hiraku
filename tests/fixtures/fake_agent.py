@@ -21,7 +21,8 @@ data = json.loads(
 )
 if os.environ.get("FAKE_AGENT_LOG"):
     with open(os.environ["FAKE_AGENT_LOG"], "a") as log:
-        log.write(f"{title}\t{os.getcwd()}\n")
+        guided = "guided" if "Guidance from the person" in prompt else ""
+        log.write(f"{title}\t{os.getcwd()}\t{guided}\n")
 
 
 def git(*args: str) -> str:
