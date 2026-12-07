@@ -335,7 +335,12 @@ def test_hiraku_dir_rejects_relative_traversal_and_symlink_escape(
         Project.load(marker)
 
 
-def test_init_adds_hiraku_to_existing_codex_configuration(tmp_path: Path) -> None:
+def test_init_adds_hiraku_to_existing_codex_configuration(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: None)
+    monkeypatch.setattr("hiraku.integrations.pi.which", lambda _: None)
     codex = tmp_path / ".codex" / "config.toml"
     codex.parent.mkdir()
     codex.write_text('model = "x"\n\n[mcp_servers.other]\ncommand = "other"\n')
