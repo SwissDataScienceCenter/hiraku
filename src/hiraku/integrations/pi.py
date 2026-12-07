@@ -8,7 +8,9 @@ from shutil import which
 def install(
     root: Path, *, skills: bool = True, mcp: bool = True, subagents: bool = True
 ) -> None:
-    if mcp and which("pi"):
+    if not which("pi"):
+        return
+    if mcp:
         subprocess.run(
             [
                 "pi",

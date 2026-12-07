@@ -10,11 +10,13 @@ from .common import install_resources
 def install(
     root: Path, *, skills: bool = True, mcp: bool = True, subagents: bool = True
 ) -> None:
+    if not which("claude"):
+        return
     if skills:
         install_resources("skills", root / ".claude/skills")
     if subagents:
         install_resources("agents/claude", root / ".claude/agents")
-    if mcp and which("claude"):
+    if mcp:
         subprocess.run(
             [
                 "claude",

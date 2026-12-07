@@ -16,11 +16,13 @@ from .common import install_resources, mcp_server
 def install(
     root: Path, *, skills: bool = True, mcp: bool = True, subagents: bool = True
 ) -> None:
+    if not which("codex"):
+        return
     if skills:
         install_resources("skills", root / ".agents/skills")
     if subagents:
         install_resources("agents/codex", root / ".codex/agents")
-    if mcp and which("codex"):
+    if mcp:
         install_mcp(root / ".codex/config.toml")
         ignore = root / ".gitignore"
         content = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
