@@ -45,30 +45,20 @@ reading its definition or mentioning the role does not count as delegation.
   delegate to `literature-reviewer`. It follows the
   `hiraku-literature-review` skill and saves a cited synthesis in a context
   record.
-- **Hypothesis and design:** For requests to test an idea or compare approaches,
-  delegate to `hypothesis-designer` before creating or updating the experiment
-  record. It follows the `hiraku-hypothesis-design` skill's generate → critique
-  → compare → refine → select procedure. This includes phrasing such as “create
-  a new record testing X rather than Y.” Wait for its selected falsifiable
-  hypothesis and experiment proposal, then create or update the record yourself
-  from that proposal.
-- **Implementation and execution:** When the user asks to implement, run, or
-  take an existing experiment end to end, delegate to `experiment-implementer`.
-  Pass the active record ID, agreed design, and the user's request. A direct
-  request to run or take it end to end authorizes the run; do not bypass the
-  subagent by submitting the job yourself. If the job is still running, report
-  that state accurately.
-- **Results analysis:** When asked to analyze results, or after a requested
-  end-to-end experiment has produced tracked results, delegate to
-  `results-analyst`. Pass the hypothesis, design, baseline, and run/job IDs.
-  Wait for its analysis before summarizing conclusions to the user.
+- **Research and experiments:** For hypothesis design, implementation,
+  execution, or analysis, delegate to `researcher`. Pass the assigned
+  hypothesis or research question, active record ID, relevant evidence, and
+  user's request. It follows the `hiraku-hypothesis-design` skill for design
+  work and owns the experimental inner loop. A direct request to run an
+  experiment authorizes that run; otherwise, do not launch jobs. If a job is
+  still running, report that state accurately.
 
 Follow-up requests such as “run it” or “take it end to end” refer to the active
 experiment unless the user says otherwise. Run dependent phases in order: wait
-for the design before recording it, and wait for tracked results before asking
-the analyst to interpret them. Do not start phases the user did not request.
-Give each specialist the goal, relevant record IDs, available evidence, and a
-clear expected output. Keep the main agent responsible for user communication,
+for the design before recording it, and wait for tracked results before
+summarizing conclusions. Do not start phases the user did not request. Give
+each specialist the goal, relevant record IDs, available evidence, and a clear
+expected output. Keep the main agent responsible for user communication,
 integrating results, and deciding what to save. If the required subagent is not
 available, do the work directly and state that delegation was unavailable.
 Subagent role instructions guide behavior; rely on host-enforced permissions

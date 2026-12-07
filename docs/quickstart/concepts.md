@@ -13,11 +13,11 @@ Hiraku connects four core components:
 
 ## Project subagents
 
-`hiraku init` installs four research subagents for Codex and Claude Code:
-literature review, hypothesis design, experiment implementation, and results
-analysis. The bundled Hiraku skill routes matching work to these specialists
-when the host supports subagent delegation. Existing agent files are preserved
-so local edits survive project initialization.
+`hiraku init` installs two research subagents for Codex and Claude Code:
+literature review and research. The bundled Hiraku skill routes matching work
+to these specialists when the host supports subagent delegation. `hiraku update`
+refreshes Hiraku's bundled skills and subagents, and merges MCP settings while
+keeping additional files.
 
 ## Architecture
 

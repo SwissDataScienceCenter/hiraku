@@ -9,6 +9,9 @@ agent, see [Run an experiment with a coding agent](../quickstart/agentic_workflo
   Claude Code, Codex, and Pi.
 - **Cloned project.** Run `hiraku mcp install` from the project root to restore
   missing client entries, including the local Codex configuration.
+- **Refresh bundled resources.** Run `hiraku update` to replace Hiraku's
+  bundled skills and subagents and merge MCP settings while retaining
+  additional files.
 
 The client launches `hiraku mcp serve` from the project directory. Make sure it can find `hiraku` on its PATH. If your client requires you to trust the project or approve its MCP server, do that before opening the tool list.
 
