@@ -53,14 +53,12 @@ class ProjectMCP(MCPServer):
         return contents
 
 
-def create_server(project: Project | None = None) -> ProjectMCP:
+def create_server(project: Project) -> ProjectMCP:
     """Create a stdio-capable server bound to a discovered or supplied project.
 
     The MCP SDK is a regular Hiraku dependency. Resources are read afresh on
     each request so external edits and tool mutations remain visible.
     """
-    project = project or Project.discover()
-
     server = ProjectMCP(
         name="Hiraku",
         title="Hiraku MCP Server",
