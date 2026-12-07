@@ -163,8 +163,8 @@ def test_job_submit_forwards_request(tmp_path, monkeypatch, inline_tools):
             status=SimpleNamespace(state="QUEUED"),
         )
     )
-    monkeypatch.setattr("hiraku.mcp.prepare_job", prepare)
-    monkeypatch.setattr("hiraku.mcp.submit_job", submit)
+    monkeypatch.setattr("hiraku.mcp.tools.prepare_job", prepare)
+    monkeypatch.setattr("hiraku.mcp.tools.submit_job", submit)
     monkeypatch.setenv("HIRAKU_RECORD_ID", "stale")
     monkeypatch.setenv("HIRAKU_JOB_ID", "stale")
     monkeypatch.setenv("HIRAKU_TEST_ENV", "forwarded")
@@ -217,7 +217,7 @@ def test_job_list_returns_observed_summaries(
     }
     observe = Mock(return_value=observation)
     monkeypatch.setattr(Submission, "list", listing)
-    monkeypatch.setattr("hiraku.mcp.observe_submission", observe)
+    monkeypatch.setattr("hiraku.mcp.tools.observe_submission", observe)
     result = asyncio.run(
         create_server(project).call_tool("job_list", {"record_id": "task"})
     )
@@ -251,7 +251,7 @@ def test_submit_exposes_expected_backend_errors(
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr("hiraku.mcp.submit_job", fail)
+    monkeypatch.setattr("hiraku.mcp.tools.submit_job", fail)
 
     async def exercise():
         with pytest.raises(ToolError) as caught:

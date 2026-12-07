@@ -7,11 +7,8 @@ agent, see [Run an experiment with a coding agent](../quickstart/agentic_workflo
 
 - **New project.** Run `hiraku init` to configure the Hiraku MCP server for
   Claude Code, Codex, and Pi.
-- **Cloned project.** Run `hiraku mcp install` from the project root to restore
-  missing client entries, including the local Codex configuration.
-- **Refresh bundled resources.** Run `hiraku update` to replace Hiraku's
-  bundled skills and subagents and merge MCP settings while retaining
-  additional files.
+- **Existing project.** Run `hiraku update` to refresh Hiraku's bundled skills,
+  subagents, and MCP client configuration while retaining other client settings.
 
 The client launches `hiraku mcp serve` from the project directory. Make sure it can find `hiraku` on its PATH. If your client requires you to trust the project or approve its MCP server, do that before opening the tool list.
 
@@ -44,9 +41,9 @@ Pi's local scope:
 pi mcp add hiraku --local -- uv run hiraku mcp serve
 ```
 
-Claude Code and Pi manage their local registrations through their own CLIs.
-If a registration command fails, fix the client installation and rerun
-`hiraku mcp install`.
+`hiraku update` refreshes Codex's project-local server entry while preserving
+other Codex settings. Claude Code and Pi manage their local registrations
+through their own CLIs.
 
 The host must be able to find the installed `hiraku` command. Claude Code asks
 you to trust a project MCP server before using it. Codex loads project config
