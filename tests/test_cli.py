@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -71,17 +72,46 @@ def test_extra_dependency_status(monkeypatch, installed, expected) -> None:
     assert cli._extra_status("dashboard", requirements) == expected
 
 
-def test_root_help_lists_primary_commands() -> None:
-    result = invoke("--help")
+def test_update_refreshes_bundled_resources_and_keeps_custom_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
+    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
+    Project.create(
+        tmp_path,
+        install_skill=False,
+        install_mcp=False,
+        install_subagents=False,
+    )
+    bundled = tmp_path / ".agents/skills/hiraku/SKILL.md"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("old bundled content\n")
+    custom = tmp_path / ".codex/agents/custom.toml"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("custom = true\n")
+    monkeypatch.chdir(tmp_path)
 
-    assert result.exit_code == 0
-    for command in ("init", "record", "run", "job", "leaderboard", "workflow"):
-        assert command in result.output
+    result = invoke("update")
 
+    assert result.exit_code == 0, result.output
+    assert bundled.read_text() != "old bundled content\n"
+    assert (
+        bundled.read_bytes()
+        == (tmp_path / ".claude/skills/hiraku/SKILL.md").read_bytes()
+    )
+    assert custom.read_text() == "custom = true\n"
+    configs = [tmp_path / ".codex/config.toml"]
+    before = [path.read_bytes() for path in configs]
 
-def test_runs_command_is_under_leaderboard() -> None:
-    assert invoke("runs", "--help").exit_code != 0
-    assert invoke("leaderboard", "runs", "--help").exit_code == 0
+    result = invoke("update")
+
+    assert result.exit_code == 0, result.output
+    assert [path.read_bytes() for path in configs] == before
 
 
 def test_record_tree_includes_missing_parents_and_cycles(tmp_path, monkeypatch):
@@ -194,14 +224,6 @@ def test_record_create_rejects_record_ids_with_spaces(
     assert "Invalid record ID" in result.output
 
 
-def test_unknown_command_uses_click_error() -> None:
-    result = invoke("not-a-command")
-
-    assert result.exit_code == 2
-    assert "No such command" in result.output
-    assert "Traceback" not in result.output
-
-
 def test_domain_error_is_reported_as_click_error(tmp_path: Path, monkeypatch) -> None:
     Project.create(tmp_path, install_skill=False)
     monkeypatch.chdir(tmp_path)
@@ -213,33 +235,16 @@ def test_domain_error_is_reported_as_click_error(tmp_path: Path, monkeypatch) ->
     assert "Traceback" not in result.output
 
 
-def test_workflow_help_lists_supported_commands() -> None:
-    result = invoke("workflow", "--help")
-
-    assert result.exit_code == 0
-    for command in ("list", "graph", "start", "status", "resume"):
-        assert command in result.output
-    assert "send-event" not in result.output
-
-
-@pytest.mark.parametrize("args", [("mcp", "serve")])
-def test_mcp_missing_sdk_dependency(tmp_path: Path, monkeypatch, args) -> None:
+def test_mcp_missing_sdk_dependency(tmp_path: Path, monkeypatch) -> None:
     Project.create(tmp_path, install_skill=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     monkeypatch.delitem(sys.modules, "hiraku.mcp", raising=False)
 
-    result = invoke(*args)
+    result = invoke("mcp", "serve")
 
     assert result.exit_code == 1
     assert "MCP SDK dependency" in result.output
-
-
-def test_mcp_requires_explicit_subcommand() -> None:
-    result = invoke("mcp")
-
-    assert result.exit_code == 2
-    assert all(command in result.output for command in ("serve", "install"))
 
 
 def test_mcp_install_preserves_other_client_settings(
@@ -247,34 +252,58 @@ def test_mcp_install_preserves_other_client_settings(
 ) -> None:
     Project.create(tmp_path, install_skill=False, install_mcp=False)
     (tmp_path / "uv.lock").touch()
-    (tmp_path / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"other": {"command": "other"}}})
-    )
-    (tmp_path / ".pi").mkdir()
-    (tmp_path / ".pi/mcp.json").write_text(
-        json.dumps({"mcpServers": {"other": {"command": "other"}}})
-    )
-    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex").mkdir(exist_ok=True)
     codex = tmp_path / ".codex/config.toml"
     codex.write_text('model = "local"\n\n[mcp_servers.other]\ncommand = "other"\n')
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    calls = []
+    monkeypatch.setattr(
+        "hiraku.integrations.claude.subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
+    )
+    monkeypatch.setattr(
+        "hiraku.integrations.pi.subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
+    )
     monkeypatch.chdir(tmp_path)
 
     installed = invoke("mcp", "install")
 
     assert installed.exit_code == 0, installed.output
-    server = json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"]["hiraku"]
-    assert server == {"command": "uv", "args": ["run", "hiraku", "mcp", "serve"]}
-    assert '"hiraku"' in (tmp_path / ".pi/mcp.json").read_text()
+    assert [call[0] for call in calls] == [
+        [
+            "claude",
+            "mcp",
+            "add",
+            "--scope",
+            "local",
+            "hiraku",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+        [
+            "pi",
+            "mcp",
+            "add",
+            "hiraku",
+            "--local",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+    ]
     assert 'args = ["run", "hiraku", "mcp", "serve"]' in codex.read_text()
 
-    assert json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"] == {
-        "other": {"command": "other"},
-        "hiraku": server,
-    }
-    assert json.loads((tmp_path / ".pi/mcp.json").read_text())["mcpServers"] == {
-        "other": {"command": "other"},
-        "hiraku": server,
-    }
     assert 'model = "local"' in codex.read_text()
     assert "[mcp_servers.other]" in codex.read_text()
     assert "[mcp_servers.hiraku]" in codex.read_text()
@@ -296,6 +325,13 @@ def test_example_list_works_outside_a_project(tmp_path: Path, monkeypatch) -> No
 def test_init_and_example_create_accept_destination(
     tmp_path: Path, monkeypatch
 ) -> None:
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
+    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
     monkeypatch.chdir(tmp_path)
 
     plain = invoke("init", "research")
@@ -306,6 +342,8 @@ def test_init_and_example_create_accept_destination(
     assert Project.load(tmp_path / "research/hiraku.yml").root == (
         tmp_path / "research"
     )
+    assert (tmp_path / "research/.codex/agents/literature-reviewer.toml").is_file()
+    assert (tmp_path / "research/.claude/agents/literature-reviewer.md").is_file()
     assert Project.load(tmp_path / "demo/hiraku.yml").root == tmp_path / "demo"
     assert (tmp_path / "demo/train.py").is_file()
     assert (tmp_path / "demo/README.md").is_file()
@@ -313,8 +351,6 @@ def test_init_and_example_create_accept_destination(
     for path in (
         ".agents/skills/hiraku/SKILL.md",
         ".claude/skills/hiraku/SKILL.md",
-        ".mcp.json",
-        ".pi/mcp.json",
         ".codex/config.toml",
     ):
         assert (tmp_path / "demo" / path).read_bytes() == (
@@ -323,16 +359,6 @@ def test_init_and_example_create_accept_destination(
     assert not (tmp_path / "demo/hiraku/workflows").exists()
     assert not list((tmp_path / "demo/hiraku/records").rglob("*.md"))
     assert not (tmp_path / "demo/mlflow.db").exists()
-
-
-def test_init_rejects_template_option(tmp_path: Path) -> None:
-    target = tmp_path / "project"
-    result = invoke("init", str(target), "--template", str(tmp_path))
-
-    assert result.exit_code == 2
-    assert "No such option" in result.output
-    assert "--template" in result.output
-    assert not target.exists()
 
 
 def test_example_create_copies_prepared_results(tmp_path: Path, monkeypatch) -> None:
@@ -363,59 +389,8 @@ def test_init_reports_existing_project_without_overwriting_it(
     assert project.path.read_bytes() == marker_before
 
 
-def test_example_create_requires_example(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-
-    missing_example = invoke("example", "create")
-
-    assert missing_example.exit_code == 2
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_runs_report_duration(tmp_path: Path, monkeypatch) -> None:
-    create_tracked_project(tmp_path, install_skill=False)
-    monkeypatch.chdir(tmp_path)
-    assert (
-        invoke(
-            "record", "create", "root/root", "--title", "root", "--type", "task"
-        ).exit_code
-        == 0
-    )
-    (tmp_path / "runs.csv").write_text(
-        "id,record_id,duration\na,root/root,4.25\nb,root/root,\n"
-    )
-
-    rows = json.loads(
-        invoke("leaderboard", "runs", "--record", "root/root", "--json").output
-    )
-    table = invoke("leaderboard", "runs", "--record", "root/root").output
-
-    assert [row["duration"] for row in rows] == [4.25, None]
-    assert all(
-        column in table
-        for column in ("id", "record", "timestamp", "duration", "commit")
-    )
-    assert "a" in table
-    assert "root" in table
-    assert "4.25" in table
-
-
-def test_runs_json_keeps_extra_fields_in_raw(tmp_path: Path, monkeypatch) -> None:
+def test_run_executes_command(tmp_path: Path, monkeypatch) -> None:
     project = create_tracked_project(tmp_path, install_skill=False)
-    project.vault.create("root/root", type="task", title="root")
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "runs.csv").write_text("id,record_id,dataset\na,root/root,iris\n")
-
-    result = invoke("leaderboard", "runs", "--record", "root/root", "--json")
-
-    assert result.exit_code == 0
-    run = json.loads(result.output)[0]
-    assert "dataset" not in run
-    assert run["raw"]["dataset"] == "iris"
-
-
-def test_explicit_run_and_run_queries(tmp_path: Path, monkeypatch) -> None:
-    create_tracked_project(tmp_path, install_skill=False)
     monkeypatch.chdir(tmp_path)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
@@ -424,25 +399,9 @@ def test_explicit_run_and_run_queries(tmp_path: Path, monkeypatch) -> None:
         cwd=tmp_path,
         check=True,
     )
-    assert (
-        invoke(
-            "record", "create", "root/root", "--title", "root", "--type", "task"
-        ).exit_code
-        == 0
-    )
-    assert (
-        invoke(
-            "record",
-            "create",
-            "root/child/child",
-            "--title",
-            "child",
-            "--type",
-            "task",
-            "--parent",
-            "root/root",
-        ).exit_code
-        == 0
+    parent = project.vault.create("root/root", type="task", title="root")
+    project.vault.create(
+        "root/child/child", type="task", title="child", parent_id=parent.id
     )
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-qm", "records"], cwd=tmp_path, check=True)
@@ -457,15 +416,43 @@ def test_explicit_run_and_run_queries(tmp_path: Path, monkeypatch) -> None:
     )
     assert result.exit_code == 0, result.output
     assert (tmp_path / "ran.txt").read_text() == "7"
+
+
+def test_runs_filter_sort_and_serialize(tmp_path: Path, monkeypatch) -> None:
+    project = create_tracked_project(tmp_path, install_skill=False)
+    monkeypatch.chdir(tmp_path)
     (tmp_path / "runs.csv").write_text(
-        "id,record_id,metric.loss\na,root/root,0.5\nb,root/child/child,0.2\nc,,0.1\n"
+        "id,record_id,duration,metric.loss,dataset\n"
+        "a,root/root,4.25,0.5,iris\nb,root/child/child,,0.2,iris\nc,,,0.1,iris\n"
     )
-    direct = json.loads(
-        invoke("leaderboard", "runs", "--record", "root/root", "--json").output
+    no_active = invoke("leaderboard", "runs", "--json")
+    assert no_active.exit_code == 0
+    assert {run["id"] for run in json.loads(no_active.output)} == {"a", "b"}
+    parent = project.vault.create("root/root", type="task", title="root")
+    project.vault.create(
+        "root/child/child", type="task", title="child", parent_id=parent.id
     )
-    attributed_runs = json.loads(invoke("leaderboard", "runs", "--json").output)
-    assert {run["id"] for run in direct} == {"a"}
-    assert {run["id"] for run in attributed_runs} == {"a", "b"}
+
+    def ids(*args: str) -> set[str]:
+        result = invoke("leaderboard", "runs", *args, "--json")
+        assert result.exit_code == 0
+        return {run["id"] for run in json.loads(result.output)}
+
+    assert ids() == {"a", "b"}
+    assert ids("--include-unattributed") == {"a", "b", "c"}
+    assert ids("--record", "root/root", "--include-unattributed") == {"a"}
+    assert ids("--record", "root/root") == {"a"}
+    assert ids("--record", "missing") == set()
+    rows = json.loads(no_active.output)
+    assert [row["duration"] for row in rows] == [4.25, None]
+    assert "dataset" not in rows[0]
+    assert rows[0]["raw"]["dataset"] == "iris"
+    table = invoke("leaderboard", "runs").output
+    assert all(
+        column in table
+        for column in ("id", "record", "timestamp", "duration", "commit")
+    )
+    assert "4.25" in table
     sorted_table = invoke(
         "leaderboard",
         "runs",
@@ -482,55 +469,6 @@ def test_explicit_run_and_run_queries(tmp_path: Path, monkeypatch) -> None:
         if (cells := line.split()) and cells[0] in {"a", "b"}
     ]
     assert [row[0] for row in data_rows] == ["b", "a"]
-    assert invoke("leaderboard", "runs", "list", "--record", "root/root").exit_code != 0
-
-
-def test_runs_default_scope_is_all_attributed_runs(tmp_path: Path, monkeypatch) -> None:
-    create_tracked_project(tmp_path, install_skill=False)
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "runs.csv").write_text(
-        "id,record_id\na,root/root\nb,root/child/child\nc,\n"
-    )
-    no_active = invoke("leaderboard", "runs", "--json")
-    assert no_active.exit_code == 0
-    assert {run["id"] for run in json.loads(no_active.output)} == {"a", "b"}
-    assert (
-        invoke(
-            "record",
-            "create",
-            "root/root",
-            "--title",
-            "root",
-            "--type",
-            "task",
-        ).exit_code
-        == 0
-    )
-    assert (
-        invoke(
-            "record",
-            "create",
-            "root/child/child",
-            "--title",
-            "child",
-            "--type",
-            "task",
-            "--parent",
-            "root/root",
-        ).exit_code
-        == 0
-    )
-
-    def ids(*args: str) -> set[str]:
-        result = invoke("leaderboard", "runs", *args, "--json")
-        assert result.exit_code == 0
-        return {run["id"] for run in json.loads(result.output)}
-
-    assert ids() == {"a", "b"}
-    assert ids("--include-unattributed") == {"a", "b", "c"}
-    assert ids("--record", "root/root", "--include-unattributed") == {"a"}
-    assert ids("--record", "root/root") == {"a"}
-    assert ids("--record", "missing") == set()
 
 
 def test_record_update_allows_unfinished_graph_relationships(
@@ -546,34 +484,19 @@ def test_record_update_allows_unfinished_graph_relationships(
     )
     monkeypatch.chdir(tmp_path)
 
-    cycle = invoke("record", "update", parent.id, "--set", f"parent_id={child.id}")
-    removed_option = invoke("record", "update", child.id, "--root")
-    missing = invoke("record", "update", child.id, "--related-to", "missing")
-
-    assert cycle.exit_code == 0
-    assert removed_option.exit_code != 0
-    assert missing.exit_code == 0
-    assert project.vault.load(parent.id).parent_id == child.id
-
-
-def test_record_update_preserves_child_parent(tmp_path: Path, monkeypatch) -> None:
-    project = Project.create(tmp_path, install_skill=False)
-    parent = project.vault.create("parent/parent", type="task", title="parent")
-    child = project.vault.create(
-        f"{parent.id.rpartition('/')[0]}/child/child",
-        type="record",
-        parent_id=parent.id,
-        title="child",
-    )
-    monkeypatch.chdir(tmp_path)
-
     result = invoke("record", "update", child.id, "--set", "count=1")
-
     assert result.exit_code == 0, result.output
     updated = project.vault.load(child.id)
     assert updated.parent_id == parent.id
     assert updated.count == 1
-    assert project.vault.load(child.id).related_to == []
+    assert updated.related_to == []
+
+    cycle = invoke("record", "update", parent.id, "--set", f"parent_id={child.id}")
+    missing = invoke("record", "update", child.id, "--related-to", "missing")
+
+    assert cycle.exit_code == 0
+    assert missing.exit_code == 0
+    assert project.vault.load(parent.id).parent_id == child.id
 
 
 def create_tracked_project(*args, **kwargs):

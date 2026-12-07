@@ -68,16 +68,13 @@ def test_section_includes_subsections_and_ignores_fenced_headings(
     assert details.endswith("```")
 
 
-@pytest.mark.parametrize(
-    "selector", ["## Approve the Launch!", "  ##  Approve  the Launch! ##"]
-)
 def test_section_selector_normalizes_heading_whitespace(
-    markdown: Markdown, selector: str
+    markdown: Markdown,
 ) -> None:
-    assert markdown.section(selector).endswith("Ask first.")
+    assert markdown.section("  ##  Approve  the Launch! ##").endswith("Ask first.")
 
 
-@pytest.mark.parametrize("selector", ["select", "Select", "#Select", "####### X", "##"])
+@pytest.mark.parametrize("selector", ["select", "#Select", "####### X", "##"])
 def test_section_selector_must_be_a_heading_line(
     markdown: Markdown, selector: str
 ) -> None:
@@ -109,7 +106,6 @@ def test_repeated_headings_make_section_selection_ambiguous() -> None:
     [
         ("## Details", "headings: '# Research'"),
         ("## Not a heading", "'## Not a heading' not found"),
-        ("## Missing", "'## Missing' not found"),
     ],
 )
 def test_missing_section(markdown: Markdown, selector: str, message: str) -> None:

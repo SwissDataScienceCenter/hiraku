@@ -304,6 +304,14 @@ def init_command(
     click.echo(f"{message} at {project.path}")
 
 
+@main.command("update")
+def update_command() -> None:
+    """Update bundled resources and MCP configuration in the current project."""
+    project = Project.discover()
+    project.update()
+    click.echo(f"Updated Hiraku resources for {project.root}")
+
+
 @main.group("example")
 def example_group() -> None:
     """List and create examples."""
@@ -346,7 +354,7 @@ def example_create_command(
     if init_git:
         require_git()
     project = Project.load(Example.create(example, root, with_results=results))
-    project._install_agent_resources()
+    project.install_agentic_resources()
     if init_git:
         init_code_repository(project)
     click.echo(f"Copied Hiraku example to {project.root}")

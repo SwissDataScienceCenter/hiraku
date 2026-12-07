@@ -11,6 +11,18 @@ Hiraku connects four core components:
 | [Leaderboard](../guides/leaderboards.md) | A named configuration for retrieving and comparing runs from CSV, MLflow, or Weights & Biases. |
 | [Workflow](../guides/workflows.md) | A LangGraph graph that orchestrates multiple steps and can checkpoint progress between calls.  |
 
+## Project subagents
+
+`hiraku init` installs two agents for Codex and Claude Code. `literature-reviewer`
+reviews published research and saves a cited synthesis in a context record;
+`researcher` handles an assigned hypothesis through design, implementation,
+execution, and analysis. The Hiraku skill routes matching work to these
+agents when the host supports subagent delegation.
+
+Run `hiraku update` to refresh Hiraku's skills and agent definitions and
+merge its MCP entry into client configuration. Additional files and unrelated
+settings are preserved.
+
 ## Architecture
 
 

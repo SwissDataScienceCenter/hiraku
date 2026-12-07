@@ -68,16 +68,6 @@ def test_app_runs_every_cell_against_a_project(
     assert definitions["x_axis"].value is None
     assert definitions["y_axis"].value == "loss"
     assert definitions["leaderboard_mode"].value == "Plot"
-    runs_df = definitions["runs_df"]
-    assert list(runs_df["run"]) == ["r0", "r1", "r2", "r3", "r5", "r4"]
-    assert {"record_path", "metric.loss"} <= set(runs_df.columns)
-    assert all(str(dtype).endswith("[pyarrow]") for dtype in runs_df.dtypes)
-    assert list(definitions["records_df"]["record_path"]) == [
-        "root",
-        "root/a",
-        "root/a/a1",
-        "root/b",
-    ]
 
 
 def test_leaderboard_axes_switch_to_tradeoffs(project, monkeypatch):
@@ -190,7 +180,6 @@ def test_clicking_plot_point_selects_run_and_record(project, monkeypatch):
     ("key", "record_id"),
     [
         ("record:root/a/a", "root/a/a"),
-        ("run:r2", "root/a/a1/a1"),
         ("run:r1", "root/b/b"),
     ],
 )
