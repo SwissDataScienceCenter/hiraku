@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
@@ -90,6 +91,13 @@ def test_root_help_lists_primary_commands() -> None:
 def test_update_refreshes_bundled_resources_and_keeps_custom_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
+    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
     Project.create(
         tmp_path,
         install_skill=False,
@@ -113,11 +121,7 @@ def test_update_refreshes_bundled_resources_and_keeps_custom_files(
         == (tmp_path / ".claude/skills/hiraku/SKILL.md").read_bytes()
     )
     assert custom.read_text() == "custom = true\n"
-    configs = [
-        tmp_path / ".mcp.json",
-        tmp_path / ".pi/mcp.json",
-        tmp_path / ".codex/config.toml",
-    ]
+    configs = [tmp_path / ".codex/config.toml"]
     before = [path.read_bytes() for path in configs]
 
     result = invoke("update")

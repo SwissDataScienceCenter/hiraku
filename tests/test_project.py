@@ -8,6 +8,7 @@ import sys
 import tomllib
 from importlib.resources import files
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
@@ -109,25 +110,58 @@ def test_init_leaves_client_hooks_out_of_the_project(tmp_path):
 
 
 @pytest.mark.parametrize("locked", [False, True])
-def test_init_uses_uv_when_the_project_has_a_lockfile(tmp_path, locked):
+def test_init_uses_uv_when_the_project_has_a_lockfile(tmp_path, locked, monkeypatch):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "x"\ndependencies = ["hiraku"]\n'
     )
     if locked:
         (tmp_path / "uv.lock").touch()
     launcher = ["uv", "run", "hiraku"] if locked else ["hiraku"]
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    calls = []
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
+    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
+
     Project.create(tmp_path, install_skill=False)
-    server = json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"]["hiraku"]
-    assert [server["command"], *server["args"]] == [*launcher, "mcp", "serve"]
     codex = tomllib.loads((tmp_path / ".codex/config.toml").read_text())
-    codex_server = {
-        **server,
+    assert codex["mcp_servers"]["hiraku"] == {
+        "command": launcher[0],
+        "args": [*launcher[1:], "mcp", "serve"],
         "default_tools_approval_mode": "approve",
     }
-    assert codex["mcp_servers"]["hiraku"] == codex_server
-    for config in (tmp_path / ".mcp.json", tmp_path / ".pi/mcp.json"):
-        assert json.loads(config.read_text())["mcpServers"] == {"hiraku": server}
-    assert codex["mcp_servers"] == {"hiraku": codex_server}
+    assert [call[0] for call in calls] == [
+        [
+            "claude",
+            "mcp",
+            "add",
+            "--scope",
+            "local",
+            "hiraku",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+        [
+            "pi",
+            "mcp",
+            "add",
+            "hiraku",
+            "--local",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+    ]
     assert not (tmp_path / ".claude/settings.json").exists()
 
 
