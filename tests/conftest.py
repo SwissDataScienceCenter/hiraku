@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import signal
 import socket
 import subprocess
@@ -14,7 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from hiraku.project import Project
+
+@pytest.fixture(autouse=True)
+def unavailable_clients(monkeypatch: pytest.MonkeyPatch) -> None:
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(f"hiraku.integrations.{client}.which", lambda _: None)
 
 
 @pytest.fixture(autouse=True)
@@ -103,12 +106,3 @@ def _serve_mlflow(directory: Path, database: Path):
                 else:
                     process.kill()
                 process.wait(timeout=15)
-
-
-@pytest.fixture
-def workflow_project(tmp_path: Path) -> Project:
-    """Create a project with a test-only workflow graph."""
-    project = Project.create(tmp_path, install_skill=False)
-    fixture = Path(__file__).parent / "fixtures" / "workflow_graphs"
-    shutil.copytree(fixture, project.workflows_dir, dirs_exist_ok=True)
-    return project

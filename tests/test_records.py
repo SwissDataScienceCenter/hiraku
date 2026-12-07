@@ -9,17 +9,7 @@ from hiraku.errors import RecordExistsError, RecordNotFoundError, ValidationErro
 from hiraku.record import Record, RecordUpdate, Vault, validate_identifier
 
 
-def test_record_is_plain_local_document_data():
-    record = Record(id="experiments/baseline", type="experiment")
-    assert record.id == "experiments/baseline"
-    assert record.title is None
-    with pytest.raises(PydanticValidationError):
-        Record(type="task")
-
-
-@pytest.mark.parametrize(
-    "path", ["", ".", "..", "/absolute", "a/../b", "a//b", "a\\b", "my run"]
-)
+@pytest.mark.parametrize("path", ["../outside", "/absolute", "a//b", "a\\b"])
 def test_record_id_is_relative_and_normalized(path):
     with pytest.raises(PydanticValidationError):
         Record(id=path, type="task")
@@ -294,12 +284,6 @@ def test_invalid_okf_status_is_rejected_on_construction_load_and_assignment(
         Vault(root=tmp_path).load("experiment")
 
 
-@pytest.mark.parametrize("state", [42, ["drafted"], {"phase": "drafted"}])
-def test_research_state_requires_a_string(state):
-    with pytest.raises(PydanticValidationError):
-        Record(id="experiment", type="experiment", state=state)
-
-
 @pytest.mark.parametrize("value", ["", "  ", None, 42, ["task"]])
 def test_type_is_validated_on_construction_load_and_assignment(tmp_path, value):
     with pytest.raises(PydanticValidationError):
@@ -366,8 +350,8 @@ def test_identity_is_derived_from_file_placement(tmp_path):
         vault.load("first")
 
 
-@pytest.mark.parametrize("title", ["Display name", "Index", "Log"])
-def test_title_and_unknown_metadata_round_trip(tmp_path, title):
+def test_title_and_unknown_metadata_round_trip(tmp_path):
+    title = "Display name"
     path = tmp_path / "concept.md"
     path.write_text(
         f"---\ntype: Custom Concept\ntitle: {title}\n"

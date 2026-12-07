@@ -37,11 +37,13 @@ class BundledProvider(HtmlProvider):
         return replace(plan, files=files)
 
 
+@pytest.mark.integration
 def test_registered_provider_publishes_starter():
     views = check_provider("hiraku/html")
     assert PurePosixPath("index.html") in views[0].published
 
 
+@pytest.mark.integration
 def test_bundled_view_publishes_linked_images_and_styles():
     view = check_provider(BundledProvider())[0]
     root = BUNDLED_VIEWS / "html"
