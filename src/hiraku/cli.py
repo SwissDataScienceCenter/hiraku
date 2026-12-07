@@ -245,7 +245,14 @@ def mcp_group() -> None:
 @mcp_group.command("serve")
 def mcp_serve_command() -> None:
     """Serve the Hiraku project discovered from the current directory over stdio."""
-    from .mcp import create_server
+    try:
+        from .mcp import create_server
+    except ModuleNotFoundError as exc:
+        if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
+            raise click.ClickException(
+                "MCP support requires the MCP SDK dependency to be installed"
+            ) from exc
+        raise
 
     server = create_server(Project.discover())
     server.run(transport="stdio")
