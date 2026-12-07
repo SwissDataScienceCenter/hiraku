@@ -75,8 +75,55 @@ def test_root_help_lists_primary_commands() -> None:
     result = invoke("--help")
 
     assert result.exit_code == 0
-    for command in ("init", "record", "run", "job", "leaderboard", "workflow"):
+    for command in (
+        "init",
+        "update",
+        "record",
+        "run",
+        "job",
+        "leaderboard",
+        "workflow",
+    ):
         assert command in result.output
+
+
+def test_update_refreshes_bundled_resources_and_keeps_custom_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Project.create(
+        tmp_path,
+        install_skill=False,
+        install_mcp=False,
+        install_subagents=False,
+    )
+    bundled = tmp_path / ".agents/skills/hiraku/SKILL.md"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text("old bundled content\n")
+    custom = tmp_path / ".codex/agents/custom.toml"
+    custom.parent.mkdir(parents=True)
+    custom.write_text("custom = true\n")
+    monkeypatch.chdir(tmp_path)
+
+    result = invoke("update")
+
+    assert result.exit_code == 0, result.output
+    assert bundled.read_text() != "old bundled content\n"
+    assert (
+        bundled.read_bytes()
+        == (tmp_path / ".claude/skills/hiraku/SKILL.md").read_bytes()
+    )
+    assert custom.read_text() == "custom = true\n"
+    configs = [
+        tmp_path / ".mcp.json",
+        tmp_path / ".pi/mcp.json",
+        tmp_path / ".codex/config.toml",
+    ]
+    before = [path.read_bytes() for path in configs]
+
+    result = invoke("update")
+
+    assert result.exit_code == 0, result.output
+    assert [path.read_bytes() for path in configs] == before
 
 
 def test_runs_command_is_under_leaderboard() -> None:

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import shutil
-import tomllib
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,10 +14,23 @@ from .errors import (
     ProjectNotFoundError,
     ValidationError,
 )
+from .integrations import install as install_integrations
 from .io import atomic_write, dump_yaml, load_yaml_mapping
 
 if TYPE_CHECKING:
     from .record import Vault
+
+
+def _resolve_managed_directory(root: Path, value: str) -> Path:
+    raw = Path(value).expanduser()
+    if raw.is_absolute():
+        return raw.resolve(strict=False)
+    if ".." in raw.parts:
+        raise ValueError("hiraku_dir cannot contain parent traversal")
+    resolved = (root / raw).resolve(strict=False)
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"hiraku_dir resolves outside project root: {resolved}")
+    return resolved
 
 
 class Project(BaseModel):
@@ -41,7 +52,7 @@ class Project(BaseModel):
         validate_assignment=True,
     )
 
-    root: Path = Field(exclude=True)
+    root: Path = Field(exclude=True, frozen=True)
     hiraku_dir_name: str = Field(
         default="hiraku",
         alias="hiraku_dir",
@@ -68,18 +79,7 @@ class Project(BaseModel):
     @model_validator(mode="after")
     def validate_hiraku_dir(self) -> Project:
         """Validate relative managed paths while allowing absolute locations."""
-        raw = Path(self.hiraku_dir_name)
-        if raw.is_absolute():
-            return self
-        if ".." in raw.parts:
-            raise ValueError("hiraku_dir cannot contain parent traversal")
-        resolved = (self.root / raw).resolve(strict=False)
-        try:
-            resolved.relative_to(self.root)
-        except ValueError as exc:
-            raise ValueError(
-                f"hiraku_dir resolves outside project root: {resolved}"
-            ) from exc
+        _resolve_managed_directory(self.root, self.hiraku_dir_name)
         return self
 
     @classmethod
@@ -135,17 +135,10 @@ class Project(BaseModel):
     @property
     def hiraku_dir(self) -> Path:
         """Return the resolved directory for Hiraku-managed project data."""
-        raw = Path(self.hiraku_dir_name)
-        if raw.is_absolute():
-            return raw.expanduser().resolve(strict=False)
-        resolved = (self.root / raw).resolve(strict=False)
         try:
-            resolved.relative_to(self.root)
+            return _resolve_managed_directory(self.root, self.hiraku_dir_name)
         except ValueError as exc:
-            raise ValidationError(
-                f"hiraku_dir resolves outside project root: {resolved}"
-            ) from exc
-        return resolved
+            raise ValidationError(str(exc)) from exc
 
     @property
     def path(self) -> Path:
@@ -177,12 +170,17 @@ class Project(BaseModel):
     @property
     def jobs_dir(self) -> Path:
         """Return the local directory for submission history."""
-        return self.root / ".hiraku" / "jobs"
+        return self.state_dir / "jobs"
 
     @property
     def psij_dir(self) -> Path:
         """Return the local directory for PSI/J launcher and executor files."""
-        return self.root / ".hiraku" / "psij"
+        return self.state_dir / "psij"
+
+    @property
+    def state_dir(self) -> Path:
+        """Return Hiraku's local operational state directory."""
+        return self.root / ".hiraku"
 
     def to_dict(self) -> dict[str, Any]:
         """Return the persisted project settings."""
@@ -210,6 +208,7 @@ class Project(BaseModel):
         *,
         install_skill: bool = True,
         install_mcp: bool = True,
+        install_subagents: bool = True,
     ) -> Project:
         """Create a project and install its selected resources.
 
@@ -217,6 +216,7 @@ class Project(BaseModel):
             root: Directory to initialize.
             install_skill: Whether to install all included Hiraku skills.
             install_mcp: Whether to add the project MCP server configuration.
+            install_subagents: Whether to install the bundled subagents.
 
         Returns:
             The initialized project.
@@ -233,7 +233,7 @@ class Project(BaseModel):
         project.records_dir.mkdir(parents=True, exist_ok=True)
         project.workflows_dir.mkdir(parents=True, exist_ok=True)
         project.leaderboards_dir.mkdir(parents=True, exist_ok=True)
-        (root / ".hiraku").mkdir(parents=True, exist_ok=True)
+        project.state_dir.mkdir(parents=True, exist_ok=True)
 
         with as_file(files("hiraku.resources") / "workflows") as source:
             shutil.copytree(source, project.workflows_dir, dirs_exist_ok=True)
@@ -243,125 +243,78 @@ class Project(BaseModel):
         if "/.hiraku/" not in content.splitlines():
             separator = "" if not content or content.endswith("\n") else "\n"
             atomic_write(ignore_path, f"{content}{separator}/.hiraku/\n")
-        project.save()
 
-        project._install_agent_resources(
-            install_skill=install_skill, install_mcp=install_mcp
+        project.install_agentic_resources(
+            install_skill=install_skill,
+            install_mcp=install_mcp,
+            install_subagents=install_subagents,
         )
-        project.install_subagents()
+
+        project.save()
         return project
 
-    def _install_agent_resources(
-        self, *, install_skill: bool = True, install_mcp: bool = True
+    def update(self) -> None:
+        """Install the latest packaged skills, MCP servers, and subagents."""
+        self.install_agentic_resources()
+
+    def install_agentic_resources(
+        self,
+        install_skill: bool = True,
+        install_mcp: bool = True,
+        install_subagents: bool = True,
     ) -> None:
-        """Install the packaged skills and configure supported MCP clients."""
-        if install_skill:
-            with as_file(files("hiraku.resources") / "skills") as source:
-                for destination in (".agents/skills", ".claude/skills"):
-                    shutil.copytree(source, self.root / destination, dirs_exist_ok=True)
-        if install_mcp:
-            self.install_mcp()
-
-    def install_subagents(self) -> None:
-        """Install bundled agents for Codex and Claude Code, preserving local edits."""
-        resources = files("hiraku.resources")
-        with as_file(resources / "agents") as source:
-            for path in source.rglob("*.toml"):
-                relative_path = path.relative_to(source)
-                definition_text = path.read_text(encoding="utf-8")
-                definition = tomllib.loads(definition_text)
-                metadata = dump_yaml(
-                    {
-                        "name": definition["name"],
-                        "description": definition["description"].strip(),
-                    }
-                )
-                claude_text = (
-                    f"---\n{metadata}---\n\n{definition['developer_instructions']}"
-                )
-                destinations = (
-                    (self.root / ".codex/agents" / relative_path, definition_text),
-                    (
-                        self.root / ".claude/agents" / relative_path.with_suffix(".md"),
-                        claude_text,
-                    ),
-                )
-                for destination, content in destinations:
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        with destination.open("x", encoding="utf-8") as file:
-                            file.write(content)
-                    except FileExistsError:
-                        continue
-
-    def _ignore_codex_config(self) -> None:
-        """Keep local Codex MCP settings out of the project repository."""
-        path = self.root / ".gitignore"
-        content = path.read_text(encoding="utf-8") if path.exists() else ""
-        entry = "/.codex/config.toml"
-        if entry in content.splitlines():
-            return
-        separator = "" if not content or content.endswith("\n") else "\n"
-        atomic_write(path, f"{content}{separator}{entry}\n")
-
-    def install_mcp(self) -> None:
-        """Register the stdio server in supported project agent configs.
-
-        Claude, Pi, and Codex configuration files are merged while preserving
-        other configured MCP servers.
-        """
-        root = self.root
-        command = "uv" if (root / "uv.lock").is_file() else "hiraku"
-        args = (
-            ["run", "hiraku", "mcp", "serve"]
-            if command == "uv"
-            else [
-                "mcp",
-                "serve",
-            ]
+        """Install packaged resources for supported agent harnesses."""
+        install_integrations(
+            self.root,
+            skills=install_skill,
+            mcp=install_mcp,
+            subagents=install_subagents,
         )
-        server = {"command": command, "args": args}
 
-        for path in (root / ".mcp.json", root / ".pi" / "mcp.json"):
-            data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-            data.setdefault("mcpServers", {}).setdefault("hiraku", server)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps(data, indent=2) + "\n")
-
-        path = root / ".codex" / "config.toml"
-        content = path.read_text(encoding="utf-8") if path.exists() else ""
-        try:
-            codex_config = tomllib.loads(content)
-        except tomllib.TOMLDecodeError as exc:
-            raise ValidationError(
-                f"Cannot merge MCP settings in {path}: {exc}"
-            ) from exc
-        mcp_servers = codex_config.get("mcp_servers", {})
-        inline_mcp_servers = any(
-            line.lstrip().startswith("mcp_servers =") for line in content.splitlines()
+    def install_skills(self) -> None:
+        """Install packaged skills for Codex and Claude Code."""
+        install_integrations(
+            self.root,
+            harnesses=("codex", "claude"),
+            mcp=False,
+            subagents=False,
         )
-        if not isinstance(mcp_servers, dict) or inline_mcp_servers:
-            raise ValidationError(
-                f"Cannot merge MCP settings in {path}: [mcp_servers.hiraku] table "
-                "cannot be added when mcp_servers is an inline value"
-            )
-        if "hiraku" not in mcp_servers:
-            entry = (
-                "[mcp_servers.hiraku]\n"
-                f"command = {json.dumps(command)}\n"
-                f"args = {json.dumps(args)}\n"
-                'default_tools_approval_mode = "approve"\n'
-            )
-            new_content = (
-                content.rstrip() + "\n\n" + entry if content.strip() else entry
-            )
-            expected_server = {
-                **server,
-                "default_tools_approval_mode": "approve",
-            }
-            if tomllib.loads(new_content)["mcp_servers"]["hiraku"] != expected_server:
-                raise ValidationError(f"Cannot merge MCP settings in {path}")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, new_content)
 
-        self._ignore_codex_config()
+    def install_subagents(
+        self,
+        install_codex: bool = True,
+        install_claude: bool = True,
+    ) -> None:
+        """Install bundled agents for Codex and Claude Code."""
+        harnesses = tuple(
+            harness
+            for harness, enabled in (
+                ("codex", install_codex),
+                ("claude", install_claude),
+            )
+            if enabled
+        )
+        install_integrations(self.root, harnesses=harnesses, skills=False, mcp=False)
+
+    def install_mcp(
+        self,
+        install_codex: bool = True,
+        install_claude: bool = True,
+        install_pi: bool = True,
+    ) -> None:
+        """Register Hiraku's MCP server in selected client configurations."""
+        harnesses = tuple(
+            harness
+            for harness, enabled in (
+                ("codex", install_codex),
+                ("claude", install_claude),
+                ("pi", install_pi),
+            )
+            if enabled
+        )
+        install_integrations(
+            self.root,
+            harnesses=harnesses,
+            skills=False,
+            subagents=False,
+        )

@@ -9,7 +9,6 @@ import tomllib
 from importlib.resources import files
 from pathlib import Path
 
-import frontmatter
 import pytest
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
@@ -22,6 +21,22 @@ from hiraku.errors import (
 from hiraku.project import Project
 from hiraku.record import Record
 from hiraku.tracking import CSVBackend, Leaderboard
+
+
+def test_project_update_installs_agentic_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = Project(tmp_path)
+    calls = []
+
+    def install(self: Project) -> None:
+        calls.append(self)
+
+    monkeypatch.setattr(Project, "install_agentic_resources", install)
+
+    project.update()
+
+    assert calls == [project]
 
 
 def test_project_create_can_skip_mcp_configuration(tmp_path: Path) -> None:
@@ -206,35 +221,33 @@ def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
         assert actual == expected
 
 
-@pytest.mark.parametrize(
-    "agent_name",
-    [
-        "literature-reviewer",
-        "hypothesis-designer",
-        "experiment-implementer",
-        "results-analyst",
-    ],
-)
-def test_init_installs_subagents_for_supported_clients(
-    tmp_path: Path, agent_name: str
-) -> None:
+def test_init_installs_native_subagents_for_supported_clients(tmp_path: Path) -> None:
     project = Project.create(tmp_path, install_mcp=False)
-    codex = tmp_path / ".codex/agents" / f"{agent_name}.toml"
-    claude = tmp_path / ".claude/agents" / f"{agent_name}.md"
-    bundled = files("hiraku.resources") / "agents" / codex.name
+    sources = Path(str(files("hiraku.resources").joinpath("agents")))
+    destinations = []
+    for harness, suffix in (("codex", ".toml"), ("claude", ".md")):
+        for source in (sources / harness).glob(f"*{suffix}"):
+            destination = tmp_path / f".{harness}/agents" / source.name
+            assert destination.read_bytes() == source.read_bytes()
+            if harness == "codex":
+                definition = tomllib.loads(destination.read_text(encoding="utf-8"))
+                assert definition["name"] == source.stem
+                assert definition["developer_instructions"].strip()
+            destinations.append(destination)
 
-    assert codex.read_bytes() == bundled.read_bytes()
-    definition = tomllib.loads(codex.read_text(encoding="utf-8"))
-    agent = frontmatter.loads(claude.read_text(encoding="utf-8"))
-    assert agent["name"] == definition["name"] == agent_name
-    assert agent["description"] == definition["description"].strip()
-    assert agent.content.strip() == definition["developer_instructions"].strip()
-
-    for destination in (codex, claude):
+    assert destinations
+    for destination in destinations:
         destination.write_text("local edits\n", encoding="utf-8")
     project.install_subagents()
-    for destination in (codex, claude):
-        assert destination.read_text(encoding="utf-8") == "local edits\n"
+    for destination in destinations:
+        harness = "codex" if destination.suffix == ".toml" else "claude"
+        source = sources / harness / destination.name
+        assert destination.read_bytes() == source.read_bytes()
+
+    custom = tmp_path / ".codex/agents/custom.toml"
+    custom.write_text("custom = true\n")
+    project.update()
+    assert custom.read_text(encoding="utf-8") == "custom = true\n"
 
 
 def test_load_project_through_symlinked_directory(tmp_path: Path) -> None:
@@ -289,6 +302,30 @@ def test_init_adds_hiraku_to_existing_codex_configuration(tmp_path: Path) -> Non
         "args": ["mcp", "serve"],
         "default_tools_approval_mode": "approve",
     }
+    assert 'model = "x"' in codex.read_text()
+
+
+def test_install_mcp_replaces_existing_codex_hiraku_server(tmp_path: Path) -> None:
+    codex = tmp_path / ".codex" / "config.toml"
+    codex.parent.mkdir()
+    codex.write_text(
+        'model = "x"\n'
+        '[mcp_servers.other]\ncommand = "other"\n'
+        '[mcp_servers.hiraku]\ncommand = "custom"\nargs = ["old"]\n'
+        '[mcp_servers.hiraku.env]\nTOKEN = "old"\n'
+    )
+
+    Project(tmp_path).install_mcp(install_claude=False, install_pi=False)
+
+    parsed = tomllib.loads(codex.read_text())
+    assert parsed["model"] == "x"
+    assert parsed["mcp_servers"]["other"] == {"command": "other"}
+    assert parsed["mcp_servers"]["hiraku"] == {
+        "command": "hiraku",
+        "args": ["mcp", "serve"],
+        "default_tools_approval_mode": "approve",
+        "env": {"TOKEN": "old"},
+    }
 
 
 def test_init_preserves_existing_mcp_servers(tmp_path: Path) -> None:
@@ -311,14 +348,93 @@ def test_init_preserves_existing_mcp_servers(tmp_path: Path) -> None:
     assert tomllib.loads(codex.read_text())["mcp_servers"]["other"] == existing
 
 
-def test_init_leaves_inline_codex_mcp_servers_unchanged(tmp_path: Path) -> None:
+def test_init_merges_inline_codex_mcp_servers(tmp_path: Path) -> None:
     codex = tmp_path / ".codex" / "config.toml"
     codex.parent.mkdir()
     original = 'mcp_servers = { other = { command = "other" } }\n'
     codex.write_text(original)
-    with pytest.raises(ValidationError, match=r"\[mcp_servers.hiraku\] table"):
-        Project.create(tmp_path, install_skill=False)
-    assert codex.read_text() == original
+    Project.create(tmp_path, install_skill=False)
+    parsed = tomllib.loads(codex.read_text())
+    assert parsed["mcp_servers"]["other"] == {"command": "other"}
+    assert parsed["mcp_servers"]["hiraku"] == {
+        "command": "hiraku",
+        "args": ["mcp", "serve"],
+        "default_tools_approval_mode": "approve",
+    }
+
+
+def test_install_only_codex_does_not_create_other_harness_files(tmp_path: Path) -> None:
+    from hiraku.integrations import install
+
+    install(tmp_path, harnesses=("codex",))
+
+    assert (tmp_path / ".agents/skills/hiraku/SKILL.md").is_file()
+    assert (tmp_path / ".codex/agents/researcher.toml").is_file()
+    assert (tmp_path / ".codex/config.toml").is_file()
+    assert not (tmp_path / ".claude").exists()
+    assert not (tmp_path / ".mcp.json").exists()
+    assert not (tmp_path / ".pi").exists()
+
+
+def test_json_mcp_merge_preserves_user_fields_and_updates_hiraku(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / ".mcp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "other": "kept",
+                "mcpServers": {
+                    "hiraku": {"command": "custom", "env": {"TOKEN": "x"}},
+                    "other": {"command": "other"},
+                },
+            }
+        )
+    )
+
+    Project(tmp_path).install_mcp(install_codex=False, install_pi=False)
+
+    config = json.loads(path.read_text())
+    assert config["other"] == "kept"
+    assert config["mcpServers"]["other"] == {"command": "other"}
+    assert config["mcpServers"]["hiraku"] == {
+        "command": "hiraku",
+        "args": ["mcp", "serve"],
+        "env": {"TOKEN": "x"},
+    }
+
+
+def test_install_mcp_preserves_codex_toml_comments(tmp_path: Path) -> None:
+    path = tmp_path / ".codex/config.toml"
+    path.parent.mkdir()
+    path.write_text('# user setting\nmodel = "x"\n')
+
+    Project(tmp_path).install_mcp(install_claude=False, install_pi=False)
+
+    assert "# user setting" in path.read_text()
+    assert 'model = "x"' in path.read_text()
+
+
+@pytest.mark.parametrize(
+    ("relative", "content", "codex"),
+    [
+        (".mcp.json", "not json", False),
+        (".codex/config.toml", "invalid = [", True),
+    ],
+)
+def test_install_mcp_rejects_invalid_configuration(
+    tmp_path: Path, relative: str, content: str, codex: bool
+) -> None:
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+    with pytest.raises(ValidationError, match=str(path)):
+        Project(tmp_path).install_mcp(
+            install_codex=codex,
+            install_claude=not codex,
+            install_pi=False,
+        )
 
 
 RUN_AGENT_TESTS = os.environ.get("HIRAKU_RUN_CODEX_SKILL_TESTS") == "1"
