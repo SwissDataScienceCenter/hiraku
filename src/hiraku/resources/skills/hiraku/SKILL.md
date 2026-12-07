@@ -47,11 +47,8 @@ reading its definition or mentioning the role does not count as delegation.
   record.
 - **Research and experiments:** For hypothesis design, implementation,
   execution, or analysis, delegate to `researcher`. Pass the assigned
-  hypothesis or research question, active record ID, relevant evidence, and
-  user's request. It follows the `hiraku-hypothesis-design` skill for design
-  work and owns the experimental inner loop. A direct request to run an
-  experiment authorizes that run; otherwise, do not launch jobs. If a job is
-  still running, report that state accurately.
+  hypothesis or research question, record ID, relevant evidence, and
+  user's request.
 
 Follow-up requests such as “run it” or “take it end to end” refer to the active
 experiment unless the user says otherwise. Run dependent phases in order: wait
