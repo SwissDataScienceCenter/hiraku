@@ -356,7 +356,10 @@ def test_init_adds_hiraku_to_existing_codex_configuration(
     assert 'model = "x"' in codex.read_text()
 
 
-def test_install_mcp_replaces_existing_codex_hiraku_server(tmp_path: Path) -> None:
+def test_install_mcp_replaces_existing_codex_hiraku_server(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
     codex = tmp_path / ".codex" / "config.toml"
     codex.parent.mkdir()
     codex.write_text(
