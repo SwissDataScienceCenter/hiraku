@@ -1,8 +1,10 @@
 """Claude Code integration."""
 
+import subprocess
 from pathlib import Path
+from shutil import which
 
-from .common import install_json_mcp, install_resources, mcp_server
+from .common import install_resources
 
 
 def install(
@@ -12,5 +14,21 @@ def install(
         install_resources("skills", root / ".claude/skills")
     if subagents:
         install_resources("agents/claude", root / ".claude/agents")
-    if mcp:
-        install_json_mcp(root / ".mcp.json", mcp_server(root))
+    if mcp and which("claude"):
+        subprocess.run(
+            [
+                "claude",
+                "mcp",
+                "add",
+                "--scope",
+                "local",
+                "hiraku",
+                "--",
+                "uv",
+                "run",
+                "hiraku",
+                "mcp",
+                "serve",
+            ],
+            cwd=root,
+        )

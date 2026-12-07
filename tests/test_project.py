@@ -376,6 +376,66 @@ def test_install_only_codex_does_not_create_other_harness_files(tmp_path: Path) 
     assert not (tmp_path / ".pi").exists()
 
 
+def test_claude_mcp_installs_in_local_scope(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/bin/claude")
+    monkeypatch.setattr(
+        "hiraku.integrations.claude.subprocess.run",
+        lambda command, **kwargs: calls.append((command, kwargs)),
+    )
+
+    from hiraku.integrations.claude import install
+
+    install(tmp_path, skills=False, subagents=False)
+
+    assert calls == [
+        (
+            [
+                "claude",
+                "mcp",
+                "add",
+                "--scope",
+                "local",
+                "hiraku",
+                "--",
+                "uv",
+                "run",
+                "hiraku",
+                "mcp",
+                "serve",
+            ],
+            {"cwd": tmp_path},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("module", "executable"),
+    [
+        ("hiraku.integrations.claude", "claude"),
+        ("hiraku.integrations.pi", "pi"),
+        ("hiraku.integrations.codex", "codex"),
+    ],
+)
+def test_mcp_install_skips_missing_clients(
+    tmp_path: Path, monkeypatch, module: str, executable: str
+) -> None:
+    from importlib import import_module
+
+    integration = import_module(module)
+    monkeypatch.setattr(integration, "which", lambda _: None)
+    if executable != "codex":
+        monkeypatch.setattr(
+            integration.subprocess,
+            "run",
+            lambda *args, **kwargs: pytest.fail("missing client was invoked"),
+        )
+
+    integration.install(tmp_path, skills=False, subagents=False)
+
+    assert not (tmp_path / ".codex/config.toml").exists()
+
+
 def test_json_mcp_merge_preserves_user_fields_and_updates_hiraku(
     tmp_path: Path,
 ) -> None:

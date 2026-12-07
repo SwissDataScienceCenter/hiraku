@@ -1,6 +1,7 @@
 """Codex integration."""
 
 from pathlib import Path
+from shutil import which
 
 import tomlkit
 import tomlkit.items
@@ -19,7 +20,7 @@ def install(
         install_resources("skills", root / ".agents/skills")
     if subagents:
         install_resources("agents/codex", root / ".codex/agents")
-    if mcp:
+    if mcp and which("codex"):
         install_mcp(root / ".codex/config.toml")
         ignore = root / ".gitignore"
         content = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
