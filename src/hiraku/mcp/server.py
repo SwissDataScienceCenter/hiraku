@@ -1,0 +1,75 @@
+"""Local MCP stdio server for a single Hiraku project."""
+
+from __future__ import annotations
+
+import importlib.metadata
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import (
+    ResourceError,
+    ToolError,
+    UnexpectedResourceError,
+    UnexpectedToolError,
+)
+from pydantic import ValidationError as PydanticValidationError
+
+from ..errors import HirakuError
+from ..project import Project
+from .prompts import register_prompts
+from .resources import register_resources
+from .tools import register_tools, register_workflow_tools
+
+INSTRUCTIONS = """\
+Hiraku manages records, tracked runs, jobs, and workflows.
+Records are stored in a local project vault as markdown files with a YAML front matter.
+It allows to run, submit, monitor, and manage jobs.
+It also includes workflows.
+"""
+
+
+class ProjectMCP(MCPServer):
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Any = None
+    ) -> Any:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as exc:
+            # The SDK hides unexpected messages; Hiraku's validation errors
+            # tell the agent how to correct its call.
+            cause = exc.__cause__
+            if isinstance(cause, HirakuError | PydanticValidationError):
+                raise ToolError(str(cause)) from cause
+            raise
+
+    async def read_resource(self, uri: Any, context: Any = None) -> Any:
+        try:
+            contents = await super().read_resource(uri, context)
+        except UnexpectedResourceError as exc:
+            # As for tools, keep the reason a Hiraku resource is unavailable.
+            if isinstance(exc.__cause__, HirakuError):
+                raise ResourceError(str(exc.__cause__)) from exc.__cause__
+            raise
+        return contents
+
+
+def create_server(project: Project | None = None) -> ProjectMCP:
+    """Create a stdio-capable server bound to a discovered or supplied project.
+
+    The MCP SDK is a regular Hiraku dependency. Resources are read afresh on
+    each request so external edits and tool mutations remain visible.
+    """
+    project = project or Project.discover()
+
+    server = ProjectMCP(
+        name="Hiraku",
+        title="Hiraku MCP Server",
+        description="Local MCP stdio server for a single Hiraku project.",
+        instructions=INSTRUCTIONS,
+        version=importlib.metadata.version("hiraku"),
+    )
+    register_tools(server, project)
+    register_workflow_tools(server, project)
+    register_resources(server, project)
+    register_prompts(server, project)
+    return server
