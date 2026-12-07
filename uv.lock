@@ -1261,6 +1261,7 @@ dependencies = [
     { name = "python-frontmatter" },
     { name = "pyyaml" },
     { name = "rich" },
+    { name = "tomlkit" },
 ]
 
 [package.optional-dependencies]
