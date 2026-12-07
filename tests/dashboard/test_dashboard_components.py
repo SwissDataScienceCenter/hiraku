@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+
+import pandas as pd
 import pytest
 
 pytest.importorskip("marimo")
@@ -431,3 +434,47 @@ def test_performance_plot_renders_both_axis_modes(x_metric) -> None:
     assert (
         "Run number (execution order)" if x_metric is None else "accuracy (maximize)"
     ) in content
+
+
+def _node(id_: str, x: float, y: int, state: str, **fields: object) -> dict:
+    node = {"id": id_, "x": x, "y": y, "state": state, "summary": "", "commit": ""}
+    return {**node, **fields}
+
+
+def test_research_tree_chart_is_clickable_and_empty_without_nodes() -> None:
+    nodes = pd.DataFrame(
+        [
+            _node("t", 0.5, 0, "task"),
+            _node("a", 0.0, 1, "running", summary="A"),
+            _node("b", 1.0, 1, "supports", summary="B"),
+        ]
+    )
+    edges = pd.DataFrame(
+        [
+            {"x": 0.5, "y": 0, "x2": 0.0, "y2": 1},
+            {"x": 0.5, "y": 0, "x2": 1.0, "y2": 1},
+        ]
+    )
+
+    chart = hc.research_tree(nodes, edges)
+
+    assert chart is not None
+    assert chart.selections == {}
+    assert hc.research_tree(nodes.iloc[0:0], edges.iloc[0:0]) is None
+
+
+def test_research_tree_chart_rings_disputed_experiments() -> None:
+    nodes = pd.DataFrame(
+        [
+            _node("t", 0.0, 0, "task", disputed=False, note="Acceptance: accept"),
+            _node("a", 0.0, 1, "needs researcher", summary="A", disputed=True, note=""),
+        ]
+    )
+    edges = pd.DataFrame([{"x": 0.0, "y": 0, "x2": 0.0, "y2": 1}])
+
+    chart = hc.research_tree(nodes, edges)
+
+    assert chart is not None
+    spec = chart._chart.to_dict()
+    assert "disputed" in json.dumps(spec)
+    assert "needs researcher" in json.dumps(spec)
