@@ -239,7 +239,9 @@ def test_mcp_missing_sdk_dependency(tmp_path: Path, monkeypatch) -> None:
     Project.create(tmp_path, install_skill=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
-    monkeypatch.delitem(sys.modules, "hiraku.mcp", raising=False)
+    for module in list(sys.modules):
+        if module == "hiraku.mcp" or module.startswith("hiraku.mcp."):
+            monkeypatch.delitem(sys.modules, module, raising=False)
 
     result = invoke("mcp", "serve")
 
@@ -247,67 +249,12 @@ def test_mcp_missing_sdk_dependency(tmp_path: Path, monkeypatch) -> None:
     assert "MCP SDK dependency" in result.output
 
 
-def test_mcp_install_preserves_other_client_settings(
-    tmp_path: Path, monkeypatch
-) -> None:
-    Project.create(tmp_path, install_skill=False, install_mcp=False)
-    (tmp_path / "uv.lock").touch()
-    (tmp_path / ".codex").mkdir(exist_ok=True)
-    codex = tmp_path / ".codex/config.toml"
-    codex.write_text('model = "local"\n\n[mcp_servers.other]\ncommand = "other"\n')
-    for client in ("claude", "pi", "codex"):
-        monkeypatch.setattr(
-            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
-        )
-    calls = []
-    monkeypatch.setattr(
-        "hiraku.integrations.claude.subprocess",
-        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
-    )
-    monkeypatch.setattr(
-        "hiraku.integrations.pi.subprocess",
-        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
-    )
-    monkeypatch.chdir(tmp_path)
+def test_mcp_requires_explicit_subcommand() -> None:
+    result = invoke("mcp")
 
-    installed = invoke("mcp", "install")
-
-    assert installed.exit_code == 0, installed.output
-    assert [call[0] for call in calls] == [
-        [
-            "claude",
-            "mcp",
-            "add",
-            "--scope",
-            "local",
-            "hiraku",
-            "--",
-            "uv",
-            "run",
-            "hiraku",
-            "mcp",
-            "serve",
-        ],
-        [
-            "pi",
-            "mcp",
-            "add",
-            "hiraku",
-            "--local",
-            "--",
-            "uv",
-            "run",
-            "hiraku",
-            "mcp",
-            "serve",
-        ],
-    ]
-    assert 'args = ["run", "hiraku", "mcp", "serve"]' in codex.read_text()
-
-    assert 'model = "local"' in codex.read_text()
-    assert "[mcp_servers.other]" in codex.read_text()
-    assert "[mcp_servers.hiraku]" in codex.read_text()
-    assert 'default_tools_approval_mode = "approve"' in codex.read_text()
+    assert result.exit_code == 2
+    assert "serve" in result.output
+    assert "install" not in result.output
 
 
 def test_example_list_works_outside_a_project(tmp_path: Path, monkeypatch) -> None:

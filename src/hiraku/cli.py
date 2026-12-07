@@ -237,38 +237,18 @@ def main(ctx: click.Context) -> None:
     ctx.ensure_object(CLIContext)
 
 
-def _serve_mcp() -> None:
-    """Serve the Hiraku project discovered from the current directory over stdio."""
-    try:
-        from .mcp import create_server
-
-        server = create_server(Project.discover())
-    except ModuleNotFoundError as exc:
-        if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
-            raise click.ClickException(
-                "MCP support requires the MCP SDK dependency to be installed"
-            ) from exc
-        raise
-    server.run(transport="stdio")
-
-
 @main.group("mcp")
 def mcp_group() -> None:
-    """Install, remove, or serve the Hiraku MCP server."""
+    """Serve the Hiraku MCP server."""
 
 
 @mcp_group.command("serve")
 def mcp_serve_command() -> None:
     """Serve the Hiraku project discovered from the current directory over stdio."""
-    _serve_mcp()
+    from .mcp import create_server
 
-
-@mcp_group.command("install")
-def mcp_install_command() -> None:
-    """Install the Hiraku MCP server in supported client configurations."""
-    project = Project.discover()
-    project.install_mcp()
-    click.echo(f"Installed Hiraku MCP server for {project.root}")
+    server = create_server(Project.discover())
+    server.run(transport="stdio")
 
 
 @main.command("init")
