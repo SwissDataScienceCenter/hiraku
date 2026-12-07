@@ -147,7 +147,11 @@ def test_init_without_repository_or_at_nested_directory(tmp_path: Path) -> None:
     assert config.root == nested
 
 
-def test_init_discovery_resources_and_skill_opt_out(tmp_path: Path) -> None:
+def test_init_discovery_resources_and_skill_opt_out(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
     root = tmp_path / "project"
     config = Project.create(root, install_mcp=False)
     nested = root / "src" / "module.py"
@@ -191,7 +195,14 @@ def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
         assert actual == expected
 
 
-def test_init_installs_native_subagents_for_supported_clients(tmp_path: Path) -> None:
+def test_init_installs_native_subagents_for_supported_clients(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
+    monkeypatch.setattr("hiraku.integrations.pi.which", lambda _: None)
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
     project = Project.create(tmp_path, install_mcp=False)
     sources = Path(str(files("hiraku.resources").joinpath("agents")))
     destinations = []
