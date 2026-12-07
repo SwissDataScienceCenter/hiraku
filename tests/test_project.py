@@ -172,10 +172,9 @@ def test_init_preserves_hook_configuration_without_inspecting_it(tmp_path, conte
     path = tmp_path / ".claude/settings.json"
     path.parent.mkdir()
     path.write_text(content)
-    Project.create(tmp_path, install_skill=False)
+    Project.create(tmp_path, install_skill=False, install_mcp=False)
     assert path.read_text() == content
     assert (tmp_path / "hiraku.yml").is_file()
-    assert (tmp_path / ".mcp.json").is_file()
 
 
 def _git(path: Path, *arguments: str) -> None:
@@ -196,9 +195,13 @@ def test_init_without_repository_or_at_nested_directory(tmp_path: Path) -> None:
     assert config.root == nested
 
 
-def test_init_discovery_resources_and_skill_opt_out(tmp_path: Path) -> None:
+def test_init_discovery_resources_and_skill_opt_out(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
     root = tmp_path / "project"
-    config = Project.create(root)
+    config = Project.create(root, install_mcp=False)
     nested = root / "src" / "module.py"
     nested.parent.mkdir()
     nested.write_text("")
@@ -225,7 +228,7 @@ def test_init_discovery_resources_and_skill_opt_out(tmp_path: Path) -> None:
     )
 
     without_skill = tmp_path / "without-skill"
-    Project.create(without_skill, install_skill=False)
+    Project.create(without_skill, install_skill=False, install_mcp=False)
     assert not (without_skill / ".agents").exists()
     assert not (without_skill / ".claude/skills").exists()
     assert not (without_skill / ".claude/settings.json").exists()
@@ -236,8 +239,10 @@ def test_init_discovery_resources_and_skill_opt_out(tmp_path: Path) -> None:
         Project.discover(tmp_path / "missing")
 
 
-def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
-    Project.create(tmp_path)
+def test_init_installs_all_included_skill_files(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
+    Project.create(tmp_path, install_mcp=False)
     source = Path(str(files("hiraku.resources").joinpath("skills")))
     expected = {
         path.relative_to(source): path.read_bytes()
@@ -255,7 +260,14 @@ def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
         assert actual == expected
 
 
-def test_init_installs_native_subagents_for_supported_clients(tmp_path: Path) -> None:
+def test_init_installs_native_subagents_for_supported_clients(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
+    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
+    monkeypatch.setattr("hiraku.integrations.pi.which", lambda _: None)
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
     project = Project.create(tmp_path, install_mcp=False)
     sources = Path(str(files("hiraku.resources").joinpath("agents")))
     destinations = []
@@ -470,34 +482,6 @@ def test_mcp_install_skips_missing_clients(
     assert not (tmp_path / ".codex/config.toml").exists()
 
 
-def test_json_mcp_merge_preserves_user_fields_and_updates_hiraku(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / ".mcp.json"
-    path.write_text(
-        json.dumps(
-            {
-                "other": "kept",
-                "mcpServers": {
-                    "hiraku": {"command": "custom", "env": {"TOKEN": "x"}},
-                    "other": {"command": "other"},
-                },
-            }
-        )
-    )
-
-    Project(tmp_path).install_mcp(install_codex=False, install_pi=False)
-
-    config = json.loads(path.read_text())
-    assert config["other"] == "kept"
-    assert config["mcpServers"]["other"] == {"command": "other"}
-    assert config["mcpServers"]["hiraku"] == {
-        "command": "hiraku",
-        "args": ["mcp", "serve"],
-        "env": {"TOKEN": "x"},
-    }
-
-
 def test_install_mcp_preserves_codex_toml_comments(tmp_path: Path) -> None:
     path = tmp_path / ".codex/config.toml"
     path.parent.mkdir()
@@ -512,7 +496,6 @@ def test_install_mcp_preserves_codex_toml_comments(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("relative", "content", "codex"),
     [
-        (".mcp.json", "not json", False),
         (".codex/config.toml", "invalid = [", True),
     ],
 )

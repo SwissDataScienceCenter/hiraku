@@ -308,24 +308,61 @@ def test_mcp_install_preserves_other_client_settings(
     (tmp_path / ".codex").mkdir(exist_ok=True)
     codex = tmp_path / ".codex/config.toml"
     codex.write_text('model = "local"\n\n[mcp_servers.other]\ncommand = "other"\n')
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    calls = []
+    monkeypatch.setattr(
+        "hiraku.integrations.claude.subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
+    )
+    monkeypatch.setattr(
+        "hiraku.integrations.pi.subprocess",
+        SimpleNamespace(run=lambda *args, **kwargs: calls.append(args)),
+    )
     monkeypatch.chdir(tmp_path)
 
     installed = invoke("mcp", "install")
 
     assert installed.exit_code == 0, installed.output
-    server = json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"]["hiraku"]
-    assert server == {"command": "uv", "args": ["run", "hiraku", "mcp", "serve"]}
-    assert '"hiraku"' in (tmp_path / ".pi/mcp.json").read_text()
+    assert json.loads((tmp_path / ".mcp.json").read_text()) == {
+        "mcpServers": {"other": {"command": "other"}}
+    }
+    assert json.loads((tmp_path / ".pi/mcp.json").read_text()) == {
+        "mcpServers": {"other": {"command": "other"}}
+    }
+    assert [call[0] for call in calls] == [
+        [
+            "claude",
+            "mcp",
+            "add",
+            "--scope",
+            "local",
+            "hiraku",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+        [
+            "pi",
+            "mcp",
+            "add",
+            "hiraku",
+            "--local",
+            "--",
+            "uv",
+            "run",
+            "hiraku",
+            "mcp",
+            "serve",
+        ],
+    ]
     assert 'args = ["run", "hiraku", "mcp", "serve"]' in codex.read_text()
 
-    assert json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"] == {
-        "other": {"command": "other"},
-        "hiraku": server,
-    }
-    assert json.loads((tmp_path / ".pi/mcp.json").read_text())["mcpServers"] == {
-        "other": {"command": "other"},
-        "hiraku": server,
-    }
     assert 'model = "local"' in codex.read_text()
     assert "[mcp_servers.other]" in codex.read_text()
     assert "[mcp_servers.hiraku]" in codex.read_text()
@@ -347,6 +384,13 @@ def test_example_list_works_outside_a_project(tmp_path: Path, monkeypatch) -> No
 def test_init_and_example_create_accept_destination(
     tmp_path: Path, monkeypatch
 ) -> None:
+    for client in ("claude", "pi", "codex"):
+        monkeypatch.setattr(
+            f"hiraku.integrations.{client}.which", lambda _: "/fake/client"
+        )
+    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
+    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
+    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
     monkeypatch.chdir(tmp_path)
 
     plain = invoke("init", "research")
@@ -366,8 +410,6 @@ def test_init_and_example_create_accept_destination(
     for path in (
         ".agents/skills/hiraku/SKILL.md",
         ".claude/skills/hiraku/SKILL.md",
-        ".mcp.json",
-        ".pi/mcp.json",
         ".codex/config.toml",
     ):
         assert (tmp_path / "demo" / path).read_bytes() == (
