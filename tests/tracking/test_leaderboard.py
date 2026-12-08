@@ -4,7 +4,20 @@ import pytest
 
 from hiraku.errors import BackendError, ValidationError
 from hiraku.project import Project
-from hiraku.tracking import CSVBackend, Leaderboard, MLflowBackend, WandbBackend
+from hiraku.tracking import CSVBackend, Leaderboard, MLflowBackend, Run, WandbBackend
+
+
+def test_run_json_serialization_supports_read_only_mappings() -> None:
+    run = Run(
+        id="run-1",
+        metrics={"accuracy": 0.9},
+        params={"seed": "42"},
+        raw={"state": "finished"},
+    )
+
+    assert run.model_dump(mode="json")["metrics"] == {"accuracy": 0.9}
+    assert run.model_dump(mode="json")["params"] == {"seed": "42"}
+    assert run.model_dump(mode="json")["raw"] == {"state": "finished"}
 
 
 def test_source_attribution(tmp_path):

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -18,7 +20,7 @@ from .integrations import install as install_integrations
 from .io import atomic_write, dump_yaml, load_yaml_mapping
 
 if TYPE_CHECKING:
-    from .record import Vault
+    from .storage import RecordStore
 
 
 def _resolve_managed_directory(root: Path, value: str) -> Path:
@@ -60,6 +62,11 @@ class Project(BaseModel):
         exclude=True,
         frozen=True,
     )
+    storage_backend: Literal["filesystem", "studio"] = Field(
+        default="filesystem", alias="storage"
+    )
+    studio_api_url: str | None = None
+    studio_project_id: str | None = None
 
     def __init__(self, root: Path | str, **data: Any) -> None:
         """Create a project model from its root and persisted settings.
@@ -80,6 +87,20 @@ class Project(BaseModel):
     def validate_hiraku_dir(self) -> Project:
         """Validate relative managed paths while allowing absolute locations."""
         _resolve_managed_directory(self.root, self.hiraku_dir_name)
+        return self
+
+    @model_validator(mode="after")
+    def validate_storage_settings(self) -> Project:
+        if self.storage_backend == "studio" and not (
+            self.studio_api_url and self.studio_project_id
+        ):
+            raise ValueError(
+                "Studio storage requires studio_api_url and studio_project_id"
+            )
+        if self.studio_api_url is not None:
+            parsed = urlsplit(self.studio_api_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                raise ValueError("studio_api_url must be an absolute HTTP(S) URL")
         return self
 
     @classmethod
@@ -151,8 +172,21 @@ class Project(BaseModel):
         return self.hiraku_dir / "records"
 
     @property
-    def vault(self) -> Vault:
-        """Return this project's filesystem-backed record collection."""
+    def vault(self) -> RecordStore:
+        """Return the configured filesystem or Studio-backed record collection."""
+        if self.storage_backend == "studio":
+            token = os.environ.get("HIRAKU_STUDIO_RUNNER_TOKEN")
+            if not token:
+                raise ValidationError(
+                    "HIRAKU_STUDIO_RUNNER_TOKEN is required for collaborative storage"
+                )
+            from .studio.remote import RemoteVault
+
+            return RemoteVault(
+                self.studio_api_url or "",
+                self.studio_project_id or "",
+                token,
+            )
         from .record import Vault
 
         return Vault(root=self.records_dir)
@@ -184,9 +218,18 @@ class Project(BaseModel):
 
     def to_dict(self) -> dict[str, Any]:
         """Return the persisted project settings."""
-        return {
+        data = {
             "hiraku_dir": self.hiraku_dir_name,
         }
+        if self.storage_backend == "studio":
+            data.update(
+                {
+                    "storage": self.storage_backend,
+                    "studio_api_url": self.studio_api_url,
+                    "studio_project_id": self.studio_project_id,
+                }
+            )
+        return data
 
     def save(self) -> None:
         """Atomically save the project's settings to its root-level ``hiraku.yml``.

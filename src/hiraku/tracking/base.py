@@ -16,6 +16,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationInfo,
+    field_serializer,
     field_validator,
 )
 
@@ -67,6 +68,10 @@ class Run(BaseModel):
     @classmethod
     def snapshot_mapping(cls, value: Mapping[str, Any]) -> Mapping[str, Any]:
         return MappingProxyType(dict(value))
+
+    @field_serializer("metrics", "params", "raw")
+    def serialize_mappings(self, value: Mapping[str, Any]) -> dict[str, Any]:
+        return dict(value)
 
     @field_validator("timestamp")
     @classmethod
