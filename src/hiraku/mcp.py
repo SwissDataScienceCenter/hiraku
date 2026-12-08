@@ -8,7 +8,9 @@ import logging
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import unquote
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote
+from urllib.request import Request, urlopen
 
 from mcp.server.mcpserver import Elicit, ElicitationResult, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import (
@@ -53,6 +55,9 @@ job_status or job_list when execution state is needed. Use workflow_start,
 workflow_status, and workflow_resume
 to operate a workflow. When an interrupt requests approval, workflow_approval opens
 a structured MCP elicitation and waits for the user's answer.
+In a Hiraku Studio chat, prefer native ACP subagents for same-agent parallel
+research. Use agent_session_spawn when a task needs another agent, direct
+steering, independent persistence, or its own Hiraku MCP access.
 """
 
 
@@ -109,7 +114,51 @@ def create_server(project: Project | None = None) -> ProjectMCP:
     )
     register_tools(server, project)
     register_workflow_tools(server, project)
+    register_studio_tools(server)
     return server
+
+
+def register_studio_tools(server: MCPServer) -> None:
+    """Expose independently managed agent sessions inside a Studio chat."""
+    api_url = os.environ.get("HIRAKU_STUDIO_API_URL")
+    token = os.environ.get("HIRAKU_STUDIO_RUNNER_TOKEN")
+    session_id = os.environ.get("HIRAKU_STUDIO_SESSION_ID")
+    if not (api_url and token and session_id):
+        return
+
+    @server.tool(
+        title="Delegate research to an agent",
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+    )
+    def agent_session_spawn(
+        agent: Annotated[str, Field(description="codex or claude")],
+        task: Annotated[str, Field(description="The independent research task")],
+    ) -> dict[str, str]:
+        """Start a private child agent session in the current research chat."""
+        payload = json.dumps({"agent": agent, "task": task}).encode()
+        request = Request(
+            f"{api_url.rstrip('/')}/api/v1/runner/sessions/"
+            f"{quote(session_id, safe='')}/children",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=20) as response:
+                return json.loads(response.read())
+        except HTTPError as exc:
+            detail = exc.read().decode(errors="replace")
+            raise ToolError(detail or "Could not start child agent session") from exc
+        except URLError as exc:
+            raise ToolError(f"Studio API unavailable: {exc.reason}") from exc
 
 
 def register_tools(server: MCPServer, project: Project) -> None:

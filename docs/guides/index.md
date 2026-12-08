@@ -19,3 +19,4 @@ Other guides:
 
 - [Tracking backends](tracking-csv.md): CSV, MLflow, and Weights & Biases.
 - [Dashboard](dashboard.md): browse records and results in a browser.
+- [Studio](studio.md): collaborate through a control plane and local runners.

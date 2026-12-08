@@ -89,6 +89,49 @@ def test_registration_exposes_described_tools(tmp_path: Path, monkeypatch) -> No
     asyncio.run(exercise())
 
 
+def test_studio_session_can_spawn_child_through_mcp(
+    tmp_path: Path, monkeypatch
+) -> None:
+    project = Project.create(tmp_path, install_skill=False)
+    monkeypatch.setenv("HIRAKU_STUDIO_API_URL", "https://studio.example")
+    monkeypatch.setenv("HIRAKU_STUDIO_RUNNER_TOKEN", "runner-secret")
+    monkeypatch.setenv("HIRAKU_STUDIO_SESSION_ID", "parent-session")
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def read(self) -> bytes:
+            return b'{"id":"child-session","status":"queued"}'
+
+    requests = []
+
+    def fake_urlopen(request, timeout):
+        requests.append((request, timeout))
+        return Response()
+
+    monkeypatch.setattr("hiraku.mcp.urlopen", fake_urlopen)
+    server = create_server(project)
+
+    async def exercise() -> None:
+        tools = {tool.name for tool in await server.list_tools()}
+        assert "agent_session_spawn" in tools
+        result = await server.call_tool(
+            "agent_session_spawn",
+            {"agent": "claude", "task": "Review relevant literature"},
+        )
+        assert result.structured_content == {"id": "child-session", "status": "queued"}
+
+    asyncio.run(exercise())
+    request, timeout = requests[0]
+    assert request.full_url.endswith("/api/v1/runner/sessions/parent-session/children")
+    assert request.get_header("Authorization") == "Bearer runner-secret"
+    assert timeout == 20
+
+
 def test_tools_and_validation(tmp_path: Path, monkeypatch) -> None:
     config = Project.create(tmp_path)
     server = create_server(config)

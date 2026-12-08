@@ -33,6 +33,8 @@ dependencies = [
 
 [project.scripts]
 hiraku = "hiraku.cli:main"
+hiraku-studio = "hiraku.studio.cli:main"
+hiraku-runner = "hiraku.studio.runner:main"
 
 [project.entry-points."marimo_studio.view_provider"]
 html = "hiraku.dashboard.provider:provider"
@@ -46,6 +48,13 @@ dashboard = [
     "marimo-studio==0.4.1",
     "pandas>=2.2.2",
     "pyarrow>=21",
+]
+studio = [
+    "agent-client-protocol>=1.0",
+    "fastapi>=0.110",
+    "psycopg[binary]>=3.1",
+    "sqlalchemy>=2.0",
+    "uvicorn[standard]>=0.27",
 ]
 
 [dependency-groups]
@@ -92,6 +101,9 @@ extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Header", "fastapi.Query"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
