@@ -257,6 +257,7 @@ def record_details(
             runs=_runs,
             open_run_id=selected_run["run"] if selected_run is not None else None,
             show_id=False,
+            records_url=os.environ.get("HIRAKU_DASHBOARD_RECORDS_URL", ""),
         )
     mo.vstack([_heading, _details])
     return

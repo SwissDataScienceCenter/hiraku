@@ -257,6 +257,25 @@ class Vault:
         data, markdown = self._parse_markdown(target)
         return Record.model_validate({**data, "id": record_id, "markdown": markdown})
 
+    def published_file(self, relative_path: str) -> Path:
+        """Resolve a visible, regular file within the records directory."""
+        parts = relative_path.split("/")
+        if "\\" in relative_path or any(
+            not part or part.startswith(".") for part in parts
+        ):
+            raise RecordNotFoundError(relative_path)
+        try:
+            root = self.root.resolve(strict=True)
+            path = root.joinpath(*parts).resolve(strict=True)
+            relative = path.relative_to(root)
+            if not path.is_file() or any(
+                part.startswith(".") for part in relative.parts
+            ):
+                raise RecordNotFoundError(relative_path)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RecordNotFoundError(relative_path) from exc
+        return path
+
     def create(self, id: str, **fields: Any) -> Record:
         """Validate and save a new record at ``id``.
 

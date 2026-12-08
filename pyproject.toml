@@ -34,8 +34,9 @@ dependencies = [
 [project.scripts]
 hiraku = "hiraku.cli:main"
 
+# Keep the hiraku/html name working for existing dashboards by aliasing Vanilla.
 [project.entry-points."marimo_studio.view_provider"]
-html = "hiraku.dashboard.provider:provider"
+html = "marimo_studio.view_providers._builtin.vanilla:provider"
 
 [project.optional-dependencies]
 mlflow = ["mlflow-skinny==3.16.0"]
