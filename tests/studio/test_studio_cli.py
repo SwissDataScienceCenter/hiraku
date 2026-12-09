@@ -1,77 +1,46 @@
+import subprocess
+from contextlib import nullcontext
+
 from click.testing import CliRunner
 
-from hiraku.project import Project
-from hiraku.record import Record, Vault
-from hiraku.studio.cli import main
+from hiraku.cli import main
 
 
-def test_connect_imports_local_records_and_configures_studio_storage(
-    tmp_path, monkeypatch
-) -> None:
-    project = Project.create(tmp_path, install_skill=False, install_mcp=False)
-    project.vault.create(
-        "methods/baseline",
-        type="method",
-        title="Baseline",
-        markdown="# Baseline protocol",
-    )
-    project.vault.create(
-        "findings/existing",
-        type="finding",
-        title="Local copy",
-        markdown="local version",
-    )
-    Vault(root=project.hiraku_dir / "recors").create(
-        "notes/from-legacy-folder",
-        type="note",
-        title="Legacy folder record",
-        markdown="still import this",
-    )
-    existing = Record(
-        id="findings/existing",
-        type="finding",
-        title="Studio copy",
-        markdown="Studio version",
-    )
-    saved = []
+def test_hiraku_exposes_studio_command() -> None:
+    result = CliRunner().invoke(main, ["--help"])
+    assert result.exit_code == 0
+    assert "studio" in result.output
+    assert "hiraku-studio" not in result.output
+    assert "init-db" not in result.output
+    assert "connect" not in result.output
 
-    class RemoteVaultStub:
-        def __init__(self, api_url, project_id, token):
-            assert (api_url, project_id, token) == (
-                "http://localhost:5173",
-                "digits",
-                "runner-token",
-            )
 
-        def list(self):
-            return [existing]
+def test_serve_starts_without_a_project(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HIRAKU_STUDIO_PROJECT_PATH", str(tmp_path))
+    monkeypatch.setenv("HIRAKU_STUDIO_LOCAL_RUNNER", "false")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr("webbrowser.open", lambda _: True)
+    calls = []
 
-        def save(self, record):
-            saved.append(record)
+    class Process:
+        def poll(self):
+            return None
 
-    monkeypatch.setattr("hiraku.studio.remote.RemoteVault", RemoteVaultStub)
+        def terminate(self):
+            calls.append("terminated")
 
-    result = CliRunner().invoke(
-        main,
-        [
-            "connect",
-            "--project",
-            str(tmp_path),
-            "--api-url",
-            "http://localhost:5173",
-            "--project-id",
-            "digits",
-        ],
-        input="runner-token\n",
-    )
+        def wait(self, timeout=None):
+            return 0
 
+    def popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return Process()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    result = CliRunner().invoke(main, ["studio"])
     assert result.exit_code == 0, result.output
-    connected = Project.discover(tmp_path)
-    assert connected.storage_backend == "studio"
-    assert connected.studio_api_url == "http://localhost:5173"
-    assert connected.studio_project_id == "digits"
-    assert [(record.id, str(record.markdown)) for record in saved] == [
-        ("methods/baseline", "# Baseline protocol"),
-        ("notes/from-legacy-folder", "still import this"),
-    ]
-    assert "Imported 2 local records; skipped 1 already in Studio" in result.output
+    assert "HIRAKU_STUDIO_PROJECT_PATH" not in calls[0][1]["env"]
+    assert calls[0][0][3:5] == ["hiraku.studio.api:create_app", "--factory"]
+    assert "http://127.0.0.1:8000" in result.output
+    assert calls[-1] == "terminated"

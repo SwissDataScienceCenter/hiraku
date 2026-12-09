@@ -17,6 +17,7 @@ env/
 build/
 dist/
 site/
+src/hiraku/studio/static/
 *.egg-info/
 .eggs/
 

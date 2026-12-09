@@ -1,68 +1,129 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { createPortal } from 'react-dom'
 import type { ColumnDef } from '@tanstack/react-table'
 import { Command as CommandMenu } from 'cmdk'
 import { motion } from 'motion/react'
-import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip as ChartTooltip, XAxis, YAxis } from 'recharts'
 import { Group, Panel, Separator as ResizeHandle } from 'react-resizable-panels'
 import { useLocation, useNavigate } from 'react-router'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
-  ActionBarPrimitive, AuiIf, AssistantRuntimeProvider, ComposerPrimitive,
-  ErrorPrimitive, MessagePrimitive, ThreadPrimitive, useExternalStoreRuntime,
+  ActionBarMorePrimitive, AuiIf, AssistantRuntimeProvider, AttachmentPrimitive, ComposerPrimitive,
+  ActionBarPrimitive, MessagePrimitive, ThreadListItemPrimitive, ThreadListPrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
+  CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
   type AppendMessage, type ThreadMessageLike,
+  type TextMessagePartComponent,
+  type ToolCallMessagePart,
+  type TriggerAdapter, type TriggerItem,
+  type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
 import {
-  Activity, ArrowDown, ArrowUpDown, ArrowUpRight, Atom, BookOpen, Check, ChevronDown, CircleStop,
-  ChevronRight, CircleHelp, Command, Cpu, Moon,
-  FlaskConical, FolderKanban, Layers3, LoaderCircle, LogOut,
-  Menu, MoreHorizontal, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, Send, Settings2, ShieldCheck, Workflow,
-  Download, Sparkles, Sun, TerminalSquare, Trash2, Users, X,
+  Activity, ArrowDown, ArrowUpDown, ArrowUpRight, Atom, BookOpen, Check, ChevronsUpDown, CircleCheck, CircleStop, Copy, FileText, Folder, FolderPlus, Settings,
+  ChevronDown, ChevronRight, CircleHelp, Cpu, Moon,
+  FlaskConical, Layers3, LoaderCircle, Bot, Database, Server, KeyRound,
+  Menu, MoreHorizontal, Network, Paperclip, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Send, ShieldCheck,
+  Sparkles, Sun, TerminalSquare, Trash2, Wrench, X,
 } from 'lucide-react'
 import DataTable from '@/components/DataTable'
 import PageHeading from '@/components/PageHeading'
 import SessionStatus from '@/components/SessionStatus'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader,
   DialogTitle, DialogTrigger,
 } from '@/components/ui/dialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Separator } from '@/components/ui/separator'
+import { Tooltip as AppTooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import modelIcon from '@/lib/model-icon'
+import { agentName } from '@/lib/agent-name'
+import 'katex/dist/katex.min.css'
+
+const StreamdownSyntaxHighlighter = (props: Record<string, unknown>) =>
+  <SyntaxHighlighter {...props as ComponentProps<typeof SyntaxHighlighter>} />
+
+const StreamdownTextPrimitive = lazy(async () => {
+  const [
+    { StreamdownTextPrimitive, normalizeMathDelimiters },
+    { code }, { math }, { mermaid },
+  ] = await Promise.all([
+    import('@assistant-ui/react-streamdown'),
+    import('@streamdown/code'),
+    import('@streamdown/math'),
+    import('@streamdown/mermaid'),
+  ])
+  return {
+    default: function ScientificMarkdown() {
+      return <StreamdownTextPrimitive plugins={{ code, math, mermaid }} components={{ SyntaxHighlighter: StreamdownSyntaxHighlighter }} shikiTheme={['github-light', 'github-dark']} preprocess={normalizeMathDelimiters} caret="block" />
+    },
+  }
+})
+import { StreamingText } from '../@/components/assistant-ui/elements/streaming-text'
+import { TypingIndicator } from '../@/components/assistant-ui/elements/typing-indicator'
+import { ErrorState } from '../@/components/assistant-ui/elements/error-state'
+import { AgentPlan } from '../@/components/assistant-ui/elements/agent-plan'
+import { ToolTimeline } from '../@/components/assistant-ui/elements/tool-timeline'
+import { ToolGroup } from '../@/components/assistant-ui/elements/tool-group.aui'
+import { ComposerBar, ComposerContext } from '../@/components/assistant-ui/elements/composer'
+import { SyntaxHighlighter } from '../@/components/assistant-ui/elements/shiki-highlighter.aui'
+import { ConversationMapAui } from '../@/components/assistant-ui/elements/conversation-map.aui'
+import { ApprovalCard } from '../@/components/assistant-ui/elements/approval-card'
+import { ElicitationForm, type ElicitationField } from '../@/components/assistant-ui/elements/elicitation-form'
 import { useTheme, type ThemeChoice } from '@/lib/theme'
 import MarkdownContent from '@/components/MarkdownContent'
 import RecordDetailPage from '@/pages/RecordDetailPage'
 import ChatCreatePage from '@/pages/ChatCreatePage'
 import ChatSessionPage from '@/pages/ChatSessionPage'
-import ChatsPage from '@/pages/ChatsPage'
-import type { RecordItem, ResearchChat, Runner, Session } from '@/types/studio'
+import SessionInspectorContext from '@/pages/SessionInspectorContext'
+import {
+  ModelSelectorContent, ModelSelectorEffortButton, ModelSelectorList, ModelSelectorRoot, ModelSelectorSearch,
+  ModelSelectorTrigger, ModelSelectorValue,
+} from '../@/components/assistant-ui/elements/model-selector'
+import type { ChatPromptAttachment, LocalRuntime, RecordItem, ResearchChat, Session } from '@/types/studio'
 import './App.css'
 
-type Project = { id: string; name: string; role: string; created_at: string }
+type Project = { id: string; name: string; path: string; role: string; created_at: string }
 type JobResult = { logs?: { stdout?: string | null; stderr?: string | null }; error?: string }
 type LeaderboardInfo = { name: string; source_type: 'csv' | 'mlflow' | 'wandb' | 'unknown'; metrics: { name: string; direction?: 'minimize' | 'maximize' }[] | null }
 type LeaderboardRun = Record<string, unknown> & { id: string; url?: string | null; record_id?: string | null; metrics?: Record<string, unknown>; params?: Record<string, unknown>; commit?: string | null; timestamp?: string | null }
 type Job = {
-  id: string; record_id?: string; runner_id: string; executor: string
+  id: string; record_id?: string; executor: string
   command: string[]; state: string; result?: JobResult; updated_at: string
 }
 type StoredChatMessage = { id: string; role: 'user' | 'assistant'; content: string; session_id?: string | null; created_at: string }
+type PromptAttachment = ChatPromptAttachment
 type SessionEvent = {
   id: number; source: string; kind: string; payload: SessionEventPayload
 }
 type SessionContentPart = { type?: string; text?: string; content?: SessionContentPart[] }
 type SessionEventPayload = {
   client_id?: string; message_id?: string; text?: string; messageId?: string; message?: string
+  options?: SessionConfigOption[]
   acp_session_id?: string; sessionId?: string; title?: string; description?: string
+  used?: number; size?: number
   state?: { state?: string; stopReason?: string } | null
   capabilities?: { cancel?: Record<string, unknown> | null } | null
   cwd?: string | null; toolCallId?: string; toolCall?: Record<string, unknown>; status?: string
+  entries?: { content?: string; status?: string }[]
   content?: string | { text?: string } | SessionContentPart[]
-  permission_id?: string; tool_call?: unknown
+  attachments?: PromptAttachment[]
+  permission_id?: string; tool_call?: unknown; elicitation_id?: string; request_id?: string
+  decision?: 'allow' | 'deny'
+  mode?: { requestedSchema?: { properties?: Record<string, { type?: string; title?: string; description?: string; enum?: unknown[]; default?: unknown }>; required?: string[] }; url?: string; [key: string]: unknown }
+  response_data?: Record<string, string | number | boolean | string[]>; action?: 'accept' | 'decline' | 'cancel'
+}
+type SessionConfigChoice = { value: string; name: string }
+type SessionConfigGroup = { group: string; name: string; options: SessionConfigChoice[] }
+type SessionConfigOption = {
+  id: string; name: string; category?: string | null; type?: string
+  currentValue: string; options: (SessionConfigChoice | SessionConfigGroup)[]
+}
+function configChoices(option: SessionConfigOption) {
+  return option.options.flatMap((choice) => 'group' in choice ? choice.options : [choice])
 }
 type NativeSubagent = {
   id: string; title?: string; description?: string; state?: SessionEventPayload['state']
@@ -70,6 +131,95 @@ type NativeSubagent = {
 }
 function isPermissionRequest(event: SessionEvent): event is SessionEvent & { payload: SessionEventPayload & { permission_id: string } } {
   return event.kind === 'permission_request' && typeof event.payload.permission_id === 'string'
+}
+function isElicitationRequest(event: SessionEvent): event is SessionEvent & { payload: SessionEventPayload & { elicitation_id: string; request_id: string } } {
+  return event.kind === 'elicitation_request' && typeof event.payload.elicitation_id === 'string' && typeof event.payload.request_id === 'string'
+}
+function AgentToolCall(part: { toolName: string; argsText: string; args: unknown; result?: unknown; artifact?: unknown; isError?: boolean; status: { type: string } }) {
+  const result = part.result && typeof part.result === 'object' ? part.result as { acpStatus?: string; value?: unknown } : undefined
+  const output = result?.value ?? part.result ?? part.artifact
+  const args = part.args && typeof part.args === 'object' ? part.args as Record<string, unknown> : {}
+  const command = args.command ?? args.cmd
+  const path = args.path ?? args.file_path ?? args.filePath
+  const preview = [command, path, args.query, args.pattern, args.url].find((value) => typeof value === 'string')
+  const status = result?.acpStatus ?? (part.isError ? 'failed' : part.status.type)
+  const normalized = String(status).toLowerCase()
+  const Icon = typeof command === 'string' ? TerminalSquare : typeof path === 'string' ? FileText : /job|submit|scientific/i.test(part.toolName) ? FlaskConical : /mcp__/i.test(part.toolName) ? Network : Wrench
+  return <details className="assistant-tool-call">
+    <summary>
+      <span className="assistant-tool-call-icon"><Icon size={14} /></span>
+      <span className="assistant-tool-call-name">{typeof command === 'string' ? 'Run command' : typeof path === 'string' ? /read|list|get/i.test(part.toolName) ? 'Read file' : 'Update file' : part.toolName.replaceAll('_', ' ')}</span>
+      {typeof preview === 'string' && <span className="assistant-tool-call-preview">{preview}</span>}
+      <span className={`assistant-tool-call-status ${normalized.includes('fail') || part.isError ? 'failed' : normalized.includes('complete') || normalized === 'complete' ? 'complete' : 'running'}`} aria-label={normalized.includes('fail') || part.isError ? 'Failed' : normalized.includes('complete') || normalized === 'complete' ? 'Completed' : 'Running'}>{normalized.includes('fail') || part.isError ? <X size={13} /> : normalized.includes('complete') || normalized === 'complete' ? <CircleCheck size={13} /> : <LoaderCircle size={13} className="spin" />}</span>
+      <ChevronDown className="assistant-tool-call-chevron" size={14} />
+    </summary>
+    <div className="assistant-tool-call-content">
+      <strong>Input</strong><pre>{part.argsText || JSON.stringify(part.args, null, 2)}</pre>
+      {output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
+    </div>
+  </details>
+}
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+class PdfAttachmentAdapter implements AttachmentAdapter {
+  accept = 'application/pdf'
+
+  async add({ file }: { file: File }): Promise<PendingAttachment> {
+    return { id: crypto.randomUUID(), type: 'document', name: file.name, contentType: file.type || this.accept, file, status: { type: 'requires-action', reason: 'composer-send' } }
+  }
+
+  async send(attachment: PendingAttachment, options?: { signal?: AbortSignal }): Promise<CompleteAttachment> {
+    if (options?.signal?.aborted) throw options.signal.reason
+    const bytes = new Uint8Array(await attachment.file.arrayBuffer())
+    let binary = ''
+    for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+    return { ...attachment, status: { type: 'complete' }, content: [{ type: 'file', filename: attachment.name, data: btoa(binary), mimeType: this.accept }] }
+  }
+
+  async remove(): Promise<void> {}
+}
+function createStudioAttachmentAdapter() {
+  const imageAdapter = new SimpleImageAttachmentAdapter()
+  imageAdapter.accept = 'image/jpeg,image/png,image/gif,image/webp'
+  const adapters = [imageAdapter, new SimpleTextAttachmentAdapter(), new PdfAttachmentAdapter()]
+  const limitedAdapters = adapters.map((adapter): AttachmentAdapter => ({
+    accept: adapter.accept,
+    add({ file }) {
+      if (file.size > MAX_ATTACHMENT_BYTES) throw new Error('Attachments must be 5 MB or smaller')
+      return adapter.add({ file })
+    },
+    send: (attachment, options) => adapter.send(attachment, options),
+    remove: () => adapter.remove(),
+  }))
+  return new CompositeAttachmentAdapter(limitedAdapters)
+}
+function toPromptAttachments(attachments: readonly CompleteAttachment[]): PromptAttachment[] {
+  return attachments.map((attachment) => ({
+    id: attachment.id,
+    name: attachment.name,
+    type: attachment.type as PromptAttachment['type'],
+    content_type: attachment.contentType,
+    content: (attachment.content ?? []).flatMap((part): PromptAttachment['content'] => {
+      if (part.type === 'text') return [{ type: 'text', text: part.text }]
+      if (part.type === 'image') {
+        const match = /^data:([^;,]+);base64,(.+)$/.exec(part.image)
+        if (!match) throw new Error(`Could not read image attachment ${attachment.name}`)
+        return [{ type: 'image', mime_type: match[1], data: match[2] }]
+      }
+      if (part.type === 'file' && part.mimeType === 'application/pdf') return [{ type: 'file', mime_type: part.mimeType, data: part.data }]
+      throw new Error(`Unsupported attachment: ${attachment.name}`)
+    }),
+  }))
+}
+function fromPromptAttachments(attachments: PromptAttachment[] = []) {
+  return attachments.map((attachment) => ({
+    id: attachment.id, name: attachment.name, type: attachment.type, contentType: attachment.content_type,
+    status: { type: 'complete' as const },
+    content: attachment.content.map((part) => part.type === 'text'
+      ? part
+      : part.type === 'image'
+        ? { type: 'image' as const, image: `data:${part.mime_type};base64,${part.data}`, filename: attachment.name }
+        : { type: 'file' as const, data: part.data, mimeType: part.mime_type, filename: attachment.name }),
+  }))
 }
 function nativeSessionIsActive(state?: string | null) {
   return ['queued', 'starting', 'active', 'running', 'working'].includes((state ?? 'working').toLowerCase())
@@ -79,28 +229,31 @@ function contentText(content: SessionEventPayload['content']): string {
   if (Array.isArray(content)) return content.map((part) => part.text ?? contentText(part.content)).join('')
   return content?.text ?? ''
 }
-function AgentToolCall(part: { toolName: string; argsText: string; args: unknown; result?: unknown; isError?: boolean; status: { type: string } }) {
-  const result = part.result && typeof part.result === 'object' ? part.result as { acpStatus?: string; value?: unknown } : undefined
-  const output = result?.value ?? part.result
-  return <details className="assistant-tool-call"><summary><span>{part.toolName}</span><Badge variant="secondary">{result?.acpStatus ?? (part.isError ? 'failed' : part.status.type)}</Badge></summary><div><strong>Input</strong><pre>{part.argsText || JSON.stringify(part.args, null, 2)}</pre>{output != null && <><strong>Output</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}</div></details>
+function planText(payload: SessionEventPayload) {
+  const entries = payload.entries?.flatMap(({ content, status }) => content
+    ? [`- **${status ?? 'pending'}** ${content}`]
+    : []) ?? []
+  return entries.length ? `**Plan**\n\n${entries.join('\n')}` : ''
 }
-type User = { id: string; name: string; email: string }
-type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Leaderboards' | 'Team' | 'Compute' | 'Settings'
+type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Leaderboards' | 'Compute'
 
 function routeFrom(pathname: string) {
-  const match = pathname.match(/^\/p\/([^/]+)\/(records|chats)(?:\/(.*))?$/)
+  const match = pathname.match(/^\/projects\/([^/]+)(?:\/(overview|records|chats|jobs|leaderboards|compute|settings)(?:\/(.*))?)?\/?$/)
   const section = match?.[2]
   const tail = match?.[3]?.split('/').map(decodeURIComponent).join('/') ?? ''
   return {
+    isSettings: section === 'settings',
     projectId: match ? decodeURIComponent(match[1]) : '',
-    section,
+    section: section ?? (match ? 'overview' : undefined),
     recordId: section === 'records' ? tail : '',
     chatId: section === 'chats' && tail !== 'new' ? tail : '',
     isNewChat: section === 'chats' && tail === 'new',
   }
 }
 
-const projectPath = (id: string) => `/p/${encodeURIComponent(id)}`
+const projectPath = (id: string) => `/projects/${encodeURIComponent(id)}`
+const sectionPath = (id: string, section: Section) =>
+  section === 'Overview' ? projectPath(id) : `${projectPath(id)}/${section.toLowerCase()}`
 const recordsPath = (id: string) => `${projectPath(id)}/records`
 const chatsPath = (id: string) => `${projectPath(id)}/chats`
 const recordPath = (projectId: string, recordId: string) =>
@@ -131,29 +284,75 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
-const navGroups: { label: string; items: { section: Section; label: string; icon: typeof Atom }[] }[] = [
+const navGroups: { label: string; items: { section: Section; label: string; icon: typeof Atom; disabled?: boolean }[] }[] = [
   { label: 'Project', items: [
     { section: 'Overview', label: 'Overview', icon: Layers3 },
     { section: 'Records', label: 'Records', icon: BookOpen },
     { section: 'Jobs', label: 'Jobs', icon: TerminalSquare },
-    { section: 'Leaderboards', label: 'Leaderboards', icon: Activity },
+    { section: 'Leaderboards', label: 'Leaderboards', icon: Activity, disabled: true },
   ] },
-  { label: 'Workspace', items: [
-    { section: 'Chats', label: 'My agent sessions', icon: Sparkles },
-  ] },
-  { label: 'Administration', items: [
-    { section: 'Team', label: 'Team', icon: Users },
-    { section: 'Compute', label: 'Compute backends', icon: Cpu },
-    { section: 'Settings', label: 'Settings', icon: Settings2 },
-  ] },
+  { label: 'Chats', items: [] },
 ]
-const commandEntries: { label: string; section: Section; icon: typeof Atom }[] = [
-  ...navGroups.flatMap((group) => group.items),
-]
-
-function initials(name: string) {
-  return name.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+function sessionIndicator(session: Session) {
+  if (session.waiting_for_input) return { tone: 'waiting', label: 'Waiting for input' }
+  if (['queued', 'starting', 'active', 'running', 'cancel_requested'].includes(session.status)) return { tone: 'running', label: session.status.replaceAll('_', ' ') }
+  if (['failed', 'error', 'interrupted'].includes(session.status)) return { tone: 'failed', label: session.status }
+  return { tone: 'idle', label: session.status === 'completed' ? 'Idle' : session.status.replaceAll('_', ' ') }
 }
+
+function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }: { chats: ResearchChat[]; activeChatId: string; activeSessionId?: string; onCreate: () => void; onOpen: (chat: ResearchChat, session: Session) => void }) {
+  const [query, setQuery] = useState('')
+  const shown = useMemo(() => chats.filter((chat) =>
+    `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.task ?? ''}`).join(' ')}`
+      .toLowerCase().includes(query.trim().toLowerCase())), [chats, query])
+  const chatsById = useMemo(() => new Map(shown.map((chat) => [chat.id, chat])), [shown])
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+    messages: [], isRunning: false, convertMessage: (message) => message,
+    onNew: async () => undefined, onCancel: async () => undefined,
+    adapters: { threadList: {
+      threads: shown.map((chat) => ({ id: chat.id, remoteId: chat.id, status: 'regular' as const, title: chat.title })),
+      onSwitchToThread: (id) => {
+        const chat = chatsById.get(id)
+        const primary = chat?.sessions.find((session) => session.id === chat.primary_session_id)
+        if (chat && primary) onOpen(chat, primary)
+      },
+      onSwitchToNewThread: onCreate,
+    } },
+  })
+
+  return <AssistantRuntimeProvider runtime={runtime}>
+    <ThreadListPrimitive.Root className="session-nav-list" aria-label="Recent agent sessions">
+      <ThreadListPrimitive.New className="session-nav-create"><Plus size={14} />New session</ThreadListPrimitive.New>
+      {chats.length > 0 && <label className="session-nav-search"><Search size={13} /><Input aria-label="Search sessions" placeholder="Search sessions" value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
+      {shown.length ? <ThreadListPrimitive.Items>{({ threadListItem }) => {
+        const chat = chatsById.get(threadListItem.id)
+        if (!chat) return null
+        const primary = chat.sessions.find((session) => session.id === chat.primary_session_id)
+        const children = chat.sessions.filter((session) => session.parent_session_id)
+        if (!primary) return null
+        const state = sessionIndicator(primary)
+        return <div className="session-nav-group" key={chat.id}>
+          <ThreadListItemPrimitive.Root className={cn('session-nav-item', 'thread-list-item', chat.id === activeChatId && !activeSessionId && 'active')} aria-current={chat.id === activeChatId && !activeSessionId ? 'page' : undefined}>
+            <ThreadListItemPrimitive.Trigger className="session-nav-trigger" title={chat.title}>
+              <span className={`session-nav-status ${state.tone}`} title={state.label} aria-label={state.label} />
+              <ThreadListItemPrimitive.Title fallback="Untitled session" />
+            </ThreadListItemPrimitive.Trigger>
+          </ThreadListItemPrimitive.Root>
+          {children.map((session) => {
+            const childState = sessionIndicator(session)
+            const name = session.task?.split('\n', 1)[0]?.trim() || 'Delegated agent'
+            return <button key={session.id} className={cn('session-nav-item child', activeChatId === chat.id && activeSessionId === session.id && 'active')} title={name} onClick={() => onOpen(chat, session)}>
+              <span className={`session-nav-status ${childState.tone}`} title={childState.label} aria-label={childState.label} /><span>{name}</span>
+            </button>
+          })}
+        </div>
+      }}</ThreadListPrimitive.Items> : <p className="session-nav-empty">{chats.length ? 'No matching sessions' : 'No sessions yet'}</p>}
+    </ThreadListPrimitive.Root>
+  </AssistantRuntimeProvider>
+}
+const commandEntries: { label: string; section: Section; icon: typeof Atom }[] = [
+  ...navGroups.flatMap((group) => group.items.filter((item) => !item.disabled)),
+]
 
 function timeAgo(value: string) {
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000))
@@ -182,125 +381,32 @@ function ThemeToggle({ theme, setTheme }: { theme: ThemeChoice; setTheme: (choic
   </button>
 }
 
-function Brand() {
-  return <div className="brand-lockup"><div className="brand-mark"><Atom size={17} strokeWidth={1.8} /></div><span>hiraku<span className="brand-studio">studio</span></span></div>
+function Brand({ onClick }: { onClick: () => void }) {
+  return <button type="button" className="brand-lockup" aria-label="Hiraku Studio home" title="Hiraku Studio home" onClick={onClick}><span className="brand-mark"><Atom size={17} strokeWidth={1.8} /></span><span>hiraku<span className="brand-studio">studio</span></span></button>
 }
 
-function SignIn({ error, theme, setTheme }: { error?: string; theme: ThemeChoice; setTheme: (choice: ThemeChoice) => void }) {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [register, setRegister] = useState(false)
-  const [issue, setIssue] = useState('')
-  const [pending, setPending] = useState(false)
-  async function submit(event: React.FormEvent) {
-    event.preventDefault(); setIssue(''); setPending(true)
-    try {
-      await api(`/api/v1/auth/${register ? 'register' : 'login'}`, {
-        method: 'POST', body: JSON.stringify({ email, password }),
-      })
-      window.location.reload()
-    } catch (problem) {
-      setIssue(problem instanceof Error ? problem.message : 'Could not sign in')
-    } finally { setPending(false) }
-  }
-  return (
-    <main className="auth-screen">
-      <div className="auth-theme"><ThemeToggle theme={theme} setTheme={setTheme} /></div>
-      <div className="auth-card">
-        <Brand />
-        <div className="auth-orbit"><div className="orbit-ring ring-one" /><div className="orbit-ring ring-two" /><div className="orbit-core"><Atom size={37} /></div><Sparkles className="orbit-spark" size={16} /></div>
-        <p className="eyebrow">A workspace for research</p>
-        <h1>Good science<br /><em>moves together.</em></h1>
-        <p className="auth-copy">Keep your research, experiments, and compute connected. Work with your team and your own agents, all in one place.</p>
-        {(issue || error) && <p className="error-banner">{issue || error}</p>}
-        <form className="dialog-form auth-form" onSubmit={submit}>
-          <Label htmlFor="auth-email">Email</Label>
-          <Input id="auth-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
-          <Label htmlFor="auth-password">Password</Label>
-          <Input id="auth-password" type="password" autoComplete={register ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} />
-          <Button size="lg" className="auth-button" disabled={pending}>{pending ? 'Please wait…' : register ? 'Create account' : 'Sign in'} <ArrowUpRight size={16} /></Button>
-        </form>
-        <button className="auth-switch" onClick={() => { setRegister(!register); setIssue('') }}>{register ? 'Already have an account? Sign in' : 'New to Hiraku Studio? Create an account'}</button>
-        <p className="auth-foot"><ShieldCheck size={14} /> Passwords are stored as salted hashes</p>
-      </div>
-      <div className="auth-side-note">Research, with a memory.</div>
-    </main>
-  )
-}
-
-function InviteDialog({ projectId }: { projectId: string }) {
+function JobDialog({ projectId, runtime, records, onCreated }: { projectId: string; runtime: LocalRuntime | null; records: RecordItem[]; onCreated: () => void }) {
   const [open, setOpen] = useState(false)
-  const [role, setRole] = useState<'editor' | 'viewer'>('editor')
-  const [url, setUrl] = useState('')
-  const [error, setError] = useState('')
-  const [copied, setCopied] = useState(false)
-  async function create() {
-    setError(''); setUrl('')
-    try {
-      const result = await api<{ url: string }>(`/api/v1/projects/${projectId}/invitations`, { method: 'POST', body: JSON.stringify({ role }) })
-      setUrl(result.url)
-    } catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not create invite') }
-  }
-  async function copy() { await navigator.clipboard.writeText(url); setCopied(true) }
-  return <Dialog open={open} onOpenChange={(next) => { setOpen(next); if (!next) { setUrl(''); setError('') } }}>
-    <DialogTrigger asChild><Button variant="outline"><Plus size={15} /> Invite</Button></DialogTrigger>
-    <DialogContent><DialogHeader><DialogTitle>Invite a collaborator</DialogTitle><DialogDescription>Create a link that expires in seven days. Anyone with the link can join with your organization sign-in.</DialogDescription></DialogHeader>
-      <div className="dialog-form"><Label htmlFor="invite-role">Project access</Label><select id="invite-role" value={role} onChange={(event) => setRole(event.target.value as 'editor' | 'viewer')}><option value="editor">Editor — update records and launch work</option><option value="viewer">Viewer — inspect the project</option></select>
-        {url ? <div className="copy-field"><Input readOnly value={url} /><Button size="icon" variant="outline" onClick={copy} aria-label="Copy invite link">{copied ? <Check size={15} /> : <Command size={15} />}</Button></div> : <Button onClick={create}><Plus size={15} /> Create invite link</Button>}{error && <p className="form-error">{error}</p>}
-      </div>
-    </DialogContent>
-  </Dialog>
-}
-
-function RunnerDialog({ projectId, onCreated }: { projectId: string; onCreated: () => void }) {
-  const [open, setOpen] = useState(false)
-  const [name, setName] = useState('')
-  const [token, setToken] = useState('')
-  const [error, setError] = useState('')
-  function changeOpen(next: boolean) {
-    setOpen(next)
-    if (!next) {
-      if (token) onCreated()
-      setToken(''); setName(''); setError('')
-    }
-  }
-  async function submit(event: React.FormEvent) {
-    event.preventDefault(); setError('')
-    try {
-      const result = await api<{ token: string }>(`/api/v1/projects/${projectId}/runners`, { method: 'POST', body: JSON.stringify({ name, capabilities: ['local-detached'] }) })
-      setToken(result.token)
-    } catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not register runner') }
-  }
-  return <Dialog open={open} onOpenChange={changeOpen}>
-    <DialogTrigger asChild><Button variant="outline"><Plus size={15} /> Add runner</Button></DialogTrigger>
-    <DialogContent><DialogHeader><DialogTitle>Register a runner</DialogTitle><DialogDescription>Runners connect outbound to Studio and keep compute credentials on their machine.</DialogDescription></DialogHeader>
-      {token ? <div className="dialog-form"><div className="token-callout"><ShieldCheck size={16} /><div><strong>Save this token now</strong><p>It is shown only once. Keep it in your local secret store.</p></div></div><Input readOnly value={token} onFocus={(event) => event.currentTarget.select()} /><p className="muted-copy"><strong>1. Connect the project and import its local records.</strong> The command prompts for this token.</p><code className="install-command">hiraku-studio connect --project /path/to/project --api-url {window.location.origin} --project-id {projectId}</code><p className="muted-copy"><strong>2. Start the runner.</strong> Leave it running to execute jobs.</p><code className="install-command">HIRAKU_STUDIO_RUNNER_TOKEN=… hiraku-runner --url {window.location.origin} --project /path/to/project</code><Button variant="outline" onClick={() => changeOpen(false)}>Done</Button></div> : <form onSubmit={submit} className="dialog-form"><Label htmlFor="runner-name">Runner name</Label><Input id="runner-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. lab-gpu-01" required />{error && <p className="form-error">{error}</p>}<DialogFooter><Button disabled={!name.trim()}>Create runner token</Button></DialogFooter></form>}
-    </DialogContent>
-  </Dialog>
-}
-
-function JobDialog({ projectId, runners, records, onCreated }: { projectId: string; runners: Runner[]; records: RecordItem[]; onCreated: () => void }) {
-  const [open, setOpen] = useState(false)
-  const [runnerId, setRunnerId] = useState('')
+  const executors = runtime?.capabilities.filter((capability) => !capability.startsWith('acp:')) ?? []
   const [executor, setExecutor] = useState('local-detached')
+  const selectedExecutor = executors.includes(executor) ? executor : executors[0] ?? ''
   const [recordId, setRecordId] = useState('')
   const [command, setCommand] = useState('python train.py')
   const [error, setError] = useState('')
   async function submit(event: React.FormEvent) {
     event.preventDefault(); setError('')
     try {
-      await api(`/api/v1/projects/${projectId}/jobs`, { method: 'POST', body: JSON.stringify({ runner_id: runnerId, executor, record_id: recordId || null, command: command.split(/\s+/).filter(Boolean) }) })
+      await api(`/api/v1/projects/${projectId}/jobs`, { method: 'POST', body: JSON.stringify({ executor: selectedExecutor, record_id: recordId || null, command: command.split(/\s+/).filter(Boolean) }) })
       setOpen(false); onCreated()
     } catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not submit job') }
   }
   return <Dialog open={open} onOpenChange={setOpen}>
-    <DialogTrigger asChild><Button><Plus size={15} /> Run experiment</Button></DialogTrigger>
-    <DialogContent><DialogHeader><DialogTitle>Submit an experiment</DialogTitle><DialogDescription>Hiraku sends this command to a connected runner. Arguments are split on spaces.</DialogDescription></DialogHeader>
+    <DialogTrigger asChild><Button><Plus size={15} /> New job</Button></DialogTrigger>
+    <DialogContent><DialogHeader><DialogTitle>Submit a job</DialogTitle><DialogDescription>Run this command from the selected local project.</DialogDescription></DialogHeader>
       <form onSubmit={submit} className="dialog-form"><Label htmlFor="job-command">Command</Label><Input id="job-command" value={command} onChange={(event) => setCommand(event.target.value)} placeholder="python train.py --seed 42" required />
-        <Label htmlFor="job-runner">Runner</Label><select id="job-runner" value={runnerId} onChange={(event) => setRunnerId(event.target.value)} required><option value="">Choose a runner</option>{runners.map((runner) => <option key={runner.id} value={runner.id}>{runner.name}{runner.online ? ' · online' : ' · offline'}</option>)}</select>
-        <Label htmlFor="job-executor">Compute environment</Label><select id="job-executor" value={executor} onChange={(event) => setExecutor(event.target.value)}><option value="local-detached">Local</option><option value="slurm">Slurm</option><option value="renku">Renku</option><option value="ssh">SSH (runner support required)</option></select>
+        <Label htmlFor="job-executor">Compute environment</Label><select id="job-executor" value={selectedExecutor} onChange={(event) => setExecutor(event.target.value)}>{executors.map((name) => <option key={name} value={name}>{name === 'local-detached' ? 'This computer · local PSI/J' : name}</option>)}</select>
         <Label htmlFor="job-record">Research record</Label><select id="job-record" value={recordId} onChange={(event) => setRecordId(event.target.value)}><option value="">Unattributed</option>{records.map((record) => <option key={record.id} value={record.id}>{record.title || record.id}</option>)}</select>
-        {error && <p className="form-error">{error}</p>}<DialogFooter><Button disabled={!runnerId || !command.trim()}><Send size={15} /> Submit job</Button></DialogFooter>
+        {error && <p className="form-error">{error}</p>}<DialogFooter><Button disabled={!runtime || !selectedExecutor || !command.trim()}><Send size={15} /> Submit job</Button></DialogFooter>
       </form>
     </DialogContent>
   </Dialog>
@@ -311,44 +417,34 @@ function App() {
   const navigate = useNavigate()
   const route = routeFrom(location.pathname)
   const [theme, setTheme] = useTheme()
-  const [user, setUser] = useState<User | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [projectId, setProjectId] = useState(route.projectId || localStorage.getItem('hiraku-studio-project') || '')
   const [records, setRecords] = useState<RecordItem[]>([])
   const [jobs, setJobs] = useState<Job[]>([])
-  const [runners, setRunners] = useState<Runner[]>([])
+  const [runtime, setRuntime] = useState<LocalRuntime | null>(null)
+  const runners = runtime ? [runtime] : []
   const [chats, setChats] = useState<ResearchChat[]>([])
   const [manualSection, setManualSection] = useState<Section>('Overview')
   const [loading, setLoading] = useState(true)
-  const [signedOut, setSignedOut] = useState(false)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [mobileNav, setMobileNav] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
-  const [showProjectCreate, setShowProjectCreate] = useState(false)
-  const [inviteError, setInviteError] = useState('')
-  const [dataProjectId, setDataProjectId] = useState('')
-  const [recordsProjectId, setRecordsProjectId] = useState('')
-  const [chatsProjectId, setChatsProjectId] = useState('')
   const [syncState, setSyncState] = useState<'connecting' | 'connected' | 'error'>('connecting')
   const [commandOpen, setCommandOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [addProjectOpen, setAddProjectOpen] = useState(false)
+  const [projectNameInput, setProjectNameInput] = useState('')
+  const [projectPathInput, setProjectPathInput] = useState('')
 
   const loadProjects = useCallback(async () => {
     try {
-      const [me, projectList] = await Promise.all([
-        api<User>('/api/v1/me'), api<Project[]>('/api/v1/projects'),
-      ])
-      setUser(me); setProjects(projectList); setSignedOut(false); setError('')
-      const active = projectList.find((project) => project.id === route.projectId)
-        ?? projectList.find((project) => project.id === projectId)
-        ?? projectList[0]
-      setProjectId(active?.id ?? '')
-      if (!active) setShowProjectCreate(true)
+      const projectList = await api<Project[]>('/api/v1/projects')
+      setProjects(projectList); setError('')
     } catch (issue) {
-      if (issue instanceof ApiError && issue.status === 401) setSignedOut(true)
-      else setError(issue instanceof Error ? issue.message : 'Studio API is unavailable')
+      setError(issue instanceof Error ? issue.message : 'Studio API is unavailable')
     } finally { setLoading(false) }
-  }, [projectId, route.projectId])
+  }, [])
 
   const loadProject = useCallback(async () => {
     if (!projectId) return
@@ -357,23 +453,20 @@ function App() {
       const results = await Promise.allSettled([
         api<RecordItem[]>(`/api/v1/projects/${projectId}/records`),
         api<Job[]>(`/api/v1/projects/${projectId}/jobs`),
-        api<Runner[]>(`/api/v1/projects/${projectId}/runners`),
+        api<LocalRuntime>(`/api/v1/projects/${projectId}/runtime`),
         api<ResearchChat[]>(`/api/v1/projects/${projectId}/chats`),
       ])
       const [recordResult, jobResult, runnerResult, chatResult] = results
       if (recordResult.status === 'fulfilled') {
         setRecords(recordResult.value)
-        setRecordsProjectId(projectId)
       }
       if (jobResult.status === 'fulfilled') setJobs(jobResult.value)
-      if (runnerResult.status === 'fulfilled') setRunners(runnerResult.value)
+      if (runnerResult.status === 'fulfilled') setRuntime(runnerResult.value)
       if (chatResult.status === 'fulfilled') {
         setChats(chatResult.value)
-        setChatsProjectId(projectId)
       }
       const failure = results.find((result) => result.status === 'rejected')
       if (failure?.status === 'rejected') throw failure.reason
-      setDataProjectId(projectId)
       setSyncState('connected')
       setError('')
     } catch (issue) {
@@ -384,13 +477,8 @@ function App() {
 
   useEffect(() => { void Promise.resolve().then(loadProjects) }, [loadProjects])
   useEffect(() => {
-    if (!user) return
-    const match = window.location.pathname.match(/^\/invite\/([^/]+)$/)
-    if (!match) return
-    void api(`/api/v1/invitations/${encodeURIComponent(match[1])}/redeem`, { method: 'POST' })
-      .then(() => { window.history.replaceState({}, '', '/'); void loadProjects() })
-      .catch((issue) => setInviteError(issue instanceof Error ? issue.message : 'Invitation could not be redeemed'))
-  }, [loadProjects, user])
+    setProjectId(projects.some((item) => item.id === route.projectId) ? route.projectId : '')
+  }, [projects, route.projectId])
   useEffect(() => { void Promise.resolve().then(loadProject) }, [loadProject])
   useEffect(() => {
     if (!projectId) return
@@ -409,7 +497,10 @@ function App() {
   }, [])
 
   const project = projects.find((item) => item.id === projectId)
-  const section: Section = route.section === 'records' ? 'Records' : route.section === 'chats' ? 'Chats' : manualSection
+  const backendStatusLabel = syncState === 'error' ? 'Failed to connect' : syncState === 'connecting' ? 'Connecting' : 'Connected'
+  const section: Section = route.section && route.section !== 'settings'
+    ? route.section[0].toUpperCase() + route.section.slice(1) as Section
+    : manualSection
   const visibleRecords = useMemo(() => records.filter((item) => `${item.title ?? ''} ${item.id} ${item.type} ${item.tags?.join(' ') ?? ''}`.toLowerCase().includes(search.toLowerCase())), [records, search])
   const pageRecord = route.recordId ? records.find((record) => record.id === route.recordId) : undefined
   const pageChat = route.chatId ? chats.find((chat) => chat.id === route.chatId) : undefined
@@ -423,15 +514,39 @@ function App() {
     setManualSection(destination)
     setMobileNav(false)
     if (!projectId) return
-    if (destination === 'Records') navigate(recordsPath(projectId))
-    else if (destination === 'Chats') navigate(chatsPath(projectId))
-    else if (route.section) navigate(projectPath(projectId))
+    navigate(sectionPath(projectId, destination))
   }
 
   function changeProject(id: string) {
+    const destination = route.projectId ? section : 'Overview'
+    setManualSection(destination)
     setProjectId(id)
-    if (route.section === 'records') navigate(recordsPath(id))
-    if (route.section === 'chats') navigate(chatsPath(id))
+    navigate(sectionPath(id, destination))
+  }
+
+  async function addProject(event: React.FormEvent) {
+    event.preventDefault()
+    setError('')
+    try {
+      const added = await api<Project & { path: string }>('/api/v1/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: projectNameInput.trim(),
+          path: projectPathInput.trim(),
+          initialize: true,
+          install_skills: false,
+          install_mcp: false,
+        }),
+      })
+      setAddProjectOpen(false)
+      setProjectNameInput('')
+      setProjectPathInput('')
+      await loadProjects()
+      changeProject(added.id)
+      navigate(projectPath(added.id))
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not open folder')
+    }
   }
 
   function openRecord(record: RecordItem) {
@@ -442,107 +557,269 @@ function App() {
     if (project) navigate(chatPath(project.id, chat.id, session.id))
   }
 
-  async function createChat(input: { title: string; objective: string; runner_id: string; agent: string }) {
-    if (!project) return
-    const chat = await api<ResearchChat>(`/api/v1/projects/${project.id}/chats`, {
+  const prepareChat = useCallback(async (input: { agent: string }) => {
+    if (!projectId) throw new Error('Project is unavailable')
+    return api<ResearchChat>(`/api/v1/projects/${projectId}/chats/draft`, {
       method: 'POST', body: JSON.stringify(input),
     })
+  }, [projectId])
+
+  const discardChatDraft = useCallback(async (chatId: string) => {
+    if (!projectId) return
+    try {
+      await api(`/api/v1/projects/${projectId}/chats/${chatId}/draft`, { method: 'DELETE' })
+    } catch {
+      // A draft may already have been promoted or removed while its page unmounts.
+    }
+  }, [projectId])
+
+  const createChat = useCallback(async (input: { chat_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: ChatPromptAttachment[] }) => {
+    if (!projectId) return
+    const { chat_id, ...body } = input
+    const chat = await api<ResearchChat>(`/api/v1/projects/${projectId}/chats/${chat_id}/start`, {
+      method: 'POST', body: JSON.stringify(body),
+    })
     setChats((current) => [chat, ...current.filter((item) => item.id !== chat.id)])
-    if (chat.primary_session_id) navigate(chatPath(project.id, chat.id, chat.primary_session_id))
-    else navigate(chatsPath(project.id))
+    if (chat.primary_session_id) navigate(chatPath(projectId, chat.id, chat.primary_session_id))
+    else navigate(projectPath(projectId))
+  }, [navigate, projectId])
+
+  async function retryInterruptedChat(chatId: string) {
+    if (!project) return
+    const result = await api<{ session_id: string }>(
+      `/api/v1/projects/${project.id}/chats/${chatId}/retry`, { method: 'POST' },
+    )
+    await loadProject()
+    navigate(chatPath(project.id, chatId, result.session_id))
+  }
+
+  async function renameChat(chatId: string, title: string) {
+    if (!project) throw new Error('Project is unavailable')
+    const updated = await api<{ title: string }>(`/api/v1/projects/${project.id}/chats/${chatId}`, {
+      method: 'PATCH', body: JSON.stringify({ title }),
+    })
+    setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, title: updated.title } : chat))
   }
 
   if (loading) return <div className="workspace-skeleton" role="status"><span className="sr-only">Opening your workspace…</span><aside aria-hidden="true"><i className="skeleton-brand" /><i className="skeleton-project" /><i className="skeleton-nav" /><i className="skeleton-nav" /><i className="skeleton-nav" /><i className="skeleton-nav" /></aside><main aria-hidden="true"><i className="skeleton-topbar" /><i className="skeleton-heading" /><div className="skeleton-stats"><i /><i /><i /><i /></div><div className="skeleton-panels"><i /><i /></div></main></div>
-  if (signedOut) return <SignIn error={error || undefined} theme={theme} setTheme={setTheme} />
-  if (!user) return <SignIn error={error || 'Connect to a configured Studio control plane.'} theme={theme} setTheme={setTheme} />
-
-  function createdProject(newProject: Project) {
-    const normalized = { ...newProject, created_at: newProject.created_at ?? new Date().toISOString() }
-    setProjects((list) => [normalized, ...list]); setProjectId(newProject.id); setManualSection('Overview'); setShowProjectCreate(false)
-    navigate(projectPath(newProject.id))
-  }
 
   return (
     <div className="studio-shell">
-      <aside id="project-sidebar" className={cn('sidebar', mobileNav && 'sidebar-open', sidebarCollapsed && 'sidebar-collapsed')}>
-        <div className="sidebar-head"><Brand /><button className="icon-button collapse-nav" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} aria-controls="project-sidebar" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>{sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button><button className="icon-button close-nav" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={17} /></button></div>
-        <div className="project-picker">
-          <div className="project-avatar">{project?.name.slice(0, 1).toUpperCase() || 'H'}</div>
-          <select aria-label="Choose project" value={projectId} onChange={(event) => changeProject(event.target.value)}>
-            {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            {!projects.length && <option value="">No projects yet</option>}
-          </select><ChevronDown size={13} />
+      {project && <aside id="project-sidebar" className={cn('sidebar', mobileNav && 'sidebar-open', sidebarCollapsed && 'sidebar-collapsed')}>
+        <div className="project-nav">
+          <div className="project-nav-head"><strong>{projects.find((item) => item.id === projectId)?.name ?? 'Projects'}</strong><button className="icon-button sidebar-toggle" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} aria-controls="project-sidebar">{sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button><button className="icon-button close-nav" onClick={() => setMobileNav(false)} aria-label="Close navigation"><X size={17} /></button></div>
+          {navGroups.map(({ label: group, items }) => <nav className="main-nav" aria-label={`${group} navigation`} key={group}>
+            <span className="sidebar-section-label">{group}</span>
+            {items.map(({ section: destination, label, icon: Icon, disabled }) => <button key={destination} aria-label={label} title={disabled ? `${label} (coming soon)` : label} disabled={disabled || !projectId} aria-current={section === destination ? 'page' : undefined} className={cn('nav-link', section === destination && 'nav-active')} onClick={() => goToSection(destination)}><Icon size={16} /><span>{label}</span>{destination === 'Jobs' && activeJobs > 0 && <span className="nav-count">{activeJobs}</span>}</button>)}
+            {group === 'Chats' && <SidebarChats chats={chats} activeChatId={pageChat?.id ?? ''} activeSessionId={pageSession?.id} onCreate={() => navigate(`${chatsPath(projectId)}/new`)} onOpen={openChat} />}
+          </nav>)}
+          <div className="sidebar-spacer" />
+          <button className="nav-link" aria-label="Settings" title="Settings" aria-current={route.isSettings ? 'page' : undefined} disabled={!projectId} onClick={() => navigate(`${projectPath(projectId)}/settings`)}><Settings size={16} /><span>Settings</span></button>
         </div>
-        <button aria-label="New project" title="New project" className="nav-new-project" onClick={() => setShowProjectCreate(true)}><Plus size={14} /><span>New project</span></button>
-        {navGroups.map(({ label: group, items }) => <nav className="main-nav" aria-label={`${group} navigation`} key={group}><span className="sidebar-section-label">{group}</span>{items.map(({ section: destination, label, icon: Icon }) => <button key={destination} aria-label={label} title={label} aria-current={section === destination ? 'page' : undefined} className={cn('nav-link', section === destination && 'nav-active')} onClick={() => goToSection(destination)}><Icon size={16} /><span>{label}</span>{destination === 'Jobs' && activeJobs > 0 && <span className="nav-count">{activeJobs}</span>}</button>)}{group === 'Workspace' && <span className="workflow-nav-icon" role="img" aria-label="Workflows" title="Workflows"><Workflow size={16} /><span>Workflows</span></span>}</nav>)}
-        <div className="sidebar-spacer" />
-        <div className="compute-card" title={`${runners.filter((runner) => runner.online).length} runners online`}><div className="compute-card-head"><span className={cn('compute-dot', !runners.some((runner) => runner.online) && 'compute-dot-offline')} /><span>Compute</span></div><p>{runners.filter((runner) => runner.online).length} runner{runners.filter((runner) => runner.online).length === 1 ? '' : 's'} online</p><div className="runner-mini-list">{runners.filter((runner) => runner.online).slice(0, 2).map((runner) => <span key={runner.id}><Cpu size={12} />{runner.name}</span>)}{!runners.some((runner) => runner.online) && <span className="no-runner">No active runners</span>}</div><button onClick={() => goToSection('Compute')}>Manage compute <ChevronRight size={13} /></button></div>
-        <Separator className="sidebar-separator" />
-        <div className="profile-row"><Avatar className="profile-avatar"><AvatarFallback>{initials(user.name || user.email)}</AvatarFallback></Avatar><div className="profile-meta"><strong>{user.name || user.email}</strong><span>{project?.role ?? 'Researcher'}</span></div><button className="icon-button" aria-label="Sign out" onClick={() => void api('/api/v1/auth/logout', { method: 'POST' }).then(() => { setUser(null); setSignedOut(true) })}><LogOut size={15} /></button></div>
-      </aside>
+      </aside>}
       {mobileNav && <button aria-label="Close menu" className="mobile-scrim" onClick={() => setMobileNav(false)} />}
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu size={18} /></button><span className="crumb-muted">Projects</span><ChevronRight size={13} /><strong>{project?.name ?? 'Select a project'}</strong><span className="crumb-sep">/</span><span>{route.isNewChat ? 'New chat' : route.recordId ? pageRecord?.title ?? route.recordId : pageChat?.title ?? section}</span></div>
-          <div className="topbar-actions"><button className="command-trigger" onClick={() => setCommandOpen(true)}><Search size={14} /> <span>Jump to…</span><kbd>⌘ K</kbd></button><div className={cn('connection-state', syncState === 'error' && 'connection-error', syncState === 'connecting' && 'connection-pending')} role="status"><span /> {syncState === 'error' ? 'Connection issue' : syncState === 'connecting' ? 'Connecting' : 'Connected'}</div><ThemeToggle theme={theme} setTheme={setTheme} /><button className="icon-button" aria-label="Help"><CircleHelp size={16} /></button><Avatar className="top-avatar"><AvatarFallback>{initials(user.name || user.email)}</AvatarFallback></Avatar></div>
+          <div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu size={18} /></button><Brand onClick={() => navigate('/')} /><span className="header-divider" aria-hidden="true" /><DropdownMenu>
+            <DropdownMenuTrigger asChild><button className="header-project-trigger" aria-label={`Select project, current project ${project?.name ?? 'none'}`}>{project?.name ?? 'Projects'}<ChevronsUpDown size={14} aria-hidden="true" /></button></DropdownMenuTrigger>
+            <DropdownMenuContent align="start" sideOffset={10} className="header-project-menu">
+              <DropdownMenuLabel>Your projects</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={projectId} onValueChange={changeProject}>
+                {projects.map((item) => <DropdownMenuRadioItem key={item.id} value={item.id} className="header-project-item"><Folder size={15} aria-hidden="true" /><span>{item.name}</span></DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => { navigate('/'); setAddProjectOpen(true) }}><Plus size={15} aria-hidden="true" />New project</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>{project && <><ChevronRight size={14} aria-hidden="true" /><strong>{route.isSettings ? 'Settings' : route.isNewChat ? 'New session' : route.recordId ? pageRecord?.title ?? route.recordId : pageChat?.title ?? (section === 'Overview' ? 'Overview' : section)}</strong></>}</div>
+          <button className="command-trigger navbar-search-trigger" onClick={() => setCommandOpen(true)}><Search size={16} /> <span>Jump to…</span><kbd>⌘ K</kbd></button>
+          <div className="topbar-actions"><TooltipProvider delayDuration={150}><AppTooltip><TooltipTrigger asChild><div className={cn('connection-state', syncState === 'error' && 'connection-error', syncState === 'connecting' && 'connection-pending')} role="status" aria-label={`Studio API ${backendStatusLabel.toLowerCase()}`} tabIndex={0}><span />{backendStatusLabel}</div></TooltipTrigger><TooltipContent side="bottom">Studio API · {backendStatusLabel}</TooltipContent></AppTooltip></TooltipProvider><ThemeToggle theme={theme} setTheme={setTheme} /><button className="icon-button" aria-label="Help" title="Help" onClick={() => setHelpOpen(true)}><CircleHelp size={16} /></button><Avatar className="top-avatar" title="Local Studio account"><AvatarFallback>LR</AvatarFallback></Avatar></div>
         </header>
 
         <motion.div key={`${location.pathname}${location.search}`} className="page-scroll" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
-          {inviteError && <div className="inline-error"><span>{inviteError}</span><button onClick={() => setInviteError('')}><X size={14} /> Dismiss</button></div>}
           {error && <div className="inline-error" role="alert"><span>{error}</span><button onClick={() => void loadProject()}><Activity size={14} /> Retry</button></div>}
-          {!project ? <EmptyProjects onCreate={() => setShowProjectCreate(true)} /> : <>
-            {section === 'Records' ? recordsProjectId !== project.id ? <section className="project-data-state" role="status"><LoaderCircle className="spin" size={18} /><div><strong>{error ? 'Records are unavailable' : 'Loading research records'}</strong><span>{error || `Connecting to ${project.name}…`}</span></div><Button variant="outline" size="sm" onClick={() => void loadProject()}>Retry</Button></section> : route.recordId ? pageRecord ? <RecordDetailPage record={pageRecord} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : <section className="project-data-state" role="alert"><div><strong>Record not found</strong><span>{route.recordId} is not in this project.</span></div><Button variant="outline" onClick={() => navigate(recordsPath(project.id))}>All records</Button></section> : <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : section === 'Chats' ? chatsProjectId !== project.id ? <section className="project-data-state" role="status"><LoaderCircle className="spin" size={18} /><div><strong>{error ? 'Chats are unavailable' : 'Loading private chats'}</strong><span>{error || `Connecting to ${project.name}…`}</span></div><Button variant="outline" size="sm" onClick={() => void loadProject()}>Retry</Button></section> : route.isNewChat ? <ChatCreatePage runners={runners} onBack={() => navigate(chatsPath(project.id))} onCreate={createChat} /> : route.chatId ? pageChat && pageSession && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner={runners.find((item) => item.id === primarySession.runner_id)?.name ?? 'Runner unavailable'} worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession.parent_session_id ? pageSession : undefined} selectedAgentRunner={pageSession.parent_session_id ? runners.find((item) => item.id === pageSession.runner_id)?.name : undefined} selectedAgentWorktree={pageSession.parent_session_id ? pageSession.worktree_path : undefined} selectedAgentContent={pageSession.parent_session_id ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onBack={() => navigate(chatsPath(project.id))}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} /></ChatSessionPage> : <section className="project-data-state" role="alert"><div><strong>Chat session not found</strong><span>This private chat or agent session is unavailable.</span></div><Button variant="outline" onClick={() => navigate(chatsPath(project.id))}>All chats</Button></section> : <ChatsPage chats={chats} onCreate={() => navigate(`${chatsPath(project.id)}/new`)} onOpen={openChat} stopAction={(_chat, session) => <StopSessionButton projectId={project.id} session={session} onStopped={() => void loadProject()} />} deleteAction={(chat, disabled) => <DeleteChatButton projectId={project.id} chat={chat} disabled={disabled} onDeleted={() => void loadProject()} />} /> : dataProjectId !== project.id ? <section className="project-data-state" role="status"><LoaderCircle className="spin" size={18} /><div><strong>{error ? 'Project data is unavailable' : 'Loading project data'}</strong><span>{error ? 'Summary values are hidden until all project data is available.' : `Connecting to ${project.name}…`}</span></div>{error && <Button variant="outline" size="sm" onClick={() => void loadProject()}>Retry</Button>}</section> : <>
-            {section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
+          {!project ? <ProjectDirectory projects={projects} onOpen={changeProject} onCreate={() => setAddProjectOpen(true)} /> : <>
+            {route.isSettings ? <SettingsPage projectId={project.id} runners={runners} /> : route.section === 'records' && route.recordId ? <RecordDetailPage record={records.find((record) => record.id === route.recordId) ?? records[0]} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : route.section === 'records' ? <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : route.isNewChat ? <ChatCreatePage projectId={project.id} runners={runners} onBack={() => navigate(projectPath(project.id))} onPrepare={prepareChat} onDiscard={discardChatDraft} onCreate={createChat} /> : route.chatId && pageChat && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner="This computer" worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession?.parent_session_id ? pageSession : undefined} selectedAgentRunner="This computer" selectedAgentWorktree={pageSession?.worktree_path} selectedAgentContent={pageSession?.parent_session_id && pageSession ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onBack={() => navigate(projectPath(project.id))} onDelete={() => <DeleteChatButton projectId={project.id} chat={pageChat} disabled={pageChat.sessions.some((session) => ['queued', 'starting', 'active', 'cancel_requested'].includes(session.status))} onDeleted={() => { void loadProject(); navigate(projectPath(project.id)) }} />} onRetry={() => retryInterruptedChat(pageChat.id)} onRename={(title) => renameChat(pageChat.id, title)}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} onRetry={() => retryInterruptedChat(pageChat.id)} /></ChatSessionPage> : section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
             {section === 'Jobs' && <JobsPage jobs={jobs} runners={runners} projectId={project.id} records={records} refresh={() => void loadProject()} />}
             {section === 'Leaderboards' && <LeaderboardsPage key={project.id} projectId={project.id} />}
-            {section === 'Team' && <TeamPage projectId={project.id} role={project.role} />}
-            {section === 'Compute' && <ComputePage projectId={project.id} runners={runners} refresh={() => void loadProject()} role={project.role} />}
-            {section === 'Settings' && <SettingsPage projects={projects} project={project} onProjectChange={changeProject} theme={theme} setTheme={setTheme} setSection={goToSection} />}
-            </>}
+            {section === 'Compute' && <ComputePage runners={runners} />}
           </>}
         </motion.div>
       </main>
 
+      <Dialog open={helpOpen} onOpenChange={setHelpOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Studio help</DialogTitle>
+            <DialogDescription>Quick tips for working in this research workspace.</DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 text-sm">
+            <section><h3 className="font-medium">Agent sessions</h3><p className="text-muted-foreground">Choose New session, select a model, and describe what you want to investigate.</p></section>
+            <section><h3 className="font-medium">Records and runs</h3><p className="text-muted-foreground">Browse project records, then use Jobs or Compute to review command runs and agent sessions.</p></section>
+            <section><h3 className="font-medium">Quick navigation</h3><p className="text-muted-foreground">Use Jump to… or press ⌘ K to move between workspace sections.</p></section>
+            <p className="text-muted-foreground">Chat history stays in the local Studio database. Agent work happens in project worktrees.</p>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={addProjectOpen} onOpenChange={setAddProjectOpen}>
+        <DialogContent className="project-dialog-content">
+          <DialogHeader><DialogTitle>Create or open a project</DialogTitle><DialogDescription>Choose a local folder. Existing Hiraku projects are registered without changing their files.</DialogDescription></DialogHeader>
+          <form className="dialog-form" onSubmit={(event) => void addProject(event)}>
+            <Label htmlFor="project-name">Project name</Label>
+            <Input id="project-name" autoFocus value={projectNameInput} onChange={(event) => setProjectNameInput(event.target.value)} placeholder="my-project" required />
+            <Label htmlFor="project-folder-path">Location</Label>
+            <Input id="project-folder-path" value={projectPathInput} onChange={(event) => setProjectPathInput(event.target.value)} placeholder="~/hiraku/my-project" required />
+            <DialogFooter><Button disabled={!projectNameInput.trim() || !projectPathInput.trim()}><FolderPlus size={15} /> Create or open project</Button></DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       <Dialog open={commandOpen} onOpenChange={setCommandOpen}><DialogContent className="command-dialog"><DialogHeader><DialogTitle>Go to</DialogTitle><DialogDescription>Search project, workspace, and administration views.</DialogDescription></DialogHeader><CommandMenu label="Studio navigation"><CommandMenu.Input autoFocus aria-label="Search Studio navigation" placeholder="Type a view name…" /><CommandMenu.List className="command-list"><CommandMenu.Empty>No matching views.</CommandMenu.Empty>{commandEntries.map(({ label, section: destination, icon: Icon }) => <CommandMenu.Item key={label} value={label} onSelect={() => { goToSection(destination); setCommandOpen(false) }}><Icon size={16} />{label}<kbd>Enter</kbd></CommandMenu.Item>)}</CommandMenu.List></CommandMenu></DialogContent></Dialog>
-      <Dialog open={showProjectCreate} onOpenChange={setShowProjectCreate}><DialogContent className="project-dialog-content"><DialogHeader><DialogTitle>Create a research project</DialogTitle><DialogDescription>Give your team a shared place for scientific records and experiments.</DialogDescription></DialogHeader><ProjectCreateForm onCreated={createdProject} /></DialogContent></Dialog>
     </div>
   )
 }
 
-function EmptyProjects({ onCreate }: { onCreate: () => void }) {
-  return <div className="empty-projects"><div className="empty-icon"><FolderKanban size={26} /></div><p className="eyebrow">A fresh start</p><h1>Start with a question.</h1><p>Create a project to bring records, people, and experiments together.</p><Button onClick={onCreate}><Plus size={15} /> Create your first project</Button></div>
-}
-
-function ProjectCreateForm({ onCreated }: { onCreated: (project: Project) => void }) {
-  const [name, setName] = useState('')
-  const [error, setError] = useState('')
-  const [pending, setPending] = useState(false)
-  async function submit(event: React.FormEvent) {
-    event.preventDefault(); setPending(true); setError('')
-    try { onCreated(await api<Project>('/api/v1/projects', { method: 'POST', body: JSON.stringify({ name }) })); setName('') }
-    catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not create project') }
-    finally { setPending(false) }
+function SettingsPage({ projectId, runners }: { projectId: string; runners: LocalRuntime[] }) {
+  const [runnerRows, setRunnerRows] = useState(runners)
+  const [runnerId, setRunnerId] = useState('')
+  const runner = runnerRows.find((item) => item.id === runnerId) ?? runnerRows.find((item) => item.name === 'This computer') ?? runnerRows[0]
+  const [agentSettings, setAgentSettings] = useState<Record<string, boolean>>({ opencode: true })
+  const [agentBusy, setAgentBusy] = useState(false)
+  const [refreshingAgents, setRefreshingAgents] = useState(false)
+  const [addAgentOpen, setAddAgentOpen] = useState(false)
+  const [settings, setSettings] = useState<{ data_dir: string; auto_discover_agents: boolean; ssh_hosts: { name: string; options: Record<string, string> }[]; wandb_api_key_set: boolean; wandb_api_key_source: 'environment' | 'studio' | 'netrc' | null }>()
+  const [destination, setDestination] = useState('')
+  const [checkedDestination, setCheckedDestination] = useState('')
+  const [key, setKey] = useState('')
+  const [message, setMessage] = useState('')
+  useEffect(() => { setRunnerRows(runners) }, [runners])
+  useEffect(() => { if (!runnerId && runnerRows[0]) setRunnerId(runnerRows[0].id) }, [runnerId, runnerRows])
+  useEffect(() => {
+    setAgentSettings(runner?.enabled_agents ?? { opencode: true })
+  }, [runner?.id])
+  useEffect(() => { void api<typeof settings>('/api/v1/settings').then(setSettings).catch((error) => setMessage(String(error))) }, [])
+  const availableAgents = Object.entries(runner?.agents ?? {}).filter(
+    ([name, status]) => name !== 'opencode' && status !== 'unavailable',
+  )
+  async function saveAgentSettings(next: Record<string, boolean>) {
+    if (!runner) return
+    setAgentBusy(true)
+    try {
+      await api(`/api/v1/projects/${projectId}/runtime/agents`, { method: 'PUT', body: JSON.stringify({ agents: next }) })
+      setAgentSettings(next)
+      setMessage('Agent settings saved.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not update agent settings')
+    } finally { setAgentBusy(false) }
   }
-  return <form onSubmit={submit} className="dialog-form"><Label htmlFor="first-project">Project name</Label><Input id="first-project" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Protein structure study" required />{error && <p className="form-error">{error}</p>}<DialogFooter><Button disabled={pending || !name.trim()}>{pending && <LoaderCircle className="spin" size={15} />} Create project</Button></DialogFooter></form>
-}
-
-function SettingsPage({ projects, project, onProjectChange, theme, setTheme, setSection }: {
-  projects: Project[]; project: Project; onProjectChange: (id: string) => void
-  theme: ThemeChoice; setTheme: (choice: ThemeChoice) => void; setSection: (section: Section) => void
-}) {
-  return <div className="settings-page">
-    <PageHeading eyebrow="WORKSPACE" title="Settings" description="Manage your workspace and appearance." />
-    <h2>General</h2>
-    <Card className="panel-card settings-card"><CardHeader className="panel-heading"><div><CardTitle>Current project</CardTitle><CardDescription>Choose which project is open in this workspace.</CardDescription></div><FolderKanban size={17} className="heading-icon" /></CardHeader><CardContent><select aria-label="Current project" value={project.id} onChange={(event) => onProjectChange(event.target.value)}>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></CardContent></Card>
-    <h2>Appearance</h2>
-    <Card className="panel-card settings-card"><CardHeader className="panel-heading"><div><CardTitle>Theme</CardTitle><CardDescription>Choose how Hiraku Studio looks on this device.</CardDescription></div><Sun size={17} className="heading-icon" /></CardHeader><CardContent><select aria-label="Theme" value={theme} onChange={(event) => setTheme(event.target.value as ThemeChoice)}><option value="system">Use system setting</option><option value="light">Light</option><option value="dark">Dark</option></select></CardContent></Card>
-    <h2>Administration</h2>
-    <Card className="panel-card settings-card"><CardContent className="settings-links"><button onClick={() => setSection('Team')}><Users size={16} /><span><strong>Team</strong><small>Manage project members and invitations.</small></span><ChevronRight size={15} /></button><button onClick={() => setSection('Compute')}><Cpu size={16} /><span><strong>Compute backends</strong><small>Manage runners connected to this project.</small></span><ChevronRight size={15} /></button></CardContent></Card>
+  async function saveAgentDiscovery(enabled: boolean) {
+    setAgentBusy(true)
+    try {
+      await api('/api/v1/settings', { method: 'PUT', body: JSON.stringify({ auto_discover_agents: enabled }) })
+      setSettings((current) => current ? { ...current, auto_discover_agents: enabled } : current)
+      setMessage('Agent discovery setting saved.')
+      return true
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not update agent discovery')
+      return false
+    } finally { setAgentBusy(false) }
+  }
+  async function refreshAgents() {
+    setRefreshingAgents(true)
+    try {
+      setRunnerRows([await api<LocalRuntime>(`/api/v1/projects/${projectId}/runtime`)])
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not refresh agents')
+    } finally { setRefreshingAgents(false) }
+  }
+  async function enableAgentDiscovery() {
+    if (!settings?.auto_discover_agents) {
+      if (!await saveAgentDiscovery(true)) return
+      setMessage('Autodiscovery enabled. Newly detected agents will appear after the runner refreshes.')
+    } else {
+      setMessage('Install or configure an ACP agent on this computer; discovered agents will appear after the runner refreshes.')
+    }
+    setAddAgentOpen(false)
+  }
+  async function checkDestination() {
+    setMessage(''); setCheckedDestination('')
+    try {
+      const result = await api<{ data_dir: string }>('/api/v1/settings', { method: 'PUT', body: JSON.stringify({ check_data_dir: destination }) })
+      setCheckedDestination(result.data_dir)
+      setMessage(`Location is ready: ${result.data_dir}`)
+    } catch (error) { setMessage(String(error)) }
+  }
+  async function moveData() {
+    setMessage('')
+    try {
+      const result = await api<{ data_dir: string; restart_required: string }>('/api/v1/settings', { method: 'PUT', body: JSON.stringify({ data_dir: checkedDestination }) })
+      setMessage(`Data moved to ${result.data_dir}. Restart Studio to use it.`)
+      setSettings((current) => current ? { ...current, data_dir: result.data_dir } : current)
+      setCheckedDestination('')
+    } catch (error) { setMessage(String(error)); setCheckedDestination('') }
+  }
+  async function saveKey(event: React.FormEvent) {
+    event.preventDefault(); setMessage('')
+    try {
+      await api('/api/v1/settings', { method: 'PUT', body: JSON.stringify({ wandb_api_key: key }) })
+      setKey(''); setSettings((current) => current ? { ...current, wandb_api_key_set: Boolean(key.trim()), wandb_api_key_source: key.trim() ? 'studio' : null } : current); setMessage('W&B API key saved globally.')
+    } catch (error) { setMessage(String(error)) }
+  }
+  return <div className="settings-page"><PageHeading eyebrow="STUDIO" title="Settings" description="Manage local data and environment settings." />
+    <Tabs defaultValue="agents" className="settings-tabs"><TabsList aria-label="Settings sections"><TabsTrigger value="agents"><Bot size={15} /> Agents</TabsTrigger><TabsTrigger value="data"><Database size={15} /> Data</TabsTrigger><TabsTrigger value="ssh"><Server size={15} /> SSH hosts</TabsTrigger><TabsTrigger value="environment"><KeyRound size={15} /> Environment</TabsTrigger></TabsList>
+    <TabsContent value="agents"><div className="agent-settings-page">
+      <div className="agent-settings-context"><span>Configuring agents for</span><select aria-label="Choose computer" value={runner?.id ?? ''} onChange={(event) => setRunnerId(event.target.value)}>{runnerRows.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><span className={`agent-online-state ${runner?.online ? 'is-online' : ''}`}>{runner?.online ? 'Online' : 'Offline'}</span></div>
+      <p className="agent-settings-description">Choose the agents Hiraku Studio can run on this computer and whether they are available in Chats.</p>
+      <div className="agent-settings-toolbar">
+        <Dialog open={addAgentOpen} onOpenChange={setAddAgentOpen}>
+          <DialogTrigger asChild><Button variant="outline" size="sm"><Plus size={14} /> Add agent</Button></DialogTrigger>
+          <DialogContent><DialogHeader><DialogTitle>Add an agent</DialogTitle><DialogDescription>Install an ACP-compatible agent on this computer, or configure a custom command with HIRAKU_STUDIO_&lt;NAME&gt;_ACP_COMMAND. With autodiscovery enabled, it will appear here after the runner refreshes.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setAddAgentOpen(false)}>Close</Button><Button onClick={() => void enableAgentDiscovery()}>{settings?.auto_discover_agents ? 'Done' : 'Enable autodiscovery'}</Button></DialogFooter></DialogContent>
+        </Dialog>
+        <Button variant="outline" size="sm" disabled={!runner || refreshingAgents} onClick={() => void refreshAgents()}><RefreshCw size={14} className={refreshingAgents ? 'spin' : ''} /> Refresh</Button>
+      </div>
+      <div className="agent-settings-list">
+        <AgentSettingsRow icon={<Sparkles size={16} />} title="OpenCode" description="Model and mode options come from ACP when a session starts." enabled={agentSettings.opencode ?? runner?.enabled_agents?.opencode ?? true} disabled={agentBusy || !runner} onToggle={(enabled) => void saveAgentSettings({ ...agentSettings, opencode: enabled })} />
+        {availableAgents.map(([name]) => {
+          const enabled = agentSettings[name] ?? false
+          const label = name === 'codex' ? 'OpenAI Codex' : agentName(name)
+          const launchable = runner?.agents[name] === 'launchable'
+          return <AgentSettingsRow key={name} icon={modelIcon(name, label)} title={label} description={launchable ? 'Downloads and runs the ACP adapter when started' : enabled ? 'Enabled for new chats' : 'Off'} enabled={enabled} disabled={agentBusy || !runner} onToggle={(next) => {
+            if (next && launchable && !window.confirm(`Enable ${label}? Hiraku will download and run its ACP adapter when you start a session.`)) return
+            void saveAgentSettings({ ...agentSettings, [name]: next })
+          }} />
+        })}
+        {!availableAgents.length && <p className="agent-settings-empty">No ACP agents detected on this computer yet.</p>}
+        <AgentSettingsRow icon={<Search size={16} />} title="Show custom agents" description="Include agents configured with HIRAKU_STUDIO_<NAME>_ACP_COMMAND. Supported agents remain available regardless." enabled={settings?.auto_discover_agents ?? true} disabled={agentBusy || !settings} onToggle={(enabled) => void saveAgentDiscovery(enabled)} />
+      </div>
+    </div></TabsContent>
+    <TabsContent value="data"><h2>Data directory</h2><Card className="settings-card"><CardHeader><CardTitle>Current location</CardTitle><CardDescription>{settings?.data_dir ?? 'Loading…'}</CardDescription></CardHeader><CardContent><div className="dialog-form"><Label htmlFor="data-dir">New location</Label><Input id="data-dir" value={destination} onChange={(event) => { setDestination(event.target.value); setCheckedDestination('') }} placeholder="/path/to/hiraku-data" /><div className="settings-actions"><Button type="button" variant="outline" disabled={!destination.trim()} onClick={() => void checkDestination()}>Check location</Button>{checkedDestination === destination && <Button type="button" onClick={() => void moveData()}>Move data here</Button>}</div></div></CardContent></Card></TabsContent>
+    <TabsContent value="ssh"><h2>SSH hosts</h2><Card className="settings-card"><CardHeader><CardTitle>Configured hosts</CardTitle><CardDescription>Read from ~/.ssh/config on this computer. Select a host to inspect its options.</CardDescription></CardHeader><CardContent className="ssh-host-list">{settings?.ssh_hosts.length ? settings.ssh_hosts.map(({ name, options }) => <details key={name}><summary>{name}</summary><dl>{Object.entries(options).map(([option, value]) => <div key={option}><dt>{option}</dt><dd>{value}</dd></div>)}</dl></details>) : 'No named hosts found.'}</CardContent></Card></TabsContent>
+    <TabsContent value="environment"><h2>Environment</h2><Card className="settings-card"><CardHeader><CardTitle>Weights & Biases</CardTitle><CardDescription>{settings?.wandb_api_key_source === 'environment' ? 'Using WANDB_API_KEY from the Studio process environment.' : settings?.wandb_api_key_source === 'studio' ? 'Using the API key saved in Studio settings (owner-only file permissions).' : settings?.wandb_api_key_source === 'netrc' ? 'Using the password for api.wandb.ai in ~/.netrc.' : 'No key is configured. Add one here, set WANDB_API_KEY in the environment, or add api.wandb.ai to ~/.netrc.'}</CardDescription></CardHeader><CardContent><form className="dialog-form" onSubmit={saveKey}><Label htmlFor="wandb-key">WANDB_API_KEY</Label><Input id="wandb-key" type="password" autoComplete="new-password" value={key} onChange={(event) => setKey(event.target.value)} placeholder="Enter a new key" /><Button disabled={!key.trim()}>Save key</Button></form></CardContent></Card></TabsContent></Tabs>
+    {message && <p role="status">{message}</p>}
   </div>
 }
 
+function AgentSettingsRow({ icon, title, description, enabled, disabled, onToggle }: {
+  icon: React.ReactNode; title: string; description: string; enabled: boolean; disabled: boolean
+  onToggle: (enabled: boolean) => void
+}) {
+  return <div className="agent-settings-row">
+    <span className="agent-settings-icon" aria-hidden="true">{icon}</span>
+    <span className="agent-settings-copy"><strong>{title}</strong><small>{description}</small></span>
+    <button className={`agent-settings-switch ${enabled ? 'is-enabled' : ''}`} type="button" role="switch" aria-label={`Enable ${title}`} aria-checked={enabled} disabled={disabled} onClick={() => onToggle(!enabled)}><span /></button>
+  </div>
+}
+
+function ProjectDirectory({ projects, onOpen, onCreate }: { projects: Project[]; onOpen: (id: string) => void; onCreate: () => void }) {
+  const [query, setQuery] = useState('')
+  const visible = projects.filter((project) => `${project.name} ${project.path}`.toLowerCase().includes(query.toLowerCase()))
+  return <section className="project-directory">
+    <header><div><h1>Your projects</h1><p>Spaces where your team and agents think, share and work together.</p></div><Button onClick={onCreate}><Plus size={15} /> New project</Button></header>
+    <label className="project-directory-search"><Search size={15} /><Input aria-label="Search your projects" placeholder="Search your projects" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
+    {visible.length ? <div className="project-directory-grid">{visible.map((project) => <button className="project-directory-card" key={project.id} onClick={() => onOpen(project.id)}><strong>{project.name}</strong><span>Local Hiraku project</span><small>{project.role}</small></button>)}</div> : <p className="project-directory-empty">{projects.length ? 'No projects match your search.' : 'No projects yet. Create one to get started.'}</p>}
+  </section>
+}
+
 function Overview({ project, records, jobs, chats, runners, setSection, onRecord, onRefresh }: {
-  project: Project; records: RecordItem[]; jobs: Job[]; chats: ResearchChat[]; runners: Runner[]
+  project: Project; records: RecordItem[]; jobs: Job[]; chats: ResearchChat[]; runners: LocalRuntime[]
   setSection: (section: Section) => void; onRecord: (record: RecordItem) => void; onRefresh: () => void
 }) {
   const recentRecords = [...records].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 5)
@@ -550,12 +827,12 @@ function Overview({ project, records, jobs, chats, runners, setSection, onRecord
   const jobStates = [...new Set(jobs.map((job) => job.state.toLowerCase()))]
     .map((state) => ({ state, count: jobs.filter((job) => job.state.toLowerCase() === state).length }))
   return <>
-    <PageHeading eyebrow="PROJECT OVERVIEW" title={project.name} description={`${project.role} · created ${new Date(project.created_at).toLocaleDateString()}`} action={<Button variant="outline" onClick={onRefresh}><Activity size={15} /> Refresh</Button>} />
+    <PageHeading eyebrow="PROJECT OVERVIEW" title="Overview" description={`${project.name} · ${project.role} · created ${new Date(project.created_at).toLocaleDateString()}`} action={<Button variant="outline" onClick={onRefresh}><Activity size={15} /> Refresh</Button>} />
     <div className="stats-grid">
       <StatCard label="Research records" value={records.length} detail="Ideas, methods & findings" icon={BookOpen} tone="mint" />
       <StatCard label="Experiments running" value={jobs.filter((job) => ['active', 'running', 'dispatched'].includes(job.state.toLowerCase())).length} detail={`${jobs.length} total submissions`} icon={FlaskConical} tone="blue" />
-      <StatCard label="Completed jobs" value={jobs.filter((job) => job.state.toLowerCase() === 'completed').length} detail="Across connected runners" icon={Check} tone="lavender" />
-      <StatCard label="Team & runners" value={runners.length} detail={`${runners.filter((runner) => runner.online).length} online now`} icon={Network} tone="peach" />
+      <StatCard label="Completed jobs" value={jobs.filter((job) => job.state.toLowerCase() === 'completed').length} detail="From this project" icon={Check} tone="lavender" />
+      <StatCard label="Local compute" value={runners.length} detail={`${runners.filter((runner) => runner.online).length} active`} icon={Network} tone="peach" />
     </div>
     <Group className="overview-grid overview-resizable" orientation="horizontal" defaultLayout={{ records: 60, activity: 40 }}>
       <Panel id="records" minSize="35%"><Card className="panel-card recent-panel"><CardHeader className="panel-heading"><div><CardTitle>Research records</CardTitle><CardDescription>All records in this project</CardDescription></div><Button variant="ghost" size="sm" onClick={() => setSection('Records')}>Open records <ArrowUpRight size={13} /></Button></CardHeader><CardContent className="panel-content">
@@ -563,13 +840,13 @@ function Overview({ project, records, jobs, chats, runners, setSection, onRecord
       </CardContent></Card></Panel>
       <ResizeHandle className="overview-resize-handle" aria-label="Resize overview panels" />
       <Panel id="activity" minSize="30%"><Card className="panel-card activity-panel"><CardHeader className="panel-heading"><div><CardTitle>Recent activity</CardTitle><CardDescription>What's happening in the project</CardDescription></div><Activity size={16} className="heading-icon" /></CardHeader><CardContent className="panel-content">
-        {!!jobStates.length && <div className="job-state-chart" role="img" aria-label="Jobs by status"><ResponsiveContainer width="100%" height={130}><BarChart data={jobStates} margin={{ top: 4, right: 8, bottom: 0, left: -18 }}><CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" /><XAxis dataKey="state" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} /><YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} /><Tooltip /><Bar dataKey="count" name="Jobs" fill="var(--state-running)" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>}
-        {recentJobs.length ? <div className="activity-list">{recentJobs.map((job) => <div key={job.id} className="activity-row"><div className="activity-icon"><TerminalSquare size={15} /></div><div className="activity-main"><strong>{job.command.join(' ')}</strong><span>{job.record_id || 'Unattributed'} · {job.executor}</span></div><StatusPill state={job.state} /><span className="row-time">{timeAgo(job.updated_at)}</span></div>)}</div> : <EmptyInline icon={Activity} title="No experiments yet" copy="Run a command through one of your connected compute runners." action="Explore jobs" onClick={() => setSection('Jobs')} />}
+        {!!jobStates.length && <div className="job-state-chart" role="img" aria-label="Jobs by status"><ResponsiveContainer width="100%" height={130}><BarChart data={jobStates} margin={{ top: 4, right: 8, bottom: 0, left: -18 }}><CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-subtle)" /><XAxis dataKey="state" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} /><YAxis allowDecimals={false} tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: 'var(--text-muted)' }} /><ChartTooltip /><Bar dataKey="count" name="Jobs" fill="var(--state-running)" radius={[4, 4, 0, 0]} /></BarChart></ResponsiveContainer></div>}
+        {recentJobs.length ? <div className="activity-list">{recentJobs.map((job) => <div key={job.id} className="activity-row"><div className="activity-icon"><TerminalSquare size={15} /></div><div className="activity-main"><strong>{job.command.join(' ')}</strong><span>{job.record_id || 'Unattributed'} · {job.executor}</span></div><StatusPill state={job.state} /><span className="row-time">{timeAgo(job.updated_at)}</span></div>)}</div> : <EmptyInline icon={Activity} title="No experiments yet" copy="Run a command through this computer's available executors." action="Explore jobs" onClick={() => setSection('Jobs')} />}
       </CardContent></Card></Panel>
     </Group>
     <div className="lower-grid">
-      <Card className="panel-card focus-card"><CardHeader className="panel-heading"><div><CardTitle>Project activity</CardTitle><CardDescription>Current totals from shared project data</CardDescription></div></CardHeader><CardContent className="activity-summary"><div><span>Records</span><strong>{records.length.toLocaleString()}</strong></div><div><span>Experiment jobs</span><strong>{jobs.length.toLocaleString()}</strong></div><div><span>Active jobs</span><strong>{jobs.filter((job) => ['queued', 'dispatched', 'active', 'running'].includes(job.state.toLowerCase())).length.toLocaleString()}</strong></div></CardContent></Card>
-      <Card className="panel-card agent-card"><CardHeader className="panel-heading"><div><CardTitle>Chats</CardTitle><CardDescription>Private research conversations</CardDescription></div><Sparkles size={16} className="heading-icon" /></CardHeader><CardContent className="agent-card-body">{chats.length ? chats.slice(0, 2).map((chat) => <div className="session-mini" key={chat.id}><Avatar className="agent-avatar"><AvatarFallback>{chat.title.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar><div><strong>{chat.title}</strong><span>{timeAgo(chat.updated_at)}</span></div><span className="nav-count">{chat.sessions.length}</span></div>) : <div className="agent-empty"><div className="agent-orbit"><Sparkles size={17} /></div><p>No chats yet</p><span>Start a research conversation.<br />Your chat stays yours.</span></div>}<div className="agent-card-footer"><span><ShieldCheck size={13} /> Private chats</span><Button variant="outline" size="sm" onClick={() => setSection('Chats')}>Open chats</Button></div></CardContent></Card>
+      <Card className="panel-card focus-card"><CardHeader className="panel-heading"><div><CardTitle>Project activity</CardTitle><CardDescription>Local records and experiment history</CardDescription></div></CardHeader><CardContent className="activity-summary"><div><span>Records</span><strong>{records.length.toLocaleString()}</strong></div><div><span>Experiment jobs</span><strong>{jobs.length.toLocaleString()}</strong></div><div><span>Active jobs</span><strong>{jobs.filter((job) => ['queued', 'dispatched', 'active', 'running'].includes(job.state.toLowerCase())).length.toLocaleString()}</strong></div></CardContent></Card>
+      <Card className="panel-card agent-card"><CardHeader className="panel-heading"><div><CardTitle>Agent sessions</CardTitle><CardDescription>Local research conversations</CardDescription></div><Sparkles size={16} className="heading-icon" /></CardHeader><CardContent className="agent-card-body">{chats.length ? chats.slice(0, 2).map((chat) => <div className="session-mini" key={chat.id}><Avatar className="agent-avatar"><AvatarFallback>{chat.title.slice(0, 1).toUpperCase()}</AvatarFallback></Avatar><div><strong>{chat.title}</strong><span>{timeAgo(chat.updated_at)}</span></div><span className="nav-count">{chat.sessions.length}</span></div>) : <div className="agent-empty"><div className="agent-orbit"><Sparkles size={17} /></div><p>No sessions yet</p><span>Start a research conversation.<br />Your chat stays local.</span></div>}<div className="agent-card-footer"><span><ShieldCheck size={13} /> Local session history</span><Button variant="outline" size="sm" onClick={() => setSection('Chats')}>New session</Button></div></CardContent></Card>
     </div>
   </>
 }
@@ -584,12 +861,19 @@ function EmptyInline({ icon: Icon, title, copy, action, onClick }: { icon: typeo
 
 function RecordsPage({ records, search, setSearch, onRecord }: { records: RecordItem[]; search: string; setSearch: (value: string) => void; onRecord: (record: RecordItem) => void }) {
   const [filter, setFilter] = useState('all')
-  const shown = filter === 'all' ? records : records.filter((record) => record.type.toLowerCase() === filter)
+  const [sort, setSort] = useState('updated-desc')
+  const filtered = filter === 'all' ? records : records.filter((record) => record.type.toLowerCase() === filter)
+  const shown = [...filtered].sort((left, right) => {
+    const comparison = sort.startsWith('updated')
+      ? left.updated_at.localeCompare(right.updated_at)
+      : (left.title || left.id).localeCompare(right.title || right.id)
+    return sort.endsWith('asc') ? comparison : -comparison
+  })
   const types = [...new Set(records.map((record) => record.type.toLowerCase()))]
   return <><PageHeading eyebrow="SCIENTIFIC MEMORY" title="Research records" description="Ideas, methods, decisions, and findings that carry your work forward." />
     <div className="record-browser">
-      <div className="record-browser-tools"><div className="search-field"><Search size={15} /><Input aria-label="Search records" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search records…" /></div><label className="sr-only" htmlFor="record-type">Filter by record type</label><select id="record-type" className="toolbar-select" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All types ({records.length})</option>{types.map((type) => <option key={type} value={type}>{type}</option>)}</select><span className="record-count">{shown.length} {shown.length === 1 ? 'record' : 'records'}</span></div>
-      {shown.length ? <div className="record-list" aria-label="Research records">{shown.map((record) => <button className="record-list-row" key={record.id} onClick={() => onRecord(record)}><span className="record-list-main"><strong>{record.title || record.id}</strong><span className="record-list-path">{record.id}</span>{record.description && <span className="record-list-description">{record.description}</span>}</span><span className="record-list-meta"><span className="type-chip">{record.type}</span><StatusPill state={record.status} /><span className="table-time" title={new Date(record.updated_at).toLocaleString()}>{timeAgo(record.updated_at)}</span><ChevronRight size={15} aria-hidden="true" /></span></button>)}</div> : <div className="record-empty"><BookOpen size={18} /><strong>{records.length ? 'No matching records' : 'No research records yet'}</strong><span>{records.length ? 'Try another search or record type.' : 'Create a record with Hiraku CLI or MCP and it will appear here.'}</span></div>}
+      <div className="record-browser-tools"><div className="search-field"><Search size={15} /><Input aria-label="Search records" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search records…" /></div><label className="sr-only" htmlFor="record-type">Filter by record type</label><select id="record-type" className="toolbar-select" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All types ({records.length})</option>{types.map((type) => <option key={type} value={type}>{type}</option>)}</select><label className="sr-only" htmlFor="record-sort">Sort records</label><select id="record-sort" className="toolbar-select" value={sort} onChange={(event) => setSort(event.target.value)}><option value="updated-desc">Recently updated</option><option value="updated-asc">Oldest updated</option><option value="title-asc">Title A–Z</option><option value="title-desc">Title Z–A</option></select><span className="record-count">{shown.length} {shown.length === 1 ? 'record' : 'records'}</span></div>
+      {shown.length ? <div className="table-wrap"><table className="studio-table record-table"><thead><tr><th scope="col">Record</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Updated</th></tr></thead><tbody>{shown.map((record) => <tr key={record.id}><td><button className="record-table-open" onClick={() => onRecord(record)}><strong>{record.title || record.id}</strong><span>{record.id}</span>{record.description && <small>{record.description}</small>}</button></td><td><span className="type-chip">{record.type}</span></td><td><StatusPill state={record.status} /></td><td><time dateTime={record.updated_at} title={new Date(record.updated_at).toLocaleString()}>{new Date(record.updated_at).toLocaleDateString()}</time></td></tr>)}</tbody></table></div> : <div className="record-empty"><BookOpen size={18} /><strong>{records.length ? 'No matching records' : 'No research records yet'}</strong><span>{records.length ? 'Try another search or record type.' : 'Create a record with Hiraku CLI or MCP and it will appear here.'}</span></div>}
     </div>
   </>
 }
@@ -609,47 +893,176 @@ function DeleteChatButton({ projectId, chat, disabled, onDeleted }: { projectId:
   }
   return <>
     <Button variant="ghost" size="icon" aria-label={`Delete ${chat.title}`} title={disabled ? 'Cancel or finish agents before deleting' : `Delete ${chat.title}`} disabled={disabled} onClick={() => setOpen(true)}><Trash2 size={15} /></Button>
-    <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>This permanently deletes the chat, its messages, and its agent session history. Worktree files remain on the runner.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>This permanently deletes the chat, its messages, and its agent session history. Worktree files remain in the local project.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent></Dialog>
   </>
 }
 
-function StopSessionButton({ projectId, session, onStopped }: { projectId: string; session: Session; onStopped: () => void }) {
-  const [stopping, setStopping] = useState(false)
-  const [error, setError] = useState('')
-  async function stop() {
-    setStopping(true); setError('')
-    try {
-      await api(`/api/v1/projects/${projectId}/sessions/${session.id}/cancel`, { method: 'POST' })
-      onStopped()
-    } catch (problem) {
-      setStopping(false)
-      setError(problem instanceof Error ? problem.message : 'Could not stop agent')
-    }
-  }
-  return <span className="stop-session-action">
-    <Button variant="ghost" size="icon" aria-label={stopping ? `Stopping ${session.agent} session` : `Stop ${session.agent} session`} title={stopping ? 'Waiting for runner confirmation' : 'Stop active agent'} disabled={stopping} onClick={() => void stop()}>
-      {stopping ? <LoaderCircle className="spin" size={15} /> : <CircleStop size={15} />}
-    </Button>
-    {error && <span className="stop-session-error" role="alert">{error}</span>}
-  </span>
+type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
+type ACPToolPart = { type: 'tool-call'; toolCallId: string; toolName: string; args: ToolCallMessagePart['args']; argsText: string; result?: unknown; isError?: boolean; isPreliminary?: boolean }
+type ACPMessagePart = { type: 'text'; text: string; plan?: boolean } | ACPToolPart
+
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+const markdownTextPattern = /\n|```|`|\\\(|\\\[|[*_~]|\[[^\]]+\]\(|^\s{0,3}(?:#{1,6}\s|>|[-+*]\s|\d+\.\s)/m
+
+const ChatTextPart: TextMessagePartComponent = ({ text, status }) => {
+  const hasText = Boolean(text.trim())
+  return <div className="assistant-markdown">
+    {markdownTextPattern.test(text)
+      ? hasText && <Suspense fallback={<span className="inline-block min-h-4" />}><StreamdownTextPrimitive /></Suspense>
+      : <StreamingText segments={[{ text }]} count={text.split(' ').length} streaming={status.type === 'running' && hasText} className="min-h-0 max-w-none text-inherit" />}
+  </div>
 }
 
-type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
-type ACPToolPart = { type: 'tool-call'; toolCallId: string; toolName: string; args: Record<string, unknown>; argsText: string; result?: unknown; isError?: boolean; isPreliminary?: boolean }
-type ACPMessagePart = { type: 'text'; text: string } | ACPToolPart
+function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: () => Promise<void> }) {
+  const previousCreatedAt = useAuiState((state) =>
+    state.message.index > 0 ? state.thread.messages[state.message.index - 1]?.createdAt : undefined,
+  )
+  const day = dateFormat.format(message.createdAt)
+  const newDay = !previousCreatedAt || dateFormat.format(previousCreatedAt) !== day
+  const waiting = message.role === 'assistant' && message.status?.type === 'running' && message.content.length === 0
+  const failed = message.role === 'assistant' && message.status?.type === 'incomplete' && message.status.reason === 'error'
+  const detail = failed && typeof message.status.error === 'string' ? message.status.error : 'The agent could not complete this response.'
 
-function SessionChat({ projectId, session, chatId }: { projectId: string; session: Session; chatId: string }) {
+  return <>
+    {newDay && <div role="separator" className="my-2 flex items-center gap-3 px-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />{day}<span className="h-px flex-1 bg-border" /></div>}
+    <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full px-2 text-sm leading-relaxed', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
+      <MessagePrimitive.Parts components={{ Text: ChatTextPart, ToolGroup, tools: { Fallback: AgentToolCall } }} />
+      {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
+      {failed && <MessageFailure detail={detail} onRetry={onRetry} />}
+      {message.role === 'assistant' && message.status?.type !== 'running' && <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
+        <ActionBarPrimitive.Copy aria-label="Copy response" title="Copy response" className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent"><Copy size={13} /></ActionBarPrimitive.Copy>
+        <ActionBarMorePrimitive.Root>
+          <ActionBarMorePrimitive.Trigger aria-label="More message actions" title="More" className="inline-flex size-7 items-center justify-center rounded-md hover:bg-accent"><MoreHorizontal size={15} /></ActionBarMorePrimitive.Trigger>
+          <ActionBarMorePrimitive.Content align="start" side="bottom" sideOffset={4} className="z-50 min-w-40 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md">
+            <ActionBarPrimitive.ExportMarkdown asChild>
+              <ActionBarMorePrimitive.Item className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-none focus:bg-accent"><FileText size={13} />Export as Markdown</ActionBarMorePrimitive.Item>
+            </ActionBarPrimitive.ExportMarkdown>
+          </ActionBarMorePrimitive.Content>
+        </ActionBarMorePrimitive.Root>
+      </ActionBarPrimitive.Root>}
+      {message.role === 'user' && <MessagePrimitive.Attachments>{({ attachment }) => <AttachmentPrimitive.Root className="mt-2 inline-flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name />{attachment.content?.some((part) => part.type === 'image') && <img className="ml-1 size-10 rounded object-cover" src={(attachment.content?.find((part) => part.type === 'image') as { image: string }).image} alt={attachment.name} />}</AttachmentPrimitive.Root>}</MessagePrimitive.Attachments>}
+      {message.role === 'assistant' && message.status?.type !== 'running' && <time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="mt-2 block text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time>}
+    </MessagePrimitive.Root>
+  </>
+}
+
+function MessageFailure({ detail, onRetry }: { detail: string; onRetry?: () => Promise<void> }) {
+  const [retrying, setRetrying] = useState(false)
+
+  if (!onRetry) return <p role="alert" className="mt-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{detail}</p>
+
+  return <ErrorState
+    title="Response failed"
+    detail={detail}
+    retrying={retrying}
+    onRetry={() => {
+      if (!onRetry) return
+      setRetrying(true)
+      void onRetry().catch(() => setRetrying(false))
+    }}
+    className="max-w-none"
+  />
+}
+
+function NativePlan({ entries }: { entries: NonNullable<SessionEventPayload['entries']> }) {
+  const steps = entries.filter((entry) => entry.content).map((entry) => ({ label: entry.content!, id: entry.content }))
+  const active = entries.filter((entry) => entry.content).findIndex((entry) => !['completed', 'done'].includes((entry.status ?? '').toLowerCase()))
+  return <AgentPlan steps={steps} activeIndex={active < 0 ? steps.length : active} className="mt-2 max-w-none" />
+}
+
+function ElicitationCard({ event, base, onError, response }: {
+  event: SessionEvent
+  base: string
+  onError: (message: string) => void
+  response?: { action?: SessionEventPayload['action']; content?: SessionEventPayload['content'] }
+}) {
+  const schema = event.payload.mode?.requestedSchema
+  const properties = Object.entries(schema?.properties ?? {})
+  const responseContent = response?.content && typeof response.content === 'object' && !Array.isArray(response.content)
+    ? response.content as Record<string, unknown>
+    : undefined
+  const [values, setValues] = useState<Record<string, string>>(() => Object.fromEntries(
+    properties.map(([name, field]) => [name, field.default == null ? '' : String(field.default)]),
+  ))
+  const [state, setState] = useState<'request' | 'accepted' | 'declined'>('request')
+  const [pending, setPending] = useState(false)
+  // shortcut: supports flat scalar fields and string choices; add nested and multi-value fields when ACP requests them.
+  const fields: ElicitationField[] = properties.map(([name, field]) => ({
+    name,
+    label: field.title || name,
+    value: String(responseContent?.[name] ?? values[name] ?? (field.default == null ? '' : field.default)),
+    kind: field.enum?.length ? 'choice' : field.type === 'boolean' ? 'toggle' : 'text',
+    options: field.enum?.map(String),
+    required: schema?.required?.includes(name),
+  }))
+
+  async function respond(action: 'accept' | 'decline') {
+    setPending(true)
+    try {
+      const content = Object.fromEntries(properties.flatMap(([name, field]) => {
+        const value = values[name] ?? (field.default == null ? '' : String(field.default))
+        if (value === '') return []
+        const result = field.type === 'boolean' ? value === 'true'
+          : field.type === 'integer' ? Number.parseInt(value, 10)
+            : field.type === 'number' ? Number(value)
+              : field.enum?.find((choice) => String(choice) === value) ?? value
+        return [[name, result]]
+      }))
+      await api(`${base}/elicitation/${event.payload.elicitation_id}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          action,
+          request_id: event.payload.request_id,
+          content: action === 'accept' ? content : undefined,
+        }),
+      })
+      setState(action === 'accept' ? 'accepted' : 'declined')
+    } catch (problem) {
+      onError(problem instanceof Error ? problem.message : 'Could not submit your response')
+    } finally {
+      setPending(false)
+    }
+  }
+  return <ElicitationForm
+    server="Agent"
+    message={event.payload.message || 'The agent needs your input to continue.'}
+    fields={fields}
+    state={response ? response.action === 'accept' ? 'accepted' : 'declined' : state}
+    onFieldChange={response ? undefined : (name, value) => setValues((current) => ({ ...current, [name]: value }))}
+    onAccept={response ? undefined : () => void respond('accept')}
+    onDecline={response ? undefined : () => void respond('decline')}
+    aria-label="Agent question"
+    className={pending ? 'pointer-events-none opacity-60' : undefined}
+  />
+}
+
+function SessionChat({ projectId, session, chatId, onRetry }: { projectId: string; session: Session; chatId: string; onRetry?: () => Promise<void> }) {
+  const nativeInspectorTarget = useContext(SessionInspectorContext)
+  const navigate = useNavigate()
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [storedMessages, setStoredMessages] = useState<StoredChatMessage[]>([])
   const [optimistic, setOptimistic] = useState<ChatMessage[]>([])
   const [isRunning, setIsRunning] = useState(false)
   const [error, setError] = useState('')
+  const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([])
+  const [configPending, setConfigPending] = useState(false)
   const [selectedNativeId, setSelectedNativeId] = useState<string | null>(null)
+  const [timelineOpen, setTimelineOpen] = useState(false)
   const [stoppingNativeIds, setStoppingNativeIds] = useState<Set<string>>(() => new Set())
+  const [permissionDecisions, setPermissionDecisions] = useState<Record<string, 'allow' | 'deny'>>({})
+  const [pendingPermissionDecisions, setPendingPermissionDecisions] = useState<Set<string>>(() => new Set())
+  const [nativeSessionId, setNativeSessionId] = useState(session.native_session_id)
+  const attachmentAdapter = useMemo(createStudioAttachmentAdapter, [])
   const lastEventId = useRef(0)
   const pendingPromptIds = useRef(new Set<string>())
+  const replyStartedAt = useRef(new Map<string, Date>())
   const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
   const chatBase = `/api/v1/projects/${projectId}/chats/${chatId}`
+
+  useEffect(() => {
+    if (session.native_session_id) setNativeSessionId(session.native_session_id)
+  }, [session.native_session_id])
 
   useEffect(() => {
     let active = true
@@ -670,7 +1083,25 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
       if (!id || id <= lastEventId.current) return
       const event = { id, ...JSON.parse(message.data) } as SessionEvent
       lastEventId.current = id
+      if (event.payload.client_id && event.kind !== 'prompt' && !replyStartedAt.current.has(event.payload.client_id)) {
+        replyStartedAt.current.set(event.payload.client_id, new Date())
+      }
       setEvents((current) => [...current, event])
+      if (event.kind === 'prompt' && event.payload.client_id) {
+        pendingPromptIds.current.add(event.payload.client_id)
+        setIsRunning(true)
+      }
+      if (event.kind === 'session_config_options' && Array.isArray(event.payload.options)) {
+        setConfigOptions(event.payload.options)
+        if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
+      }
+      if (event.kind === 'config_option_error') {
+        if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options)
+        setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
+      }
+      if (event.kind === 'error' && !event.payload.client_id) {
+        setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
+      }
       if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
         pendingPromptIds.current.delete(event.payload.client_id)
         setIsRunning(pendingPromptIds.current.size > 0)
@@ -683,14 +1114,16 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
 
   const onNew = useCallback(async (message: AppendMessage) => {
     const text = message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n').trim()
-    if (!text) return
+    const attachments = message.attachments ?? []
+    if (!text && !attachments.length) return
+    const promptAttachments = toPromptAttachments(attachments)
     const clientId = crypto.randomUUID()
     setError('')
     pendingPromptIds.current.add(clientId)
     setIsRunning(true)
-    setOptimistic((current) => [...current, { id: clientId, role: 'user', content: text, createdAt: new Date() }])
+    setOptimistic((current) => [...current, { id: clientId, role: 'user', content: text, attachments, createdAt: new Date() }])
     try {
-      const saved = await api<{ id: string }>(`${chatBase}/messages`, { method: 'POST', body: JSON.stringify({ text, client_id: clientId, session_id: session.id }) })
+      const saved = await api<{ id: string }>(`${chatBase}/messages`, { method: 'POST', body: JSON.stringify({ text, attachments: promptAttachments, client_id: clientId, session_id: session.id }) })
       setOptimistic((current) => current.map((item) => item.id === clientId ? { ...item, id: saved.id } : item))
     } catch (problem) {
       pendingPromptIds.current.delete(clientId)
@@ -699,29 +1132,72 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
     }
   }, [chatBase, session.id])
 
+  const changeConfigOption = useCallback(async (configId: string, value: string) => {
+    setConfigOptions((options) => options.map((option) => option.id === configId ? { ...option, currentValue: value } : option))
+    setConfigPending(true)
+    try {
+      await api(`${base}/config-option`, { method: 'POST', body: JSON.stringify({ config_id: configId, value }) })
+      setError('')
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : 'Could not update agent settings')
+    } finally {
+      setConfigPending(false)
+    }
+  }, [base])
+
+  const modelOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'model' || (/model/i.test(option.id) && !/effort|reasoning|thought/i.test(option.id))))
+  const effortOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'thought_level' || /effort|reasoning|thought/i.test(option.id)))
+  const contextUsage = useMemo(() => {
+    if (!nativeSessionId) return undefined
+    const update = [...events].reverse().find(({ kind, payload }) =>
+      kind === 'usage_update' && payload.acp_session_id === nativeSessionId &&
+      Number.isFinite(payload.used) && Number.isFinite(payload.size) &&
+      (payload.used ?? -1) >= 0 && (payload.size ?? 0) > 0,
+    )?.payload
+    return update ? { used: Math.round(update.used! / 1000), total: Math.round(update.size! / 1000) } : undefined
+  }, [events, nativeSessionId])
+  const sessionModels = modelOption ? configChoices(modelOption).map(({ value, name: label }) => {
+    const [, ...modelParts] = label.split(' / ')
+    const name = modelParts.length ? modelParts.join(' / ') : label
+    return { id: value, name, icon: modelIcon(value, name) }
+  }) : []
+
   const onCancel = useCallback(async () => {
-    try { await api(`${base}/cancel`, { method: 'POST' }) }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not cancel session') }
-    finally { pendingPromptIds.current.clear(); setIsRunning(false) }
+    const clientId = [...pendingPromptIds.current].at(-1)
+    if (!clientId) return
+    try { await api(`${base}/prompt/cancel`, { method: 'POST', body: JSON.stringify({ client_id: clientId }) }) }
+    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not stop generation') }
   }, [base])
 
   const acpReplies = useMemo(() => {
-    const replies = new Map<string, { parts: ACPMessagePart[]; tools: Map<string, number>; done: boolean; failed: boolean }>()
+    const replies = new Map<string, { parts: ACPMessagePart[]; tools: Map<string, number>; planIndex?: number; done: boolean; failed: boolean; error?: string }>()
     for (const event of events) {
       const payload = event.payload
-      if (!payload.client_id || (payload.acp_session_id && payload.acp_session_id !== session.native_session_id)) continue
+      if (!payload.client_id || (payload.acp_session_id && payload.acp_session_id !== nativeSessionId)) continue
       const reply = replies.get(payload.client_id) ?? { parts: [], tools: new Map<string, number>(), done: false, failed: false }
       replies.set(payload.client_id, reply)
       if (event.kind === 'prompt_complete' || event.kind === 'error') {
         reply.done = true
         reply.failed = event.kind === 'error'
+        if (reply.failed) reply.error = payload.message ?? 'The agent could not complete this response'
         continue
       }
       if (event.kind === 'agent_message_chunk') {
         const chunk = contentText(payload.content)
         const last = reply.parts.at(-1)
-        if (last?.type === 'text') last.text += chunk
+        if (last?.type === 'text' && !last.plan) last.text += chunk
         else if (chunk) reply.parts.push({ type: 'text', text: chunk })
+        continue
+      }
+      if (event.kind === 'plan' || event.kind === 'plan_update') {
+        const text = planText(payload)
+        if (text) {
+          const part = { type: 'text' as const, text, plan: true }
+          if (reply.planIndex === undefined) {
+            reply.planIndex = reply.parts.length
+            reply.parts.push(part)
+          } else reply.parts[reply.planIndex] = part
+        }
         continue
       }
       if (!['tool_call', 'tool_call_update'].includes(event.kind)) continue
@@ -730,68 +1206,95 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
       const index = reply.tools.get(id)
       const previous = index === undefined ? {} : reply.parts[index] as Record<string, unknown>
       const input = tool.rawInput ?? previous.args ?? {}
+      const status = String(tool.status ?? (previous.result as { acpStatus?: string } | undefined)?.acpStatus ?? 'running')
+      const output = tool.rawOutput ?? tool.content ?? (previous.result as { value?: unknown } | undefined)?.value ?? previous.artifact
       const call = {
         type: 'tool-call' as const, toolCallId: id,
         toolName: String(tool.title ?? tool.name ?? previous.toolName ?? 'Tool call'),
         argsText: typeof input === 'string' ? input : JSON.stringify(input, null, 2),
-        args: typeof input === 'object' && input !== null ? input : {},
-        result: { acpStatus: tool.status ?? (previous.result as { acpStatus?: string } | undefined)?.acpStatus, value: tool.rawOutput ?? tool.content ?? (previous.result as { value?: unknown } | undefined)?.value },
-        isError: tool.status === 'failed',
-        isPreliminary: !['completed', 'failed'].includes(String(tool.status)),
+        args: typeof input === 'object' && input !== null ? input as ACPToolPart['args'] : {},
+        ...(['completed', 'failed'].includes(status)
+          ? { result: { acpStatus: status, value: output } }
+          : output == null ? {} : { artifact: output }),
+        isError: status === 'failed',
+        isPreliminary: !['completed', 'failed'].includes(status),
       } as ACPToolPart
       if (index === undefined) { reply.tools.set(id, reply.parts.length); reply.parts.push(call) }
       else reply.parts[index] = call
     }
     return replies
-  }, [events, session.native_session_id])
+  }, [events, nativeSessionId])
   const messages = useMemo(() => {
     const clientByUserMessage = new Map(events
       .filter((event) => event.kind === 'prompt' && event.payload.client_id && event.payload.message_id)
       .map((event) => [event.payload.message_id!, event.payload.client_id!]))
+    const createdAtByClientId = new Map<string, Date>()
+    for (const message of storedMessages) {
+      const clientId = message.role === 'user' ? clientByUserMessage.get(message.id) : undefined
+      if (clientId) createdAtByClientId.set(clientId, new Date(message.created_at))
+    }
+    for (const message of optimistic) createdAtByClientId.set(message.id, message.createdAt)
     const renderedReplies = new Set<string>()
     let currentClientId: string | undefined
+    const attachmentsByMessageId = new Map(events
+      .filter((event) => event.kind === 'prompt' && event.payload.message_id)
+      .map((event) => [event.payload.message_id!, fromPromptAttachments(event.payload.attachments)]))
     const persisted = storedMessages.map((message) => {
       if (message.role === 'user') {
         currentClientId = clientByUserMessage.get(message.id)
-        return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
+        return { id: message.id, role: message.role, content: message.content, attachments: attachmentsByMessageId.get(message.id) ?? [], createdAt: new Date(message.created_at) }
       }
       const clientId = currentClientId
       currentClientId = undefined
       const reply = clientId ? acpReplies.get(clientId) : undefined
-      if (!reply?.parts.length) return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
+      if (!reply) return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
       renderedReplies.add(clientId!)
+      const status = !reply.done
+        ? { type: 'running' as const }
+        : reply.failed
+          ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error }
+          : { type: 'complete' as const, reason: 'stop' as const }
+      if (!reply.parts.length) return { id: message.id, role: message.role, content: message.content, status, createdAt: new Date(message.created_at) }
       const parts = [...reply.parts]
-      const streamedText = parts.filter((part) => part.type === 'text').map((part) => part.text).join('')
+      const streamedText = parts.flatMap((part) => part.type === 'text' && !part.plan ? [part.text] : []).join('')
       if (streamedText !== message.content) {
-        const firstText = parts.findIndex((part) => part.type === 'text')
-        const rest: ACPMessagePart[] = parts.filter((part) => part.type !== 'text')
-        rest.splice(firstText < 0 ? 0 : Math.min(firstText, rest.length), 0, { type: 'text', text: message.content })
-        return { id: message.id, role: message.role, content: rest, status: { type: 'complete' as const }, createdAt: new Date(message.created_at) }
+        let textAdded = false
+        const rest = parts.flatMap((part): ACPMessagePart[] => {
+          if (part.type !== 'text' || part.plan) return [part]
+          if (textAdded) return []
+          textAdded = true
+          return [{ type: 'text', text: message.content }]
+        })
+        if (!textAdded) rest.unshift({ type: 'text', text: message.content })
+        return { id: message.id, role: message.role, content: rest, status, createdAt: new Date(message.created_at) }
       }
-      return { id: message.id, role: message.role, content: parts, status: { type: 'complete' as const }, createdAt: new Date(message.created_at) }
+      return { id: message.id, role: message.role, content: parts, status, createdAt: new Date(message.created_at) }
     })
     const storedIds = new Set(storedMessages.map((message) => message.id))
-    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && reply.parts.length).flatMap(([id, reply]) => {
-      const content = reply.parts.filter((part) => part.type !== 'text' || !storedMessages.some(
+    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && (reply.parts.length || !reply.done)).flatMap(([id, reply]) => {
+      const content = reply.parts.filter((part) => part.type !== 'text' || part.plan || !storedMessages.some(
         (message) => message.role === 'assistant' && message.content.includes(part.text),
       ))
-      return content.length ? [{
+      return content.length || !reply.done || reply.failed ? [{
         id: `stream-${id}`,
         role: 'assistant' as const,
         content,
-        status: reply.done ? { type: reply.failed ? 'incomplete' as const : 'complete' as const } : { type: 'running' as const },
-        createdAt: new Date(),
+        status: reply.done
+          ? reply.failed ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error } : { type: 'complete' as const, reason: 'stop' as const }
+          : { type: 'running' as const },
+        createdAt: replyStartedAt.current.get(id) ?? createdAtByClientId.get(id) ?? new Date(),
       }] : []
     })
     return [...persisted, ...optimistic.filter((message) => !storedIds.has(message.id)), ...pending]
   }, [acpReplies, events, optimistic, storedMessages])
-  const runtime = useExternalStoreRuntime({ messages, isRunning, convertMessage: (message) => message, onNew, onCancel })
-  const pendingPermissions = events.filter(isPermissionRequest).filter((event) => !events.some((reply) => reply.kind === 'permission_response' && reply.payload.permission_id === event.payload.permission_id))
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({ messages, isRunning, convertMessage: (message) => message, onNew, onCancel, isSendDisabled: configPending, adapters: { attachments: attachmentAdapter } })
+  const permissionRequests = events.filter(isPermissionRequest)
+  const elicitationRequests = events.filter(isElicitationRequest)
   const nativeSubagents = useMemo(() => {
     const sessions = new Map<string, NativeSubagent>()
     for (const event of events) {
       const payload = event.payload
-      if (event.kind !== 'subagent_update' || payload.acp_session_id !== session.native_session_id || !payload.sessionId) continue
+      if (event.kind !== 'subagent_update' || payload.acp_session_id !== nativeSessionId || !payload.sessionId) continue
       const previous = sessions.get(payload.sessionId) ?? { id: payload.sessionId }
       sessions.set(payload.sessionId, {
         ...previous,
@@ -803,13 +1306,14 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
       })
     }
     return [...sessions.values()]
-  }, [events, session.native_session_id])
+  }, [events, nativeSessionId])
   const selectedNative = nativeSubagents.find((child) => child.id === selectedNativeId)
   const nativeActivity = useMemo(() => {
     if (!selectedNative) return []
     const rows: { id: string; kind: string; text: string; payload: SessionEventPayload }[] = []
     const chunks = new Map<string, number>()
     const toolCalls = new Map<string, number>()
+    let planIndex: number | undefined
     for (const event of events) {
       if (event.payload.acp_session_id !== selectedNative.id) continue
       if (['agent_message', 'agent_message_chunk', 'session_message', 'session_message_chunk'].includes(event.kind)) {
@@ -835,12 +1339,27 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
             payload: { ...rows[index].payload, ...event.payload },
           }
         }
-      } else if (['plan_update', 'terminal_update'].includes(event.kind)) {
+      } else if (event.kind === 'plan' || event.kind === 'plan_update') {
+        const text = planText(event.payload)
+        if (text) {
+          const row = { id: 'plan', kind: 'Plan', text, payload: event.payload }
+          if (planIndex === undefined) {
+            planIndex = rows.length
+            rows.push(row)
+          } else rows[planIndex] = row
+        }
+      } else if (event.kind === 'terminal_update') {
         rows.push({ id: String(event.id), kind: event.kind.replaceAll('_', ' '), text: event.payload.title ?? '', payload: event.payload })
       }
     }
     return rows
   }, [events, selectedNative])
+  const timelineSteps = useMemo(() => nativeActivity.map((item) => ({
+    id: item.id,
+    verb: item.kind,
+    chip: (item.text || 'Activity').replace(/\s+/g, ' ').slice(0, 32),
+    icon: Activity,
+  })), [nativeActivity])
 
   async function stopNativeSubagent(child: NativeSubagent) {
     setStoppingNativeIds((current) => new Set(current).add(child.id))
@@ -859,61 +1378,194 @@ function SessionChat({ projectId, session, chatId }: { projectId: string; sessio
   }
 
   async function decide(id: string, decision: 'allow' | 'deny') {
-    try { await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ decision }) }) }
+    setPendingPermissionDecisions((current) => new Set(current).add(id))
+    try {
+      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ decision }) })
+      setPermissionDecisions((current) => ({ ...current, [id]: decision }))
+    }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not send permission decision') }
+    finally {
+      setPendingPermissionDecisions((current) => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
+    }
   }
+
+  const slashItems: TriggerItem[] = [
+    ...(isRunning ? [{ id: 'stop', type: 'command', label: '/stop', description: 'Stop the current response' }] : []),
+    { id: 'new', type: 'command', label: '/new', description: 'Start a new research session' },
+    ...(session.status === 'interrupted' && onRetry ? [{ id: 'retry', type: 'command', label: '/retry', description: 'Retry the last response' }] : []),
+  ]
+  const slashAdapter: TriggerAdapter = {
+    categories: () => [],
+    categoryItems: () => [],
+    search: (query) => slashItems.filter((item) => `${item.label} ${item.description ?? ''}`.toLowerCase().includes(query.toLowerCase())),
+  }
+
+  const nativeSubagentPanel = nativeSubagents.length > 0 && <aside className="native-subagent-browser" aria-label="Native subagents">
+    <header><div><strong>Child agents</strong><span>{nativeSubagents.length} {nativeSubagents.length === 1 ? 'session' : 'sessions'}</span></div></header>
+    <div className="native-subagent-list">{nativeSubagents.map((child) => <article className="native-subagent-row" key={child.id}>
+      <button className="native-subagent-select" aria-pressed={selectedNativeId === child.id} onClick={() => setSelectedNativeId(child.id)}>
+        <span className="native-subagent-name">{child.title || child.description || 'Research subagent'}</span>
+        <span className="native-subagent-description">{child.description || 'ACP child session'}</span>
+        <SessionStatus status={nativeSubagentStatus(child)} />
+      </button>
+      {child.capabilities?.cancel && <Button variant="ghost" size="icon" aria-label={`${stoppingNativeIds.has(child.id) ? 'Stopping' : 'Stop'} ${child.title || 'subagent'}`} title={stoppingNativeIds.has(child.id) ? 'Waiting for Studio API confirmation' : 'Stop subagent'} disabled={stoppingNativeIds.has(child.id)} onClick={() => void stopNativeSubagent(child)}><CircleStop size={15} /></Button>}
+    </article>)}</div>
+    {selectedNative ? <section className="native-subagent-inspector" aria-label="Selected subagent activity">
+      <header><div><span>Activity</span><strong>{selectedNative.title || 'Subagent session'}</strong></div><Button variant="ghost" size="icon" aria-label="Close selected subagent" onClick={() => setSelectedNativeId(null)}><X size={15} /></Button></header>
+      <div className="native-subagent-meta"><SessionStatus status={nativeSubagentStatus(selectedNative)} />{selectedNative.cwd && <code title={selectedNative.cwd}>{selectedNative.cwd}</code>}</div>
+      {timelineSteps.length > 0 && <ToolTimeline steps={timelineSteps} visibleSteps={5} streaming={nativeSessionIsActive(selectedNative.state?.state)} open={timelineOpen} onOpenChange={setTimelineOpen} restingLabel="Activity timeline" activeLabel="Working through activity" stats={[]} className="m-3 max-w-none" />}
+      <div className="native-subagent-activity">{nativeActivity.length ? nativeActivity.map((item) => <article key={item.id}><strong>{item.kind}</strong>{item.kind === 'Plan' && item.payload.entries?.length ? <NativePlan entries={item.payload.entries} /> : item.text && (['Agent', 'Agent message', 'Plan'].includes(item.kind) ? <MarkdownContent>{item.text}</MarkdownContent> : <span>{item.text}</span>)}{(!item.text || !['Agent', 'Agent message'].includes(item.kind)) && <details><summary>Event details</summary><pre>{JSON.stringify(item.payload, null, 2)}</pre></details>}</article>) : <p>Waiting for this agent to report activity.</p>}</div>
+    </section> : <p className="native-subagent-hint">Select an agent to inspect its activity.</p>}
+  </aside>
 
   return <AssistantRuntimeProvider runtime={runtime}><div className={`assistant-chat-wrap${nativeSubagents.length ? ' has-native-subagents' : ''}`}>
     <div className="assistant-session-main">
-    {pendingPermissions.length > 0 && <div className="session-permissions">{pendingPermissions.map((event) => <div className="permission-card" key={event.id}><div className="permission-heading"><ShieldCheck size={17} /><strong>Approval required</strong></div><details><summary>Review requested tool action</summary><pre>{JSON.stringify(event.payload.tool_call, null, 2)}</pre></details><div className="permission-actions"><Button size="sm" onClick={() => void decide(event.payload.permission_id, 'allow')}>Allow</Button><Button size="sm" variant="outline" onClick={() => void decide(event.payload.permission_id, 'deny')}>Deny</Button></div></div>)}</div>}
-    {error && <ErrorPrimitive.Root className="form-error chat-error" role="alert"><ErrorPrimitive.Message>{error}</ErrorPrimitive.Message></ErrorPrimitive.Root>}
-    <ThreadPrimitive.Root className="assistant-thread"><ThreadPrimitive.Viewport className="assistant-viewport"><AuiIf condition={(state) => state.thread.isEmpty}><div className="assistant-empty"><Sparkles size={19} /><strong>What would you like to work on?</strong><span>Ask your agent to explore records, run code, or plan an experiment.</span><div className="assistant-empty-suggestions"><ThreadPrimitive.Suggestion prompt="Find the project records relevant to my research question and summarize their key methods and findings." send={false}>Find relevant records</ThreadPrimitive.Suggestion><ThreadPrimitive.Suggestion prompt="Compare the recent experiment results and explain the most important differences." send={false}>Compare experiment results</ThreadPrimitive.Suggestion><ThreadPrimitive.Suggestion prompt="Propose a reproducible experiment to test my hypothesis, including a command and useful metrics." send={false}>Plan an experiment</ThreadPrimitive.Suggestion></div></div></AuiIf><div className="assistant-messages"><ThreadPrimitive.Messages>{({ message }) => <MessagePrimitive.Root className={`assistant-message ${message.role === 'user' ? 'from-user' : ''}`}><div className="assistant-message-role">{message.role === 'user' ? 'You' : 'Agent'}</div>{message.role === 'assistant' ? <MessagePrimitive.Parts components={{ Text: ({ text }: { text: string }) => <MarkdownContent>{text}</MarkdownContent>, tools: { Fallback: AgentToolCall } }} /> : <MessagePrimitive.Parts />}{message.role === 'assistant' && <ActionBarPrimitive.Root className="assistant-action-bar" autohide="not-last"><ActionBarPrimitive.ExportMarkdown className="assistant-action" filename={`hiraku-${session.id}.md`} aria-label="Export response as Markdown" title="Export response as Markdown" onExport={(content) => { const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown' })); const link = document.createElement('a'); link.href = url; link.download = `hiraku-${session.id}.md`; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 0) }}><Download size={14} /><span>Export Markdown</span></ActionBarPrimitive.ExportMarkdown></ActionBarPrimitive.Root>}</MessagePrimitive.Root>}</ThreadPrimitive.Messages></div><ThreadPrimitive.ScrollToBottom className="thread-scroll-bottom" aria-label="Scroll to latest message" title="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom><ThreadPrimitive.ViewportFooter className="assistant-viewport-footer"><ComposerPrimitive.Root className="session-composer"><ComposerPrimitive.Input placeholder="Message your agent…" rows={2} /><div><ComposerPrimitive.Cancel className="aui-cancel"><X size={14} /> Cancel</ComposerPrimitive.Cancel><span className="composer-hint">Enter to send · Shift + Enter for newline</span><ComposerPrimitive.Send className="aui-send"><Send size={14} /> Send</ComposerPrimitive.Send></div></ComposerPrimitive.Root></ThreadPrimitive.ViewportFooter></ThreadPrimitive.Viewport>
+    {error && <p className="form-error chat-error" role="alert">{error}</p>}
+    <ThreadPrimitive.Root className="aui-root flex h-full min-h-0 flex-col">
+      <ThreadPrimitive.Viewport className="relative flex min-h-0 flex-1 flex-col overflow-y-auto scroll-smooth" turnAnchor="top">
+        <AuiIf condition={(state) => state.thread.messages.filter((message) => message.role === 'user').length >= 4}>
+          <ConversationMapAui className="max-md:hidden" />
+        </AuiIf>
+        <div className="mx-auto flex w-full max-w-[800px] flex-1 flex-col px-4 pt-4">
+          <AuiIf condition={(state) => state.thread.isEmpty}>
+            <div className="my-auto flex flex-col px-2 pb-8">
+              <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
+              <div className="mt-4 flex flex-col">
+                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Find the project records relevant to my research question and summarize their key methods and findings." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Find relevant records</span></ThreadPrimitive.Suggestion>
+                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Compare the recent experiment results and explain the most important differences." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Compare experiment results</span></ThreadPrimitive.Suggestion>
+                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Propose a reproducible experiment to test my hypothesis, including a command and useful metrics." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Plan an experiment</span></ThreadPrimitive.Suggestion>
+              </div>
+            </div>
+          </AuiIf>
+          <div className="mb-14 flex flex-col gap-y-6 empty:hidden">
+            <ThreadPrimitive.Messages>
+              {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} />}
+            </ThreadPrimitive.Messages>
+            {permissionRequests.map((event) => {
+              const decision = permissionDecisions[event.payload.permission_id]
+                ?? events.find((reply) => reply.kind === 'permission_response' && reply.payload.permission_id === event.payload.permission_id)?.payload.decision
+              const permissionPending = pendingPermissionDecisions.has(event.payload.permission_id)
+              const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
+                ? event.payload.tool_call as Record<string, unknown>
+                : {}
+              const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
+              const toolFinished = toolCallId !== undefined && events.some((update) => {
+                if (!['tool_call', 'tool_call_update'].includes(update.kind)) return false
+                const call = update.payload.toolCall && typeof update.payload.toolCall === 'object'
+                  ? update.payload.toolCall as Record<string, unknown>
+                  : update.payload
+                return call.toolCallId === toolCallId && call.status === 'completed'
+              })
+              const input = toolCall.rawInput ?? toolCall.arguments ?? toolCall
+              return <ApprovalCard
+                key={event.payload.permission_id}
+                title={String(toolCall.title ?? toolCall.name ?? 'Agent action')}
+                subtitle="Permission required to continue"
+                description="Review the requested action before allowing it."
+                command={typeof input === 'string' ? input : JSON.stringify(input, null, 2)}
+                state={toolFinished ? 'done' : permissionPending || decision === 'allow' ? 'running' : decision === 'deny' ? 'denied' : 'request'}
+                statusLabel={permissionPending ? 'Sending decision…' : undefined}
+                onAllowOnce={decision || permissionPending ? undefined : () => void decide(event.payload.permission_id, 'allow')}
+                onDeny={decision || permissionPending ? undefined : () => void decide(event.payload.permission_id, 'deny')}
+                allowOnceLabel="Allow once"
+                className="max-w-lg rounded-xl"
+              />
+            })}
+            {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}
+          </div>
+          <ThreadPrimitive.ScrollToBottom className="sticky bottom-24 ml-auto grid size-8 place-items-center rounded-full border bg-background text-muted-foreground shadow-sm disabled:opacity-0" aria-label="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom>
+          <ThreadPrimitive.ViewportFooter className="sticky bottom-0 mt-auto flex flex-col bg-background pb-4 pt-4 md:pb-6">
+            <div className="mx-auto w-full max-w-[800px]">
+              <ComposerPrimitive.TriggerPopoverRoot>
+              <ComposerPrimitive.Root className="relative flex w-full flex-col">
+                <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+                  <ComposerPrimitive.Attachments>{({ attachment }) => <div className="flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name /><AttachmentPrimitive.Remove className="ml-auto rounded p-1 hover:bg-muted" aria-label={`Remove ${attachment.name}`}><X size={13} /></AttachmentPrimitive.Remove></div>}</ComposerPrimitive.Attachments>
+                  <ComposerPrimitive.Input placeholder="Send a message…" rows={1} className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60" />
+                  <ComposerPrimitive.TriggerPopover char="/" adapter={slashAdapter} className="absolute bottom-full left-2 z-50 mb-2 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-lg">
+                    <ComposerPrimitive.TriggerPopover.Action removeOnExecute onExecute={(item) => {
+                      if (item.id === 'stop') void onCancel()
+                      if (item.id === 'new') navigate(`/projects/${encodeURIComponent(projectId)}/chats/new`)
+                      if (item.id === 'retry') void onRetry?.()
+                    }} />
+                    <ComposerPrimitive.TriggerPopoverItems>
+                      {(items) => items.map((item, index) => <ComposerPrimitive.TriggerPopoverItem key={item.id} item={item} index={index} className="flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-popover-foreground outline-none data-[highlighted]:bg-accent">
+                        <span className="font-medium">{item.label}</span><span className="text-right text-xs text-muted-foreground">{item.description}</span>
+                      </ComposerPrimitive.TriggerPopoverItem>)}
+                    </ComposerPrimitive.TriggerPopoverItems>
+                  </ComposerPrimitive.TriggerPopover>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                    <div className="flex flex-wrap items-center gap-2">{(modelOption || effortOption) && <div className="flex flex-wrap items-center gap-2">
+                      {modelOption && <ModelSelectorRoot
+                        models={sessionModels}
+                        value={modelOption.currentValue}
+                        onValueChange={(value) => void changeConfigOption(modelOption.id, value)}
+                      >
+                        <ModelSelectorTrigger aria-label="Model and agent" size="sm" disabled={configPending} className="h-8 max-w-full rounded-md border-0 bg-transparent px-2 text-xs">
+                          <ModelSelectorValue truncate={false} showEffort={false} />
+                        </ModelSelectorTrigger>
+                        <ModelSelectorContent searchable className="chat-model-popover" style={{ width: 'min(420px, calc(100vw - 24px))', minWidth: 'min(360px, calc(100vw - 24px))' }}>
+                          <ModelSelectorSearch placeholder="Search models…" />
+                          <ModelSelectorList
+                            railLabel="Agent harnesses"
+                            railItems={[{
+                              id: session.agent,
+                              label: agentName(session.agent),
+                              icon: modelIcon(session.agent, agentName(session.agent)),
+                              selected: true,
+                              disabled: configPending,
+                              onSelect: () => {},
+                            }]}
+                          />
+                        </ModelSelectorContent>
+                      </ModelSelectorRoot>}
+                      {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void changeConfigOption(effortOption.id, value)} disabled={configPending} iconOnly />}
+                    </div>}</div>
+                    <div className="flex items-center gap-1.5">
+                      <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>
+                      <ComposerContext usage={contextUsage} />
+                      {isRunning ? <ComposerPrimitive.Cancel className="inline-flex size-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground hover:opacity-90" aria-label="Stop generating" title="Stop generating"><CircleStop size={15} /></ComposerPrimitive.Cancel> : <ComposerPrimitive.Send className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50" aria-label="Send message" title="Send message"><Send size={15} /></ComposerPrimitive.Send>}
+                    </div>
+                  </div>
+                </ComposerBar>
+              </ComposerPrimitive.Root>
+              </ComposerPrimitive.TriggerPopoverRoot>
+            </div>
+          </ThreadPrimitive.ViewportFooter>
+        </div>
+      </ThreadPrimitive.Viewport>
     </ThreadPrimitive.Root>
     </div>
-    {nativeSubagents.length > 0 && <aside className="native-subagent-browser" aria-label="Native subagents">
-      <header><div><strong>Child agents</strong><span>{nativeSubagents.length} {nativeSubagents.length === 1 ? 'session' : 'sessions'}</span></div></header>
-      <div className="native-subagent-list">{nativeSubagents.map((child) => <article className="native-subagent-row" key={child.id}>
-        <button className="native-subagent-select" aria-pressed={selectedNativeId === child.id} onClick={() => setSelectedNativeId(child.id)}>
-          <span className="native-subagent-name">{child.title || child.description || 'Research subagent'}</span>
-          <span className="native-subagent-description">{child.description || 'ACP child session'}</span>
-          <SessionStatus status={nativeSubagentStatus(child)} />
-        </button>
-        {child.capabilities?.cancel && <Button variant="ghost" size="icon" aria-label={`${stoppingNativeIds.has(child.id) ? 'Stopping' : 'Stop'} ${child.title || 'subagent'}`} title={stoppingNativeIds.has(child.id) ? 'Waiting for runner confirmation' : 'Stop subagent'} disabled={stoppingNativeIds.has(child.id)} onClick={() => void stopNativeSubagent(child)}><CircleStop size={15} /></Button>}
-      </article>)}</div>
-      {selectedNative ? <section className="native-subagent-inspector" aria-label="Selected subagent activity">
-        <header><div><span>Activity</span><strong>{selectedNative.title || 'Subagent session'}</strong></div><Button variant="ghost" size="icon" aria-label="Close selected subagent" onClick={() => setSelectedNativeId(null)}><X size={15} /></Button></header>
-        <div className="native-subagent-meta"><SessionStatus status={nativeSubagentStatus(selectedNative)} />{selectedNative.cwd && <code title={selectedNative.cwd}>{selectedNative.cwd}</code>}</div>
-        <div className="native-subagent-activity">{nativeActivity.length ? nativeActivity.map((item) => <article key={item.id}><strong>{item.kind}</strong>{item.text && (item.kind === 'Agent' || item.kind === 'Agent message' ? <MarkdownContent>{item.text}</MarkdownContent> : <span>{item.text}</span>)}{(!item.text || !['Agent', 'Agent message'].includes(item.kind)) && <details><summary>Event details</summary><pre>{JSON.stringify(item.payload, null, 2)}</pre></details>}</article>) : <p>Waiting for this agent to report activity.</p>}</div>
-      </section> : <p className="native-subagent-hint">Select an agent to inspect its activity.</p>}
-    </aside>}
+    {nativeSubagentPanel && (nativeInspectorTarget ? createPortal(nativeSubagentPanel, nativeInspectorTarget) : nativeSubagentPanel)}
   </div></AssistantRuntimeProvider>
 }
 
-function JobsPage({ jobs, runners, projectId, records, refresh }: { jobs: Job[]; runners: Runner[]; projectId: string; records: RecordItem[]; refresh: () => void }) {
+function JobsPage({ jobs, runners, projectId, records, refresh }: { jobs: Job[]; runners: LocalRuntime[]; projectId: string; records: RecordItem[]; refresh: () => void }) {
   const [search, setSearch] = useState('')
   const [state, setState] = useState('all')
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
   const selectedJob = jobs.find((job) => job.id === selectedJobId)
   const states = [...new Set(jobs.map((job) => job.state.toLowerCase()))].sort()
-  const shown = jobs.filter((job) => (state === 'all' || job.state.toLowerCase() === state) && `${job.id} ${job.command.join(' ')} ${job.record_id ?? ''} ${job.executor}`.toLowerCase().includes(search.toLowerCase()))
+  const shown = jobs.filter((job) => (state === 'all' || job.state.toLowerCase() === state) && `${job.id} ${job.command.join(' ')} ${job.record_id ?? ''} ${job.executor}`.toLowerCase().includes(search.trim().toLowerCase()))
   const columns: ColumnDef<Job>[] = [
-    { id: 'command', header: 'Command', cell: ({ row }) => <div className="command-cell"><TerminalSquare size={14} /><code>{row.original.command.join(' ')}</code><span>{row.original.id.slice(0, 8)}</span></div> },
-    { id: 'record', header: 'Record', cell: ({ row }) => row.original.record_id ? <span className="type-chip">{row.original.record_id}</span> : <span className="muted-copy">Unattributed</span> },
-    { id: 'compute', header: 'Compute', cell: ({ row }) => row.original.executor },
-    { id: 'runner', header: 'Runner', cell: ({ row }) => runners.find((runner) => runner.id === row.original.runner_id)?.name ?? '—' },
+    { id: 'command', header: 'Job', cell: ({ row }) => <div className="command-cell"><TerminalSquare size={15} /><code title={row.original.command.join(' ')}>{row.original.command.join(' ')}</code><span>{row.original.id.slice(0, 8)}</span></div> },
+    { id: 'record', header: 'Record', cell: ({ row }) => row.original.record_id ? <span className="type-chip">{records.find((record) => record.id === row.original.record_id)?.title ?? row.original.record_id}</span> : <span className="muted-copy">Unattributed</span> },
+    { id: 'executor', header: 'Executor', cell: ({ row }) => <span>{row.original.executor}</span> },
     { id: 'status', header: 'Status', cell: ({ row }) => <StatusPill state={row.original.state} /> },
-    { id: 'logs', header: 'Logs', cell: ({ row }) => <Button variant="outline" size="sm" onClick={() => setSelectedJobId(row.original.id)}>View logs</Button> },
-    { id: 'updated', header: 'Updated', cell: ({ row }) => <span className="table-time">{timeAgo(row.original.updated_at)}</span> },
+    { id: 'updated', header: 'Updated', cell: ({ row }) => <time className="table-time" dateTime={row.original.updated_at}>{timeAgo(row.original.updated_at)}</time> },
+    { id: 'duration', header: 'Duration', cell: () => <span className="muted-copy" title="Duration is not provided by the Studio API">Unavailable</span> },
+    { id: 'details', header: '', cell: ({ row }) => <Button variant="ghost" size="sm" onClick={() => setSelectedJobId(row.original.id)} aria-label={`Open details for ${row.original.command.join(' ')}`}>Details</Button> },
   ]
-  return <><PageHeading eyebrow="COMPUTE & EXECUTION" title="Jobs" description="Submit, monitor, and trace scientific work across your compute environments." action={<JobDialog projectId={projectId} runners={runners} records={records} onCreated={refresh} />} />
-    <div className="jobs-summary"><div><span className="summary-number">{jobs.length}</span><span>total submissions</span></div><div><span className="summary-number">{jobs.filter((job) => ['queued', 'dispatched', 'active', 'running'].includes(job.state.toLowerCase())).length}</span><span>in progress</span></div><div><span className="summary-number">{jobs.filter((job) => job.state.toLowerCase() === 'completed').length}</span><span>completed</span></div><div><span className="summary-number">{runners.filter((runner) => runner.online).length}</span><span>runners online</span></div></div>
-    <Card className="data-card"><div className="data-toolbar"><div><h2 className="toolbar-title">Submission history</h2><p className="toolbar-subtitle">Jobs retain Hiraku IDs and record attribution.</p></div><Button variant="outline" size="sm" onClick={refresh}><Activity size={14} /> Refresh</Button></div><div className="data-toolbar job-filters"><div className="search-field"><Search size={15} /><Input aria-label="Search jobs" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search commands, records, IDs…" /></div><select aria-label="Filter jobs by status" className="toolbar-select" value={state} onChange={(event) => setState(event.target.value)}><option value="all">All statuses</option>{states.map((item) => <option key={item} value={item}>{item.replaceAll('_', ' ')}</option>)}</select></div>{shown.length ? <DataTable columns={columns} data={shown} /> : <div className="table-empty"><TerminalSquare size={20} /><strong>{jobs.length ? 'No matching jobs' : 'No jobs yet'}</strong><span>{jobs.length ? 'Try a different search or status.' : 'Connect a runner, then submit a local, SSH, or Slurm experiment.'}</span>{!jobs.length && <JobDialog projectId={projectId} runners={runners} records={records} onCreated={refresh} />}</div>}</Card>
-    <Dialog open={selectedJobId !== null} onOpenChange={(open) => { if (!open) setSelectedJobId(null) }}>
-      <DialogContent className="job-logs-dialog"><DialogHeader><DialogTitle>Job logs</DialogTitle><DialogDescription><code>{selectedJob?.command.join(' ')}</code> · {selectedJob?.state}</DialogDescription></DialogHeader>
-        {selectedJob?.result?.error && <p className="form-error" role="alert">{selectedJob.result.error}</p>}
-        {(['stdout', 'stderr'] as const).map((stream) => <section className="job-log-stream" key={stream}><h3>{stream}</h3><pre>{selectedJob?.result?.logs?.[stream] || 'No output available yet.'}</pre></section>)}
-      </DialogContent>
-    </Dialog>
+  const count = (matches: string[]) => jobs.filter((job) => matches.includes(job.state.toLowerCase())).length
+  return <><PageHeading title="Jobs" description="Submit and monitor scientific work from this project." action={<JobDialog projectId={projectId} runtime={runners[0] ?? null} records={records} onCreated={refresh} />} />
+    <div className="jobs-summary" aria-label="Job counts">{[
+      ['Total', jobs.length, ''], ['Queued', count(['queued', 'dispatched']), 'pending'], ['Running', count(['starting', 'active', 'running']), 'running'], ['Completed', count(['completed']), 'completed'], ['Failed', count(['failed']), 'failed'],
+    ].map(([label, value, tone]) => <div className={tone ? `job-stat ${tone}` : 'job-stat'} key={label as string}><span className="summary-number">{value}</span><span>{label}</span></div>)}</div>
+    <div className="jobs-layout"><section className="jobs-table" aria-label="Project jobs"><div className="jobs-toolbar"><div className="search-field"><Search size={15} /><Input aria-label="Search jobs" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search jobs, records, IDs…" /></div><select aria-label="Filter jobs by status" className="toolbar-select" value={state} onChange={(event) => setState(event.target.value)}><option value="all">All statuses</option>{states.map((item) => <option key={item} value={item}>{item.replaceAll('_', ' ')}</option>)}</select><Button variant="outline" size="sm" onClick={refresh} title="Refresh jobs"><Activity size={14} /> Refresh</Button></div>{shown.length ? <DataTable columns={columns} data={shown} /> : <div className="table-empty"><TerminalSquare size={18} /><strong>{jobs.length ? 'No matching jobs' : 'No jobs yet'}</strong><span>{jobs.length ? 'Try another search or status.' : 'Submit a command to run it with an available executor.'}</span>{!jobs.length && <JobDialog projectId={projectId} runtime={runners[0] ?? null} records={records} onCreated={refresh} />}</div>}</section>
+    {selectedJob && <aside className="job-detail" aria-label="Job details"><header><div><span>JOB DETAILS</span><button className="job-detail-close" aria-label="Close job details" onClick={() => setSelectedJobId(null)}><X size={16} /></button></div><h2>{selectedJob.command.join(' ')}</h2><StatusPill state={selectedJob.state} /></header><dl><div><dt>Record</dt><dd>{records.find((record) => record.id === selectedJob.record_id)?.title ?? selectedJob.record_id ?? 'Unattributed'}</dd></div><div><dt>Executor</dt><dd>{selectedJob.executor}</dd></div><div><dt>Compute host</dt><dd>This computer</dd></div><div><dt>Updated</dt><dd><time dateTime={selectedJob.updated_at}>{new Date(selectedJob.updated_at).toLocaleString()}</time></dd></div><div><dt>Duration</dt><dd>Unavailable</dd></div></dl>{selectedJob.result?.error && <p className="form-error" role="alert">{selectedJob.result.error}</p>}{(['stdout', 'stderr'] as const).map((stream) => <section className="job-log-stream" key={stream}><h3>{stream}</h3><pre>{selectedJob.result?.logs?.[stream] || 'No output available yet.'}</pre></section>)}</aside>}</div>
   </>
 }
 
@@ -977,45 +1629,18 @@ function LeaderboardsPage({ projectId }: { projectId: string }) {
     void api<LeaderboardRun[]>(`/api/v1/projects/${projectId}/leaderboards/${encodeURIComponent(selected)}/runs`).then((result) => { if (active) { setRuns(result); setRunsLoaded(true) } }).catch((issue) => { if (active) { setError(issue instanceof Error ? issue.message : 'Could not load runs'); setRunsLoaded(true) } })
     return () => { active = false }
   }, [projectId, selected, retry])
-  return <><PageHeading eyebrow="TRACKING & COMPARISON" title="Leaderboards" description="Compare experiment runs from your team's configured tracking sources." action={<Button variant="outline" onClick={() => { setError(''); setRetry((value) => value + 1) }}><Activity size={14} /> Refresh</Button>} />
+  return <><PageHeading eyebrow="TRACKING & COMPARISON" title="Leaderboards" description="Compare experiment runs from this project's configured tracking sources." action={<Button variant="outline" onClick={() => { setError(''); setRetry((value) => value + 1) }}><Activity size={14} /> Refresh</Button>} />
     {error && <div className="inline-error" role="alert"><span>{error}</span><Button variant="outline" size="sm" onClick={() => { setError(''); setLoaded(false); setRunsLoaded(false); setSelected(''); setRetry((value) => value + 1) }}>Retry</Button></div>}
-    {!loaded ? <div className="project-data-state"><LoaderCircle className="spin" size={18} /><span>Loading leaderboards…</span></div> : error ? null : names.length ? <Card className="data-card"><div className="data-toolbar"><div><h2 className="toolbar-title">{selected || 'Runs'}</h2><p className="toolbar-subtitle">{runs.length} normalized runs · {leaderboards.find((item) => item.name === selected)?.source_type}</p></div><select className="toolbar-select" aria-label="Choose leaderboard" value={selected} onChange={(event) => { setRunsLoaded(false); setRuns([]); setShowAllRuns(false); setError(''); setSelected(event.target.value) }}>{names.map((name) => <option key={name} value={name}>{name} · {leaderboards.find((item) => item.name === name)?.source_type}</option>)}</select></div>{!runsLoaded ? <div className="project-data-state"><LoaderCircle className="spin" size={18} /><span>Loading runs…</span></div> : runs.length ? <><div className="leaderboard-controls"><label>Metric trend <select className="toolbar-select" aria-label="Choose chart metric" value={selectedChartMetric} onChange={(event) => setChartMetric(event.target.value)}>{metricColumns.map((metric) => <option key={metric} value={metric}>{metric}</option>)}</select></label><Button variant="outline" size="sm" onClick={() => setShowDetails((shown) => !shown)}>{showDetails ? 'Hide details' : 'Show details'}</Button></div>{chartRuns.length > 0 && <Card className="leaderboard-chart"><div className="chart-heading"><strong>{selectedChartMetric}</strong><span>{chartRuns.length} runs</span></div><ResponsiveContainer width="100%" height={210}><LineChart data={chartRuns}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="chartNumber" type="number" domain={[1, "dataMax"]} tickCount={6} tickFormatter={(value) => `#${value}`} /><YAxis width={64} /><Tooltip labelFormatter={(value) => { const point = chartRuns.find((item) => item.chartNumber === Number(value)); return point ? `${formatTimestamp(point.timestamp)} · ${String(point.id).slice(0, 8)}` : `Run ${value}` }} formatter={(value) => formatMetric(value)} contentStyle={{ backgroundColor: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, color: "var(--popover-foreground)", padding: "10px 12px" }} labelStyle={{ color: "var(--popover-foreground)" }} itemStyle={{ color: "var(--popover-foreground)" }} wrapperStyle={{ outline: "none" }} /><Line type="monotone" dataKey="chartValue" stroke="var(--primary)" strokeWidth={2} dot={false} activeDot={{ r: 4 }} /></LineChart></ResponsiveContainer></Card>}<div className="data-toolbar run-table-heading"><div><h3>Recent runs</h3><p>{showAllRuns ? `Showing all ${runs.length} runs` : `Showing ${Math.min(10, runs.length)} of ${runs.length} runs`}</p></div><Button variant="outline" size="sm" onClick={() => setShowAllRuns((shown) => !shown)}>{showAllRuns ? "Show recent 10" : `Show all ${runs.length}`}</Button></div><div className="table-wrap"><table className="studio-table"><thead><tr>{sortHeader('id', 'Run')}{sortHeader('record_id', 'Record')}{showDetails && <th scope="col">Parameters</th>}{(showDetails ? metricColumns : selectedChartMetric ? [selectedChartMetric] : []).map((key) => sortHeader(`metric:${key}`, key, leaderboard?.metrics?.find((metric) => metric.name === key)?.direction === 'maximize'))}{showDetails && sortHeader('commit', 'Commit')}{sortHeader('timestamp', 'When', true)}</tr></thead><tbody>{tableRuns.map((run, index) => { const url = typeof run.url === 'string' && /^https?:\/\//i.test(run.url) ? run.url : null; const params = (run.params as Record<string, unknown> | undefined) ?? {}; const preview = Object.entries(params).slice(0, 3).map(([key, value]) => `${key}=${String(value)}`).join(', '); return <tr key={String(run.id ?? index)}><td>{url ? <a href={url} target="_blank" rel="noreferrer" title={String(run.id ?? '—')}>{String(run.id ?? '—').slice(0, 12)}…<ArrowUpRight size={12} /></a> : <strong title={String(run.id ?? '—')}>{String(run.id ?? '—').slice(0, 12)}…</strong>}</td><td>{String(run.record_id ?? '—')}</td>{showDetails && <td title={JSON.stringify(params)}>{preview || '—'}</td>}{(showDetails ? metricColumns : selectedChartMetric ? [selectedChartMetric] : []).map((key) => <td className="numeric-cell" key={key}>{formatMetric(((run.metrics as Record<string, unknown>) ?? {})[key])}</td>)}{showDetails && <td><code>{String(run.commit ?? '—').slice(0, 8)}</code></td>}<td title={String(run.timestamp ?? '—')}>{formatTimestamp(run.timestamp)}</td></tr> })}</tbody></table></div></> : <div className="table-empty"><Activity size={20} /><strong>No runs synced yet</strong><span>This source is configured. Runs appear when the connected runner can reach the tracking service.</span></div>}</Card> : <Card className="empty-large leaderboard-empty"><div className="empty-icon"><Activity size={24} /></div><h2>No leaderboards configured</h2><p>Add a definition under <code>hiraku/leaderboards/</code> in the connected project. Keep MLflow or W&amp;B credentials in the runner environment.</p><code>hiraku leaderboard create validation --source mlflow</code></Card>}
+    {!loaded ? <div className="project-data-state"><LoaderCircle className="spin" size={18} /><span>Loading leaderboards…</span></div> : error ? null : names.length ? <Card className="data-card"><div className="data-toolbar"><div><h2 className="toolbar-title">{selected || 'Runs'}</h2><p className="toolbar-subtitle">{runs.length} normalized runs · {leaderboards.find((item) => item.name === selected)?.source_type}</p></div><select className="toolbar-select" aria-label="Choose leaderboard" value={selected} onChange={(event) => { setRunsLoaded(false); setRuns([]); setShowAllRuns(false); setError(''); setSelected(event.target.value) }}>{names.map((name) => <option key={name} value={name}>{name} · {leaderboards.find((item) => item.name === name)?.source_type}</option>)}</select></div>{!runsLoaded ? <div className="project-data-state"><LoaderCircle className="spin" size={18} /><span>Loading runs…</span></div> : runs.length ? <><div className="leaderboard-controls"><label>Metric trend <select className="toolbar-select" aria-label="Choose chart metric" value={selectedChartMetric} onChange={(event) => setChartMetric(event.target.value)}>{metricColumns.map((metric) => <option key={metric} value={metric}>{metric}</option>)}</select></label><Button variant="outline" size="sm" onClick={() => setShowDetails((shown) => !shown)}>{showDetails ? 'Hide details' : 'Show details'}</Button></div>{chartRuns.length > 0 && <Card className="leaderboard-chart"><div className="chart-heading"><strong>{selectedChartMetric}</strong><span>{chartRuns.length} runs</span></div><ResponsiveContainer width="100%" height={210}><LineChart data={chartRuns}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="chartNumber" type="number" domain={[1, "dataMax"]} tickCount={6} tickFormatter={(value) => `#${value}`} /><YAxis width={64} /><ChartTooltip labelFormatter={(value) => { const point = chartRuns.find((item) => item.chartNumber === Number(value)); return point ? `${formatTimestamp(point.timestamp)} · ${String(point.id).slice(0, 8)}` : `Run ${value}` }} formatter={(value) => formatMetric(value)} contentStyle={{ backgroundColor: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, color: "var(--popover-foreground)", padding: "10px 12px" }} labelStyle={{ color: "var(--popover-foreground)" }} itemStyle={{ color: "var(--popover-foreground)" }} wrapperStyle={{ outline: "none" }} /><Line type="monotone" dataKey="chartValue" stroke="var(--primary)" strokeWidth={2} dot={false} activeDot={{ r: 4 }} /></LineChart></ResponsiveContainer></Card>}<div className="data-toolbar run-table-heading"><div><h3>Recent runs</h3><p>{showAllRuns ? `Showing all ${runs.length} runs` : `Showing ${Math.min(10, runs.length)} of ${runs.length} runs`}</p></div><Button variant="outline" size="sm" onClick={() => setShowAllRuns((shown) => !shown)}>{showAllRuns ? "Show recent 10" : `Show all ${runs.length}`}</Button></div><div className="table-wrap"><table className="studio-table"><thead><tr>{sortHeader('id', 'Run')}{sortHeader('record_id', 'Record')}{showDetails && <th scope="col">Parameters</th>}{(showDetails ? metricColumns : selectedChartMetric ? [selectedChartMetric] : []).map((key) => sortHeader(`metric:${key}`, key, leaderboard?.metrics?.find((metric) => metric.name === key)?.direction === 'maximize'))}{showDetails && sortHeader('commit', 'Commit')}{sortHeader('timestamp', 'When', true)}</tr></thead><tbody>{tableRuns.map((run, index) => { const url = typeof run.url === 'string' && /^https?:\/\//i.test(run.url) ? run.url : null; const params = (run.params as Record<string, unknown> | undefined) ?? {}; const preview = Object.entries(params).slice(0, 3).map(([key, value]) => `${key}=${String(value)}`).join(', '); return <tr key={String(run.id ?? index)}><td>{url ? <a href={url} target="_blank" rel="noreferrer" title={String(run.id ?? '—')}>{String(run.id ?? '—').slice(0, 12)}…<ArrowUpRight size={12} /></a> : <strong title={String(run.id ?? '—')}>{String(run.id ?? '—').slice(0, 12)}…</strong>}</td><td>{String(run.record_id ?? '—')}</td>{showDetails && <td title={JSON.stringify(params)}>{preview || '—'}</td>}{(showDetails ? metricColumns : selectedChartMetric ? [selectedChartMetric] : []).map((key) => <td className="numeric-cell" key={key}>{formatMetric(((run.metrics as Record<string, unknown>) ?? {})[key])}</td>)}{showDetails && <td><code>{String(run.commit ?? '—').slice(0, 8)}</code></td>}<td title={String(run.timestamp ?? '—')}>{formatTimestamp(run.timestamp)}</td></tr> })}</tbody></table></div></> : <div className="table-empty"><Activity size={20} /><strong>No runs yet</strong><span>This source is configured. Runs are loaded directly from its configured local or provider source.</span></div>}</Card> : <Card className="empty-large leaderboard-empty"><div className="empty-icon"><Activity size={24} /></div><h2>No leaderboards configured</h2><p>Add a definition under <code>hiraku/leaderboards/</code>. Provider credentials are read from the local Studio API environment.</p><code>hiraku leaderboard create validation --source mlflow</code></Card>}
   </>
 }
 
-function TeamPage({ projectId, role }: { projectId: string; role: string }) {
-  const { data: members = [], error, isFetched, refetch } = useQuery({
-    queryKey: ['project', projectId, 'members'],
-    queryFn: () => api<{ id: string; email: string; name: string; role: string }[]>(`/api/v1/projects/${projectId}/members`),
-    staleTime: 30_000,
-    retry: false,
-  })
-  const loaded = isFetched
-  const errorMessage = error instanceof Error ? error.message : ''
-  return <><PageHeading eyebrow="COLLABORATION" title="Team" description="Manage who can access this project's shared scientific work." action={role === 'owner' ? <InviteDialog projectId={projectId} /> : undefined} />
-    {errorMessage && <div className="inline-error" role="alert"><span>{errorMessage}</span><Button variant="outline" size="sm" onClick={() => void refetch()}>Retry</Button></div>}
-    <Card className="data-card team-card"><div className="data-toolbar"><div><h2 className="toolbar-title">Project collaborators</h2><p className="toolbar-subtitle">Role-based access to shared scientific state</p></div><Badge variant="secondary">{loaded && !error ? `${members.length} people` : '—'}</Badge></div>{!loaded ? <div className="project-data-state"><LoaderCircle className="spin" size={18} /><span>Loading team…</span></div> : error ? <div className="table-empty"><Users size={20} /><strong>Team data unavailable</strong><span>Retry to check the current project membership.</span></div> : members.length ? <div className="member-list">{members.map((member) => <div className="member-row" key={member.id}><Avatar className="member-avatar"><AvatarFallback>{initials(member.name || member.email)}</AvatarFallback></Avatar><div className="member-main"><strong>{member.name}</strong><span>{member.email}</span></div><span className={`role-pill role-${member.role}`}>{member.role}</span><button className="icon-button" aria-label={`More actions for ${member.name}`}><MoreHorizontal size={16} /></button></div>)}</div> : <div className="table-empty"><Users size={20} /><strong>Just you so far</strong><span>Invite a collaborator to share the project.</span>{role === 'owner' && <InviteDialog projectId={projectId} />}</div>}</Card>
-  </>
-}
-
-function ComputePage({ projectId, runners, refresh, role }: { projectId: string; runners: Runner[]; refresh: () => void; role: string }) {
-  const [runnerToDelete, setRunnerToDelete] = useState<Runner | null>(null)
-  const [deleteError, setDeleteError] = useState('')
-  const [deleting, setDeleting] = useState(false)
-  async function deleteRunner() {
-    if (!runnerToDelete) return
-    setDeleting(true); setDeleteError('')
-    try {
-      await api(`/api/v1/projects/${projectId}/runners/${runnerToDelete.id}`, { method: 'DELETE' })
-      setRunnerToDelete(null)
-      refresh()
-    } catch (issue) {
-      setDeleteError(issue instanceof Error ? issue.message : 'Could not delete runner')
-    } finally { setDeleting(false) }
-  }
-  return <><PageHeading eyebrow="INFRASTRUCTURE" title="Compute backends" description="Connect runners that provide local, cluster, or remote execution." />
-    <Card className="data-card runners-card"><div className="data-toolbar"><div><h2 className="toolbar-title">Connected runners</h2><p className="toolbar-subtitle">Your infrastructure, your credentials</p></div><RunnerDialog projectId={projectId} onCreated={refresh} /></div>{runners.length ? <div className="runner-list">{runners.map((runner) => <div className="runner-row" key={runner.id}><div className="runner-icon"><Cpu size={17} /></div><div className="runner-main"><strong>{runner.name}</strong><span>{runner.capabilities.join(' · ') || 'No capabilities reported'}</span></div><StatusPill state={runner.online ? 'online' : 'offline'} />{(role === 'owner' || role === 'editor') && <button className="icon-button runner-delete" aria-label={`Delete runner ${runner.name}`} title={`Delete ${runner.name}`} onClick={() => { setRunnerToDelete(runner); setDeleteError('') }}><Trash2 size={15} /></button>}</div>)}</div> : <div className="table-empty"><Network size={20} /><strong>No runners connected</strong><span>Register a laptop, server, or institutional compute node.</span><RunnerDialog projectId={projectId} onCreated={refresh} /></div>}<div className="runner-security"><ShieldCheck size={14} /><span>Credentials stay on each runner. Studio only coordinates authorized tasks.</span></div></Card>
-    <Dialog open={Boolean(runnerToDelete)} onOpenChange={(open) => { if (!open && !deleting) setRunnerToDelete(null) }}><DialogContent><DialogHeader><DialogTitle>Delete {runnerToDelete?.name}?</DialogTitle><DialogDescription>This revokes the runner token immediately. Existing jobs and sessions remain in project history, but work on this runner can no longer progress.</DialogDescription></DialogHeader>{deleteError && <p className="form-error" role="alert">{deleteError}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setRunnerToDelete(null)}>Cancel</Button><Button variant="destructive" disabled={deleting} onClick={() => void deleteRunner()}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete runner'}</Button></DialogFooter></DialogContent></Dialog>
+function ComputePage({ runners }: { runners: LocalRuntime[] }) {
+  const local = runners[0]
+  const executors = local?.capabilities.filter((capability) => !capability.startsWith('acp:')) ?? []
+  const agents = local?.capabilities.filter((capability) => capability.startsWith('acp:')).map((capability) => capability.slice(4)) ?? []
+  return <><PageHeading eyebrow="LOCAL EXECUTION" title="Compute" description="Jobs and agent sessions run from this Studio process using the selected project checkout." />
+    <Card className="data-card runners-card"><div className="data-toolbar"><div><h2 className="toolbar-title">This computer</h2><p className="toolbar-subtitle">Local jobs run through PSI/J on this computer.</p></div><StatusPill state={local?.online ? 'online' : 'offline'} /></div><div className="runner-security"><Cpu size={14} /><span>PSI/J executors: {executors.map((name) => name === 'local-detached' ? 'local (detached)' : name).join(', ') || 'Discovering local executors'}</span></div><div className="runner-security"><Sparkles size={14} /><span>ACP agents: {agents.join(', ') || 'Install OpenCode or Bun and configure an agent provider'}</span></div></Card>
   </>
 }
 

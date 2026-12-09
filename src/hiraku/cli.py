@@ -39,6 +39,7 @@ from .io import dump_yaml
 from .job import Submission, observe_submission, prepare_job, run_local, submit_job
 from .project import Project
 from .record import Record, RecordUpdate, validate_identifier
+from .studio.cli import studio_command
 from .tracking import Leaderboard, Run
 from .tracking.leaderboard import _leaderboard_path
 
@@ -237,9 +238,12 @@ def main(ctx: click.Context) -> None:
     ctx.ensure_object(CLIContext)
 
 
+main.add_command(studio_command)
+
+
 @main.group("mcp")
 def mcp_group() -> None:
-    """Serve the Hiraku MCP server."""
+    """Install, remove, or serve the Hiraku MCP server."""
 
 
 @mcp_group.command("serve")
@@ -256,6 +260,14 @@ def mcp_serve_command() -> None:
 
     server = create_server(Project.discover())
     server.run(transport="stdio")
+
+
+@mcp_group.command("install")
+def mcp_install_command() -> None:
+    """Install the Hiraku MCP server in supported client configurations."""
+    project = Project.discover()
+    project.install_mcp()
+    click.echo(f"Installed Hiraku MCP server for {project.root}")
 
 
 @main.command("init")
