@@ -29,12 +29,14 @@ dependencies = [
     "python-frontmatter>=1.3.0",
     "psij-python>=0.9.11",
     "psutil>=7",
+    "agent-client-protocol>=1.0",
+    "fastapi>=0.110",
+    "sqlalchemy>=2.0",
+    "uvicorn[standard]>=0.27",
 ]
 
 [project.scripts]
 hiraku = "hiraku.cli:main"
-hiraku-studio = "hiraku.studio.cli:main"
-hiraku-runner = "hiraku.studio.runner:main"
 
 [project.entry-points."marimo_studio.view_provider"]
 html = "hiraku.dashboard.provider:provider"
@@ -49,14 +51,6 @@ dashboard = [
     "pandas>=2.2.2",
     "pyarrow>=21",
 ]
-studio = [
-    "agent-client-protocol>=1.0",
-    "fastapi>=0.110",
-    "psycopg[binary]>=3.1",
-    "sqlalchemy>=2.0",
-    "uvicorn[standard]>=0.27",
-]
-
 [dependency-groups]
 test = [
   "mlflow==3.16.0",
@@ -86,9 +80,15 @@ exclude = [".artifacts", ".locks", ".owners", "__marimo__", "__pycache__"]
 [tool.hatch.build.targets.sdist]
 only-include = ["src", "examples"]
 
+[tool.hatch.build.targets.sdist.force-include]
+"src/hiraku/studio/static" = "src/hiraku/studio/static"
+
 [tool.hatch.build.targets.wheel]
 only-include = ["src/hiraku", "src/psij-descriptors", "examples"]
 dev-mode-dirs = ["src"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/hiraku/studio/static" = "hiraku/studio/static"
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""

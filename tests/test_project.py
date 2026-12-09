@@ -59,6 +59,23 @@ def test_project_uses_pydantic_validation_and_forbids_unknown_settings(
         Project.load(marker)
 
 
+def test_project_reads_legacy_studio_storage_as_local_filesystem(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "hiraku.yml"
+    marker.write_text(
+        "storage: studio\nstudio_api_url: http://localhost:8000\n"
+        "studio_project_id: old-project\n",
+        encoding="utf-8",
+    )
+
+    project = Project.load(marker)
+
+    assert project.root == tmp_path
+    assert project.vault.root == project.records_dir
+    assert project.to_dict() == {"hiraku_dir": "hiraku"}
+
+
 def test_project_validates_settings_on_creation(tmp_path: Path) -> None:
     with pytest.raises(PydanticValidationError, match="parent traversal"):
         Project(tmp_path, hiraku_dir_name="../outside")

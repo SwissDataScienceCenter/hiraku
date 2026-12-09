@@ -5,9 +5,10 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import SessionStatus from '@/components/SessionStatus'
+import { agentName } from '@/lib/agent-name'
 import {
   AssistantRuntimeProvider, ThreadListItemPrimitive, ThreadListPrimitive,
-  useExternalStoreRuntime,
+  useExternalStoreRuntime, type ThreadMessageLike,
 } from '@assistant-ui/react'
 import type { ResearchChat, Session } from '@/types/studio'
 
@@ -23,7 +24,7 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
     `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.task ?? ''}`).join(' ')}`
       .toLowerCase().includes(search.trim().toLowerCase())), [chats, search])
   const chatsById = useMemo(() => new Map(shown.map((chat) => [chat.id, chat])), [shown])
-  const runtime = useExternalStoreRuntime({
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: [],
     isRunning: false,
     convertMessage: (message) => message,
@@ -46,8 +47,8 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
   })
 
   return <>
-    <PageHeading eyebrow="PRIVATE RESEARCH" title="Chats" description="Your private agent conversations, separate from shared project records." action={<Button onClick={onCreate}><Sparkles size={15} /> New chat</Button>} />
-    <div className="chat-privacy-note"><ShieldCheck size={15} /><span>Only you can read these conversations. Records, jobs, and results remain shared with the project.</span></div>
+    <PageHeading eyebrow="RESEARCH CHAT" title="Chats" description="Agent conversations stored in this local Studio workspace." action={<Button onClick={onCreate}><Sparkles size={15} /> New chat</Button>} />
+    <div className="chat-privacy-note"><ShieldCheck size={15} /><span>Chats and session history stay in your local Studio database.</span></div>
     <section className="chat-browser" aria-label="Private research chats">
       <div className="chat-browser-tools"><div className="search-field"><Search size={15} /><Input aria-label="Search chats" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search chats…" /></div><span>{shown.length} {shown.length === 1 ? 'chat' : 'chats'}</span></div>
       {shown.length ? <AssistantRuntimeProvider runtime={runtime}><ThreadListPrimitive.Root className="chat-list"><ThreadListPrimitive.Items>{({ threadListItem }) => {
@@ -60,8 +61,8 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
         return <ThreadListItemPrimitive.Root className="chat-list-item" key={chat.id}>
           <div className="chat-list-main">
             <ThreadListItemPrimitive.Trigger className="chat-open-row" disabled={!primary}>
-              <Avatar className="agent-avatar"><AvatarFallback>{primary?.agent === 'claude' ? 'C' : '⌘'}</AvatarFallback></Avatar>
-              <span className="chat-open-copy"><strong><ThreadListItemPrimitive.Title fallback="Untitled chat" /></strong><span className="chat-objective">{chat.objective}</span><span className="chat-row-meta"><SessionStatus status={primary?.status ?? 'no session'} />{primary && <span>{primary.agent === 'claude' ? 'Claude Code' : 'Codex'}</span>}<span>{agentCount} {agentCount === 1 ? 'agent session' : 'agent sessions'}</span><time dateTime={chat.updated_at}>Updated {new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(chat.updated_at))}</time></span></span>
+              <Avatar className="agent-avatar"><AvatarFallback>{primary ? agentName(primary.agent).slice(0, 1) : '⌘'}</AvatarFallback></Avatar>
+              <span className="chat-open-copy"><strong><ThreadListItemPrimitive.Title fallback="Untitled chat" /></strong><span className="chat-objective">{chat.objective}</span><span className="chat-row-meta"><SessionStatus status={primary?.status ?? 'no session'} />{primary && <span>{agentName(primary.agent)}</span>}<span>{agentCount} {agentCount === 1 ? 'agent session' : 'agent sessions'}</span><time dateTime={chat.updated_at}>Updated {new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(chat.updated_at))}</time></span></span>
               <ChevronRight size={16} aria-hidden="true" />
             </ThreadListItemPrimitive.Trigger>
             <div className="chat-row-actions">{primary && ['queued', 'starting', 'active'].includes(primary.status) && stopAction(chat, primary)}{deleteAction(chat, !canDelete)}</div>

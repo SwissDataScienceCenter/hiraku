@@ -39,6 +39,7 @@ from .io import dump_yaml
 from .job import Submission, observe_submission, prepare_job, run_local, submit_job
 from .project import Project
 from .record import Record, RecordUpdate, validate_identifier
+from .studio.cli import studio_command
 from .tracking import Leaderboard, Run
 from .tracking.leaderboard import _leaderboard_path
 
@@ -235,6 +236,9 @@ def _show_version(ctx: click.Context, param: click.Parameter, value: bool) -> No
 def main(ctx: click.Context) -> None:
     """Manage research records, leaderboards, job submissions, and workflows."""
     ctx.ensure_object(CLIContext)
+
+
+main.add_command(studio_command)
 
 
 def _serve_mcp() -> None:
