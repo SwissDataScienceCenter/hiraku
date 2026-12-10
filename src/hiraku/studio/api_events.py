@@ -13,13 +13,13 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .database import AgentSession, Event, SessionEvent
+from .database import AgentSession, ProjectEvent, SessionEvent
 
 
 def add_project_event(
     db: Session, project_id: str, kind: str, payload: dict[str, Any]
 ) -> None:
-    db.add(Event(project_id=project_id, kind=kind, payload_json=json.dumps(payload)))
+    db.add(ProjectEvent(project_id=project_id, kind=kind, payload=payload))
 
 
 def lock_session_events(db: Session, session_id: str) -> None:
@@ -48,7 +48,7 @@ def add_session_event(
             )
         )
         if existing:
-            existing_payload = json.loads(existing.payload_json)
+            existing_payload = existing.payload
             comparable_payload = dict(payload)
             existing_comparable = dict(existing_payload)
             comparable_payload.pop("message_id", None)
@@ -66,7 +66,7 @@ def add_session_event(
         session_id=session_id,
         source=source,
         kind=kind,
-        payload_json=json.dumps(payload),
+        payload=payload,
         delivery_id=delivery_id,
     )
     db.add(event)

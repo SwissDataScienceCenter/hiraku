@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -10,25 +9,34 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...project import Project
-from ..api_dependencies import current_user, get_db, require_member
+from ...tracking.base import Run
+from ..api_dependencies import get_db, require_project
 from ..api_events import add_project_event
-from ..api_responses import job_response
+from ..api_responses import (
+    JobResponse,
+    LeaderboardResponse,
+    OperationResponse,
+    job_response,
+)
 from ..api_schemas import JobCreate
-from ..database import JobRow, ProjectRow, User
+from ..database import JobRow, ProjectRow
 
-_EDITOR_ROLES = {"owner", "editor"}
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["jobs"])
 
 
-@router.post("/jobs", status_code=202)
+@router.post(
+    "/jobs",
+    status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
+)
 def submit_job(
     project_id: str,
     body: JobCreate,
     request: Request,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     from ..runner import _executors
 
     if body.executor not in _executors():
@@ -42,11 +50,10 @@ def submit_job(
     job = JobRow(
         id=str(uuid4()),
         project_id=project_id,
-        submitted_by=user.id,
         record_id=body.record_id,
         state="QUEUED",
         executor=body.executor,
-        payload_json=body.model_dump_json(),
+        payload=body.model_dump(mode="json"),
     )
     db.add(job)
     add_project_event(db, project_id, "job.queued", {"job_id": job.id})
@@ -55,13 +62,12 @@ def submit_job(
     return {"id": job.id, "state": job.state}
 
 
-@router.get("/jobs")
+@router.get("/jobs", response_model=list[JobResponse])
 def list_jobs(
     project_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[JobResponse]:
+    require_project(project_id, db)
     rows = db.scalars(
         select(JobRow)
         .where(JobRow.project_id == project_id)
@@ -70,27 +76,25 @@ def list_jobs(
     return [job_response(row) for row in rows]
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", response_model=JobResponse)
 def get_job(
     project_id: str,
     job_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    require_member(project_id, db, user)
+) -> JobResponse:
+    require_project(project_id, db)
     row = db.get(JobRow, job_id)
     if row is None or row.project_id != project_id:
         raise HTTPException(status_code=404, detail="Job not found")
     return job_response(row)
 
 
-@router.get("/leaderboards")
+@router.get("/leaderboards", response_model=list[LeaderboardResponse])
 def list_leaderboards(
     project_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[LeaderboardResponse]:
+    require_project(project_id, db)
     row = db.get(ProjectRow, project_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -114,7 +118,7 @@ def list_leaderboards(
     return result
 
 
-@router.get("/leaderboards/{name}/runs")
+@router.get("/leaderboards/{name}/runs", response_model=list[Run])
 def list_runs(
     project_id: str,
     name: str,
@@ -122,10 +126,9 @@ def list_runs(
     sort: str | None = None,
     ascending: bool = False,
     limit: int = Query(default=100, ge=1, le=500),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[Run]:
+    require_project(project_id, db)
     project_row = db.get(ProjectRow, project_id)
     if project_row is None:
         raise HTTPException(status_code=404, detail="Project not found")

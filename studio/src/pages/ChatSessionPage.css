@@ -190,7 +190,7 @@
 
 .studio-shell .main-area:has(.chat-session-page) { display: flex; height: 100dvh; min-height: 0; flex-direction: column; }
 .studio-shell .page-scroll:has(.chat-session-page) { display: flex; width: 100%; max-width: none; min-height: 0; flex: 1; overflow: hidden; padding: 0; }
-.chat-session-page { width: 100%; height: 100%; min-height: 0; margin: 0; overflow: hidden; }
+.chat-session-page { display: flex; width: 100%; height: 100%; min-height: 0; flex-direction: column; margin: 0; overflow: hidden; }
 .session-toolbar { display: flex; min-height: 58px; flex: none; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border-subtle); padding: 7px 22px; background: var(--surface-raised); }
 .session-toolbar-title { display: flex; min-width: 0; flex: 1; align-items: center; gap: 18px; }
 .session-toolbar-name { display: flex; min-width: 0; align-items: center; gap: 4px; }
@@ -214,7 +214,7 @@
 .session-overflow-objective { max-height: 100px; overflow: auto; white-space: pre-wrap; }
 .chat-session-page > .chat-action-error { flex: none; margin: 0; border-bottom: 1px solid var(--border-subtle); padding: 5px 22px; }
 .chat-workspace { position: relative; display: grid; min-height: 0; flex: 1; grid-template-columns: minmax(0, 1fr) 0; gap: 0; overflow: hidden; }
-.chat-workspace.inspector-open { grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); }
+.chat-workspace.inspector-open { grid-template-columns: minmax(0, 1fr) minmax(340px, 380px); }
 .chat-primary-thread { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .assistant-chat-wrap,.assistant-session-main { width: 100%; min-height: 0; }
 .assistant-chat-wrap { display: flex; flex: 1; flex-direction: column; }
@@ -223,20 +223,24 @@
 .workspace-inspector { display: flex; width: 100%; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border-left: 1px solid var(--border-subtle); background: var(--surface-raised); }
 .workspace-inspector[hidden] { display: none; }
 .workspace-inspector-header { display: flex; min-height: 44px; flex: none; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-subtle); padding: 4px 8px 4px 12px; }
-.workspace-inspector-header [role=tablist] { display: flex; align-items: center; gap: 4px; }
-.workspace-inspector-header [role=tab] { display: inline-flex; height: 30px; align-items: center; gap: 6px; border: 0; border-radius: 6px; padding: 0 9px; color: var(--muted-foreground); background: transparent; cursor: pointer; font-size: 12px; }
-.workspace-inspector-header [role=tab][aria-selected=true] { color: var(--foreground); background: var(--accent); }
-.workspace-inspector-header [role=tab] span { color: var(--muted-foreground); font-size: 10px; }
+.workspace-inspector-header strong { font-size: 12px; font-weight: 600; }
+.workspace-inspector-layout { display: grid; min-height: 0; flex: 1; grid-template-columns: minmax(0, 1fr) 116px; }
 .workspace-inspector-content { display: flex; min-height: 0; flex: 1; flex-direction: column; overflow: auto; }
-.workspace-inspector-content[hidden] { display: none; }
+.workspace-inspector-nav { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; border-left: 1px solid var(--border-subtle); padding: 8px 6px; background: var(--background); }
+.workspace-inspector-nav button { position: relative; display: flex; min-height: 42px; align-items: center; gap: 8px; border: 0; border-radius: 6px; padding: 0 8px; color: var(--muted-foreground); text-align: left; background: transparent; cursor: pointer; font-size: 11px; }
+.workspace-inspector-nav button:hover,.workspace-inspector-nav button[aria-current=page] { color: var(--foreground); background: var(--accent); }
+.workspace-inspector-nav button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.workspace-inspector-nav button svg { flex: none; }
+.workspace-inspector-nav button small { margin-left: auto; color: var(--muted-foreground); font-size: 10px; }
 .inspector-empty { margin: auto; padding: 18px; color: var(--muted-foreground); font-size: 12px; text-align: center; }
 .workspace-inspector .worktree-panel { min-height: 0; max-height: none; flex: 1; gap: 9px; border: 0; border-radius: 0; padding: 12px; }
 .workspace-inspector .worktree-panel > header { padding-bottom: 8px; }
 .workspace-inspector .worktree-panel > header > span { display: none; }
-.workspace-inspector .worktree-artifact-list { min-height: 90px; flex: 1; }
-.workspace-inspector .worktree-file-browser { min-height: 90px; max-height: none; flex: 1; }
+.workspace-inspector .worktree-artifact-list { min-height: 60px; flex: 1; }
+.workspace-inspector .worktree-file-browser { min-height: 120px; max-height: none; flex: 2; }
 .workspace-inspector .worktree-file-browser [data-slot=file-tree] { min-height: 0; }
-.workspace-inspector .worktree-preview,.workspace-inspector .worktree-file-preview { min-height: 0; max-height: 34%; overflow: auto; }
+.workspace-inspector .worktree-preview,.workspace-inspector .worktree-file-preview { min-height: 0; max-height: 45%; overflow: auto; }
+.workspace-inspector .worktree-preview { flex: 1; }
 .inspector-agent-content { gap: 10px; padding: 10px; }
 .inspector-agent-content .delegated-agents { gap: 5px; margin: 0; }
 .inspector-agent-content .delegated-agents > header { color: var(--muted-foreground); font-size: 11px; }

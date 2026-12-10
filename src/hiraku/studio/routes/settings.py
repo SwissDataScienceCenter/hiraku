@@ -6,12 +6,10 @@ import os
 import shlex
 import shutil
 from pathlib import Path
-from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 
-from ..api_dependencies import current_user
-from ..database import User
+from ..api_responses import HealthResponse, SettingsResponse, SettingsUpdateResponse
 from ..storage import (
     move_studio_data,
     save_studio_preferences,
@@ -23,15 +21,13 @@ from ..storage import (
 router = APIRouter(tags=["settings"])
 
 
-@router.get("/health")
-def health() -> dict[str, str]:
+@router.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
     return {"status": "ok"}
 
 
-@router.get("/api/v1/settings")
-def get_settings(
-    request: Request, user: User = Depends(current_user)
-) -> dict[str, Any]:
+@router.get("/api/v1/settings", response_model=SettingsResponse)
+def get_settings(request: Request) -> SettingsResponse:
     preferences = studio_preferences()
     ssh_config = Path.home() / ".ssh" / "config"
     hosts: dict[str, dict[str, str]] = {}
@@ -67,12 +63,15 @@ def get_settings(
     }
 
 
-@router.put("/api/v1/settings")
+@router.put(
+    "/api/v1/settings",
+    response_model=SettingsUpdateResponse,
+    response_model_exclude_none=True,
+)
 def update_settings(
     payload: dict[str, str | bool],
     request: Request,
-    user: User = Depends(current_user),
-) -> dict[str, str]:
+) -> SettingsUpdateResponse:
     if "auto_discover_agents" in payload:
         enabled = payload["auto_discover_agents"]
         if not isinstance(enabled, bool):

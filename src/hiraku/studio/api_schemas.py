@@ -48,36 +48,31 @@ class JobUpdate(BaseModel):
     result: dict[str, Any] = Field(default_factory=dict)
 
 
+class AgentSettingsUpdate(BaseModel):
+    agents: dict[str, bool]
+
+
 class SessionCreate(BaseModel):
     agent: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9._-]*$")
-
-
-class ChatCreate(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
-    objective: str = Field(min_length=1, max_length=100_000)
-    agent: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9._-]*$")
-
-    @field_validator("title", "objective")
-    @classmethod
-    def require_nonblank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Value cannot be blank")
-        return value.strip()
-
-
-class ChatTitleUpdate(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
+    title: str = Field(default="New Chat", min_length=1, max_length=200)
 
     @field_validator("title")
     @classmethod
-    def require_nonblank_title(cls, value: str) -> str:
+    def require_title(cls, value: str) -> str:
         if not value.strip():
             raise ValueError("Title cannot be blank")
         return value.strip()
 
 
-class ChatDraft(BaseModel):
-    agent: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9][a-z0-9._-]*$")
+class SessionTitleUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def require_title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Title cannot be blank")
+        return value.strip()
 
 
 class SessionConfigOption(BaseModel):
@@ -85,7 +80,7 @@ class SessionConfigOption(BaseModel):
     value: str | bool
 
 
-class ChatAttachmentPart(BaseModel):
+class SessionAttachmentPart(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     type: Literal["text", "image", "file"]
@@ -94,7 +89,7 @@ class ChatAttachmentPart(BaseModel):
     mime_type: str | None = Field(default=None, max_length=100)
 
     @model_validator(mode="after")
-    def validate_content(self) -> ChatAttachmentPart:
+    def validate_content(self) -> SessionAttachmentPart:
         if self.type == "text" and self.text is not None and self.data is None:
             return self
         allowed = {
@@ -114,55 +109,17 @@ class ChatAttachmentPart(BaseModel):
         return self
 
 
-class ChatAttachment(BaseModel):
+class SessionAttachment(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=255)
     type: Literal["image", "document", "file"]
     content_type: str | None = Field(default=None, max_length=100)
-    content: list[ChatAttachmentPart] = Field(min_length=1, max_length=4)
+    content: list[SessionAttachmentPart] = Field(min_length=1, max_length=4)
 
 
-class ChatStart(BaseModel):
-    objective: str = Field(min_length=1, max_length=100_000)
-    config_options: list[SessionConfigOption] = Field(
-        default_factory=list, max_length=2
-    )
-    config_id: str | None = Field(default=None, min_length=1, max_length=200)
-    value: str | None = Field(default=None, max_length=500)
-    attachments: list[ChatAttachment] = Field(default_factory=list, max_length=5)
-
-    @field_validator("objective")
-    @classmethod
-    def require_nonblank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Value cannot be blank")
-        return value.strip()
-
-    @model_validator(mode="after")
-    def validate_attachment_size(self) -> ChatStart:
-        if _attachment_size(self.attachments) > 10 * 1024 * 1024:
-            raise ValueError("Combined attachments must be 10 MB or smaller")
-        return self
-
-
-class ChatPrompt(BaseModel):
-    text: str = Field(default="", max_length=100_000)
-    client_id: str | None = Field(default=None, max_length=100)
-    session_id: str | None = None
-    attachments: list[ChatAttachment] = Field(default_factory=list, max_length=5)
-
-    @model_validator(mode="after")
-    def require_text_or_attachments(self) -> ChatPrompt:
-        if not self.text.strip() and not self.attachments:
-            raise ValueError("Message cannot be blank")
-        if _attachment_size(self.attachments) > 10 * 1024 * 1024:
-            raise ValueError("Combined attachments must be 10 MB or smaller")
-        return self
-
-
-def _attachment_size(attachments: list[ChatAttachment]) -> int:
+def _attachment_size(attachments: list[SessionAttachment]) -> int:
     return sum(
         len(part.text.encode("utf-8"))
         if part.text is not None
@@ -170,11 +127,6 @@ def _attachment_size(attachments: list[ChatAttachment]) -> int:
         for attachment in attachments
         for part in attachment.content
     )
-
-
-class ChatMessageCreate(BaseModel):
-    content: str = Field(min_length=1, max_length=100_000)
-    delivery_id: str | None = Field(default=None, max_length=100)
 
 
 class ChildSessionCreate(BaseModel):
@@ -210,12 +162,28 @@ class SessionEventCreate(BaseModel):
 
 
 class SessionPrompt(BaseModel):
-    text: str = Field(min_length=1, max_length=100_000)
-    client_id: str | None = None
+    text: str = Field(default="", max_length=100_000)
+    client_id: str | None = Field(default=None, max_length=100)
+    attachments: list[SessionAttachment] = Field(default_factory=list, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_prompt(self) -> SessionPrompt:
+        if not self.text.strip() and not self.attachments:
+            raise ValueError("Message cannot be blank")
+        if _attachment_size(self.attachments) > 10 * 1024 * 1024:
+            raise ValueError("Combined attachments must be 10 MB or smaller")
+        return self
 
 
 class PermissionDecision(BaseModel):
-    decision: str
+    option_id: str | None = Field(default=None, min_length=1, max_length=200)
+    cancel: bool = False
+
+    @model_validator(mode="after")
+    def require_selection_or_cancel(self) -> PermissionDecision:
+        if (self.option_id is None) == (not self.cancel):
+            raise ValueError("Select an ACP option or cancel the request")
+        return self
 
 
 class PromptCancellation(BaseModel):
@@ -223,6 +191,6 @@ class PromptCancellation(BaseModel):
 
 
 class ElicitationDecision(BaseModel):
-    request_id: str
-    action: str
+    request_id: str = Field(min_length=1, max_length=200)
+    action: Literal["accept", "decline", "cancel"]
     content: dict[str, str | int | float | bool | list[str]] | None = None

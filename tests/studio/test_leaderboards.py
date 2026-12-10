@@ -23,7 +23,7 @@ def test_api_reads_local_leaderboards_and_runs(tmp_path) -> None:
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    settings = StudioSettings(start_runner=False)
+    settings = StudioSettings()
     with TestClient(create_app(engine=engine, settings=settings)) as client:
         project_id = client.post(
             "/api/v1/projects", json={"path": str(tmp_path)}

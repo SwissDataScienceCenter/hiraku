@@ -145,7 +145,7 @@ async def _run_acp(
         TextContentBlock,
     )
 
-    pending: dict[str, asyncio.Future[str]] = {}
+    pending: dict[str, asyncio.Future[dict]] = {}
     pending_elicitations: dict[str, asyncio.Future[dict]] = {}
     update_lock = asyncio.Lock()
     active_reply: list[str] = []
@@ -182,7 +182,7 @@ async def _run_acp(
         session_id: str, tool_call: object, options: list, **kwargs
     ):
         permission_id = str(uuid4())
-        future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         pending[permission_id] = future
         state.setdefault("pending_permissions", []).append(permission_id)
         _write_session_state(state_path, state)
@@ -200,25 +200,12 @@ async def _run_acp(
         )
         try:
             decision = await future
-            allowed = next(
-                (option for option in options if option.kind == "allow_once"), None
-            )
-            if allowed is None:
-                allowed = next(
-                    (
-                        option
-                        for option in options
-                        if option.kind.startswith("allow")
-                        and option.kind != "allow_always"
-                    ),
-                    None,
-                )
             from acp.schema import RequestPermissionResponse
 
             return RequestPermissionResponse(
                 outcome=(
-                    AllowedOutcome(option_id=allowed.option_id)
-                    if decision == "allow" and allowed is not None
+                    AllowedOutcome(option_id=decision["option_id"])
+                    if decision.get("option_id") is not None
                     else DeniedOutcome()
                 )
             )
@@ -231,7 +218,11 @@ async def _run_acp(
         await emit("auth_status", {"state": state}, str(uuid4()))
 
     async def on_elicitation(message: str, mode: object, **kwargs):
-        from acp.schema import AcceptElicitationResponse, DeclineElicitationResponse
+        from acp.schema import (
+            AcceptElicitationResponse,
+            CancelElicitationResponse,
+            DeclineElicitationResponse,
+        )
 
         elicitation_id = str(uuid4())
         request_id = getattr(mode, "request_id", None) or (
@@ -257,7 +248,9 @@ async def _run_acp(
             pending_elicitations.pop(elicitation_id, None)
             state["pending_elicitations"].remove(elicitation_id)
             _write_session_state(state_path, state)
-        if response["action"] != "accept":
+        if response["action"] == "cancel":
+            return CancelElicitationResponse()
+        if response["action"] == "decline":
             return DeclineElicitationResponse()
         return AcceptElicitationResponse(content=response.get("content"))
 
@@ -413,7 +406,7 @@ async def _run_acp(
                     if client_id:
                         with contextlib.suppress(Exception):
                             await asyncio.to_thread(
-                                store.chat_message,
+                                store.message,
                                 studio_session_id,
                                 f"Error: {exc}",
                                 f"assistant:{delivery_id}",
@@ -426,7 +419,7 @@ async def _run_acp(
                     }
                     if active_reply:
                         await asyncio.to_thread(
-                            store.chat_message,
+                            store.message,
                             studio_session_id,
                             "".join(active_reply),
                             f"assistant:{delivery_id}",
@@ -544,7 +537,7 @@ async def _run_acp(
                     elif kind == "permission_response":
                         future = pending.get(payload["permission_id"])
                         if future and not future.done():
-                            future.set_result(payload["decision"])
+                            future.set_result(payload)
                     elif kind == "elicitation_response":
                         future = pending_elicitations.get(payload["elicitation_id"])
                         if future and not future.done():

@@ -108,11 +108,11 @@ def test_session_worktree_copies_project_config_and_skills(tmp_path) -> None:
     assert (worktree / ".agents/skills/study/SKILL.md").read_text() == "Research skill"
 
 
-def test_studio_data_dir_migrates_legacy_database_once(tmp_path, monkeypatch) -> None:
+def test_studio_data_dir_does_not_copy_legacy_database(tmp_path, monkeypatch) -> None:
     import sqlite3
     from pathlib import Path
 
-    from hiraku.studio.storage import migrate_legacy_database, studio_data_dir
+    from hiraku.studio.storage import studio_data_dir
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     legacy = tmp_path / ".hiraku/studio/studio.sqlite"
@@ -122,8 +122,6 @@ def test_studio_data_dir_migrates_legacy_database_once(tmp_path, monkeypatch) ->
         database.execute("INSERT INTO marker VALUES ('preserved')")
 
     destination = studio_data_dir() / "studio.sqlite"
-    migrate_legacy_database(destination)
 
-    with sqlite3.connect(destination) as database:
-        assert database.execute("SELECT value FROM marker").fetchone() == ("preserved",)
+    assert not destination.exists()
     assert legacy.exists()

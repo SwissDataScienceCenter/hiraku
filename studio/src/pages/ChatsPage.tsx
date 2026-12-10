@@ -21,7 +21,7 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
 }) {
   const [search, setSearch] = useState('')
   const shown = useMemo(() => chats.filter((chat) =>
-    `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.task ?? ''}`).join(' ')}`
+    `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.objective}`).join(' ')}`
       .toLowerCase().includes(search.trim().toLowerCase())), [chats, search])
   const chatsById = useMemo(() => new Map(shown.map((chat) => [chat.id, chat])), [shown])
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
@@ -39,7 +39,7 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
       })),
       onSwitchToThread: (id) => {
         const chat = chatsById.get(id)
-        const primary = chat?.sessions.find((session) => session.id === chat.primary_session_id)
+        const primary = chat?.sessions.find((session) => !session.parent_session_id)
         if (chat && primary) onOpen(chat, primary)
       },
       onSwitchToNewThread: onCreate,
@@ -54,7 +54,7 @@ export default function ChatsPage({ chats, onCreate, onOpen, stopAction, deleteA
       {shown.length ? <AssistantRuntimeProvider runtime={runtime}><ThreadListPrimitive.Root className="chat-list"><ThreadListPrimitive.Items>{({ threadListItem }) => {
         const chat = chatsById.get(threadListItem.id)
         if (!chat) return null
-        const primary = chat.sessions.find((session) => session.id === chat.primary_session_id)
+        const primary = chat.sessions.find((session) => !session.parent_session_id)
         const agentCount = chat.sessions.length + (chat.native_subagent_count ?? 0)
         const active = chat.sessions.some((session) => ['queued', 'starting', 'active', 'cancel_requested'].includes(session.status))
         const canDelete = !active

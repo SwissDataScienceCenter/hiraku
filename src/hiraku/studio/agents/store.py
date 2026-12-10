@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from ..api_events import add_project_event, add_session_event, lock_session_events
-from ..database import AgentSession, Chat, ChatMessage, ProjectRow, SessionEvent
+from ..database import AgentSession, Message, ProjectRow, SessionEvent
 
 
 class AgentStore:
@@ -36,7 +35,7 @@ class AgentStore:
                 {
                     "id": row.id,
                     "kind": row.kind,
-                    "payload": json.loads(row.payload_json),
+                    "payload": row.payload,
                 }
                 for row in rows
             ]
@@ -79,27 +78,12 @@ class AgentStore:
             session.native_session_id = native_session_id or session.native_session_id
             session.worktree_path = worktree_path or session.worktree_path
             session.updated_at = datetime.now(UTC)
-            chat = db.get(Chat, session.chat_id) if session.chat_id else None
-            if (
-                chat
-                and not chat.objective
-                and status in {"completed", "failed", "cancelled", "interrupted"}
-            ):
-                db.execute(
-                    delete(SessionEvent).where(SessionEvent.session_id == session.id)
-                )
-                db.delete(session)
-                db.delete(chat)
-                add_project_event(
-                    db, chat.project_id, "chat.deleted", {"chat_id": chat.id}
-                )
-            else:
-                add_project_event(
-                    db,
-                    session.project_id,
-                    "session.updated",
-                    {"session_id": session.id, "status": status},
-                )
+            add_project_event(
+                db,
+                session.project_id,
+                "session.updated",
+                {"session_id": session.id, "status": status},
+            )
             db.commit()
 
     def claim_session(self, session_id: str) -> bool:
@@ -115,10 +99,10 @@ class AgentStore:
 
             return result.rowcount == 1
 
-    def chat_message(self, session_id: str, content: str, delivery_id: str) -> None:
+    def message(self, session_id: str, content: str, delivery_id: str) -> None:
         with self.sessions() as db:
             session = db.get(AgentSession, session_id)
-            if session is None or session.chat_id is None:
+            if session is None:
                 return
             lock_session_events(db, session_id)
             existing = db.scalar(
@@ -128,17 +112,18 @@ class AgentStore:
                 )
             )
             if existing:
-                if existing.kind != "assistant_message" or content != json.loads(
-                    existing.payload_json
-                ).get("content"):
+                if (
+                    existing.kind != "assistant_message"
+                    or content != existing.payload.get("content")
+                ):
                     raise ValueError("Delivery ID was already used")
                 return
-            message = ChatMessage(
+            message = Message(
                 id=str(uuid4()),
-                chat_id=session.chat_id,
+                session_id=session_id,
                 role="assistant",
                 content=content,
-                session_id=session_id,
+                delivery_id=delivery_id,
             )
             db.add(message)
             add_session_event(
@@ -149,9 +134,7 @@ class AgentStore:
                 {"content": content, "message_id": message.id},
                 delivery_id,
             )
-            chat = db.get(Chat, session.chat_id)
-            if chat:
-                chat.updated_at = datetime.now(UTC)
+            session.updated_at = datetime.now(UTC)
             db.commit()
 
     def active_sessions(self, project_id: str) -> list[dict[str, Any]]:
@@ -178,8 +161,8 @@ class AgentStore:
     ) -> dict[str, str]:
         with self.sessions() as db:
             parent = db.get(AgentSession, parent_session_id)
-            if parent is None or parent.chat_id is None:
-                raise ValueError("Parent session is not attached to a chat")
+            if parent is None:
+                raise ValueError("Parent session was not found")
             if parent.status not in {"starting", "active"}:
                 raise ValueError("Parent session is not active")
             from .registry import AgentRegistry
@@ -191,33 +174,43 @@ class AgentStore:
                 raise ValueError("Parent project was not found")
             enabled_agents = {
                 "opencode": True,
-                **json.loads(project.agent_settings_json or "{}"),
+                **project.agent_settings,
             }
             if not enabled_agents.get(agent, False):
                 raise ValueError(f"ACP agent {agent!r} is disabled for this project")
             child = AgentSession(
                 id=str(uuid4()),
                 project_id=parent.project_id,
-                owner_id=parent.owner_id,
-                chat_id=parent.chat_id,
                 parent_session_id=parent.id,
-                task=task,
+                title=task[:200],
+                objective=task,
                 agent=agent,
                 status="queued",
             )
             db.add(child)
+            delivery_id = str(uuid4())
+            db.add(
+                Message(
+                    id=delivery_id,
+                    session_id=child.id,
+                    role="user",
+                    content=task,
+                    delivery_id=delivery_id,
+                )
+            )
             add_session_event(
                 db,
                 child.id,
                 "user",
                 "prompt",
-                {"text": task, "client_id": str(uuid4())},
+                {"text": task, "client_id": delivery_id, "message_id": delivery_id},
+                delivery_id=delivery_id,
             )
             add_project_event(
                 db,
                 parent.project_id,
                 "session.queued",
-                {"session_id": child.id, "chat_id": parent.chat_id},
+                {"session_id": child.id},
             )
             db.commit()
             return {"id": child.id, "project_root": project.root_path}
