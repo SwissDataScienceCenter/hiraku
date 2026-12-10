@@ -2,13 +2,163 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
 
 from ..record import Record, Vault
-from .database import AgentSession, Chat, ChatMessage, JobRow
+from .database import AgentSession, JobRow, Message
+
+
+class OperationResponse(BaseModel):
+    id: str | None = None
+    session_id: str | None = None
+    status: str
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+
+
+class SettingsUpdateResponse(BaseModel):
+    data_dir: str | None = None
+    status: str | None = None
+    restart_required: str | None = None
+
+
+class ProjectResponse(BaseModel):
+    id: str
+    name: str
+    path: str
+    created_at: str | None = None
+
+
+class SessionResponse(BaseModel):
+    id: str
+    project_id: str
+    agent: str
+    title: str
+    objective: str
+    status: Literal[
+        "queued",
+        "starting",
+        "active",
+        "cancel_requested",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted",
+    ]
+    waiting_for_input: bool = False
+    native_session_id: str | None = None
+    worktree_path: str | None = None
+    parent_session_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class JobResponse(BaseModel):
+    id: str
+    record_id: str | None = None
+    executor: str
+    command: list[str]
+    state: str
+    result: dict[str, Any]
+    updated_at: str
+
+
+class MetricResponse(BaseModel):
+    name: str
+    direction: Literal["minimize", "maximize"] | None = None
+
+
+class LeaderboardResponse(BaseModel):
+    name: str
+    source_type: str
+    metrics: list[MetricResponse] | None = None
+
+
+class RuntimeResponse(BaseModel):
+    id: str
+    name: str
+    online: bool
+    capabilities: list[str]
+    agents: dict[str, Literal["installed", "launchable", "unavailable"]]
+    enabled_agents: dict[str, bool]
+    executors: list[str]
+
+
+class AgentSettingsResponse(BaseModel):
+    agents: dict[str, bool]
+
+
+class ProjectEventResponse(BaseModel):
+    id: int
+    kind: str
+    payload: dict[str, Any]
+    created_at: str
+
+
+class SessionEventResponse(BaseModel):
+    id: int
+    source: str
+    kind: str
+    payload: dict[str, Any]
+    created_at: str
+
+
+class SessionArtifactResponse(BaseModel):
+    path: str
+    name: str
+    kind: Literal["image", "table", "data", "document"]
+    size: int
+    updated_at: str
+
+
+class SessionTreeEntryResponse(BaseModel):
+    name: str
+    path: str
+    is_dir: bool
+
+
+class DiffLineResponse(BaseModel):
+    kind: Literal["added", "removed", "context"]
+    text: str
+
+
+class SessionDiffResponse(BaseModel):
+    path: str
+    binary: bool = False
+    additions: int = 0
+    deletions: int = 0
+    lines: list[DiffLineResponse] = []
+
+
+class ChangedPathResponse(BaseModel):
+    path: str
+
+
+class TableArtifactResponse(BaseModel):
+    rows: list[list[str]]
+    truncated: bool
+
+
+class SettingsResponse(BaseModel):
+    data_dir: str
+    auto_discover_agents: bool
+    ssh_hosts: list[dict[str, Any]]
+    wandb_api_key_set: bool
+    wandb_api_key_source: str | None = None
+
+
+class RecordResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    id: str
+    markdown: str
+    revision: int
+    updated_at: str
 
 
 def record_revision(records_dir: Path, record_id: str) -> int:
@@ -28,11 +178,10 @@ def local_record_response(record: Record, records_dir: Path) -> dict[str, Any]:
 
 
 def job_response(row: JobRow) -> dict[str, Any]:
-    payload = json.loads(row.payload_json)
+    payload = row.payload
     return {
         "id": row.id,
         "record_id": row.record_id,
-        "submitted_by": row.submitted_by,
         "executor": row.executor,
         "command": payload.get("command", []),
         "state": row.state,
@@ -48,48 +197,22 @@ def session_response(
         "id": row.id,
         "project_id": row.project_id,
         "agent": row.agent,
+        "title": row.title,
+        "objective": row.objective,
         "status": row.status,
         "waiting_for_input": waiting_for_input,
         "native_session_id": row.native_session_id,
         "worktree_path": row.worktree_path,
         "parent_session_id": row.parent_session_id,
-        "task": row.task,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
     }
 
 
-def chat_response(
-    row: Chat,
-    sessions: list[AgentSession],
-    native_subagent_count: int = 0,
-    pending_permissions: dict[str, set[str]] | None = None,
-) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "title": row.title,
-        "objective": row.objective,
-        "primary_session_id": row.primary_session_id,
-        "created_at": row.created_at.isoformat(),
-        "updated_at": row.updated_at.isoformat(),
-        "sessions": [
-            session_response(
-                session,
-                waiting_for_input=bool(
-                    pending_permissions and pending_permissions.get(session.id)
-                ),
-            )
-            for session in sessions
-        ],
-        "native_subagent_count": native_subagent_count,
-    }
-
-
-def chat_message_response(row: ChatMessage) -> dict[str, Any]:
+def message_response(row: Message) -> dict[str, Any]:
     return {
         "id": row.id,
         "role": row.role,
         "content": row.content,
-        "session_id": row.session_id,
         "created_at": row.created_at.isoformat(),
     }

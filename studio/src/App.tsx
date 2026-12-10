@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ColumnDef } from '@tanstack/react-table'
 import { Command as CommandMenu } from 'cmdk'
@@ -43,9 +43,6 @@ import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
 import 'katex/dist/katex.min.css'
 
-const StreamdownSyntaxHighlighter = (props: Record<string, unknown>) =>
-  <SyntaxHighlighter {...props as ComponentProps<typeof SyntaxHighlighter>} />
-
 const StreamdownTextPrimitive = lazy(async () => {
   const [
     { StreamdownTextPrimitive, normalizeMathDelimiters },
@@ -57,8 +54,8 @@ const StreamdownTextPrimitive = lazy(async () => {
     import('@streamdown/mermaid'),
   ])
   return {
-    default: function ScientificMarkdown() {
-      return <StreamdownTextPrimitive plugins={{ code, math, mermaid }} components={{ SyntaxHighlighter: StreamdownSyntaxHighlighter }} shikiTheme={['github-light', 'github-dark']} preprocess={normalizeMathDelimiters} caret="block" />
+    default: function ScientificMarkdown({ caret }: { caret?: 'block' | 'circle' }) {
+      return <StreamdownTextPrimitive plugins={{ code, math, mermaid }} shikiTheme={['github-light', 'github-dark']} preprocess={normalizeMathDelimiters} caret={caret} />
     },
   }
 })
@@ -69,7 +66,6 @@ import { AgentPlan } from '../@/components/assistant-ui/elements/agent-plan'
 import { ToolTimeline } from '../@/components/assistant-ui/elements/tool-timeline'
 import { ToolGroup } from '../@/components/assistant-ui/elements/tool-group.aui'
 import { ComposerBar, ComposerContext } from '../@/components/assistant-ui/elements/composer'
-import { SyntaxHighlighter } from '../@/components/assistant-ui/elements/shiki-highlighter.aui'
 import { ConversationMapAui } from '../@/components/assistant-ui/elements/conversation-map.aui'
 import { ApprovalCard } from '../@/components/assistant-ui/elements/approval-card'
 import { ElicitationForm, type ElicitationField } from '../@/components/assistant-ui/elements/elicitation-form'
@@ -86,7 +82,7 @@ import {
 import type { ChatPromptAttachment, LocalRuntime, RecordItem, ResearchChat, Session } from '@/types/studio'
 import './App.css'
 
-type Project = { id: string; name: string; path: string; role: string; created_at: string }
+type Project = { id: string; name: string; path: string; created_at: string }
 type JobResult = { logs?: { stdout?: string | null; stderr?: string | null }; error?: string }
 type LeaderboardInfo = { name: string; source_type: 'csv' | 'mlflow' | 'wandb' | 'unknown'; metrics: { name: string; direction?: 'minimize' | 'maximize' }[] | null }
 type LeaderboardRun = Record<string, unknown> & { id: string; url?: string | null; record_id?: string | null; metrics?: Record<string, unknown>; params?: Record<string, unknown>; commit?: string | null; timestamp?: string | null }
@@ -102,7 +98,7 @@ type SessionEvent = {
 type SessionContentPart = { type?: string; text?: string; content?: SessionContentPart[] }
 type SessionEventPayload = {
   client_id?: string; message_id?: string; text?: string; messageId?: string; message?: string
-  options?: SessionConfigOption[]
+  options?: unknown[]
   acp_session_id?: string; sessionId?: string; title?: string; description?: string
   used?: number; size?: number
   state?: { state?: string; stopReason?: string } | null
@@ -112,7 +108,7 @@ type SessionEventPayload = {
   content?: string | { text?: string } | SessionContentPart[]
   attachments?: PromptAttachment[]
   permission_id?: string; tool_call?: unknown; elicitation_id?: string; request_id?: string
-  decision?: 'allow' | 'deny'
+  option_id?: string | null; cancel?: boolean
   mode?: { requestedSchema?: { properties?: Record<string, { type?: string; title?: string; description?: string; enum?: unknown[]; default?: unknown }>; required?: string[] }; url?: string; [key: string]: unknown }
   response_data?: Record<string, string | number | boolean | string[]>; action?: 'accept' | 'decline' | 'cancel'
 }
@@ -128,6 +124,15 @@ function configChoices(option: SessionConfigOption) {
 type NativeSubagent = {
   id: string; title?: string; description?: string; state?: SessionEventPayload['state']
   capabilities?: SessionEventPayload['capabilities']; cwd?: string | null
+}
+type ACPPermissionOption = { optionId: string; name: string; kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always' }
+function permissionOptions(payload: SessionEventPayload): ACPPermissionOption[] {
+  return (payload.options ?? []).filter((option): option is ACPPermissionOption => {
+    if (!option || typeof option !== 'object') return false
+    const value = option as Partial<ACPPermissionOption>
+    return typeof value.optionId === 'string' && typeof value.name === 'string'
+      && ['allow_once', 'allow_always', 'reject_once', 'reject_always'].includes(value.kind ?? '')
+  })
 }
 function isPermissionRequest(event: SessionEvent): event is SessionEvent & { payload: SessionEventPayload & { permission_id: string } } {
   return event.kind === 'permission_request' && typeof event.payload.permission_id === 'string'
@@ -303,7 +308,7 @@ function sessionIndicator(session: Session) {
 function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }: { chats: ResearchChat[]; activeChatId: string; activeSessionId?: string; onCreate: () => void; onOpen: (chat: ResearchChat, session: Session) => void }) {
   const [query, setQuery] = useState('')
   const shown = useMemo(() => chats.filter((chat) =>
-    `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.task ?? ''}`).join(' ')}`
+    `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.objective}`).join(' ')}`
       .toLowerCase().includes(query.trim().toLowerCase())), [chats, query])
   const chatsById = useMemo(() => new Map(shown.map((chat) => [chat.id, chat])), [shown])
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
@@ -313,7 +318,7 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
       threads: shown.map((chat) => ({ id: chat.id, remoteId: chat.id, status: 'regular' as const, title: chat.title })),
       onSwitchToThread: (id) => {
         const chat = chatsById.get(id)
-        const primary = chat?.sessions.find((session) => session.id === chat.primary_session_id)
+        const primary = chat?.sessions.find((session) => !session.parent_session_id)
         if (chat && primary) onOpen(chat, primary)
       },
       onSwitchToNewThread: onCreate,
@@ -327,7 +332,7 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
       {shown.length ? <ThreadListPrimitive.Items>{({ threadListItem }) => {
         const chat = chatsById.get(threadListItem.id)
         if (!chat) return null
-        const primary = chat.sessions.find((session) => session.id === chat.primary_session_id)
+        const primary = chat.sessions.find((session) => !session.parent_session_id)
         const children = chat.sessions.filter((session) => session.parent_session_id)
         if (!primary) return null
         const state = sessionIndicator(primary)
@@ -340,7 +345,7 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
           </ThreadListItemPrimitive.Root>
           {children.map((session) => {
             const childState = sessionIndicator(session)
-            const name = session.task?.split('\n', 1)[0]?.trim() || 'Delegated agent'
+            const name = session.objective?.split('\n', 1)[0]?.trim() || 'Delegated agent'
             return <button key={session.id} className={cn('session-nav-item child', activeChatId === chat.id && activeSessionId === session.id && 'active')} title={name} onClick={() => onOpen(chat, session)}>
               <span className={`session-nav-status ${childState.tone}`} title={childState.label} aria-label={childState.label} /><span>{name}</span>
             </button>
@@ -447,14 +452,17 @@ function App() {
   }, [])
 
   const loadProject = useCallback(async () => {
-    if (!projectId) return
+    // `projectId` may come from localStorage before project discovery finishes.
+    // Wait until the selected project is confirmed so a stale saved ID does not
+    // trigger requests for a project that no longer exists.
+    if (!projectId || !projects.some((item) => item.id === projectId)) return
     localStorage.setItem('hiraku-studio-project', projectId)
     try {
       const results = await Promise.allSettled([
         api<RecordItem[]>(`/api/v1/projects/${projectId}/records`),
         api<Job[]>(`/api/v1/projects/${projectId}/jobs`),
         api<LocalRuntime>(`/api/v1/projects/${projectId}/runtime`),
-        api<ResearchChat[]>(`/api/v1/projects/${projectId}/chats`),
+        api<Session[]>(`/api/v1/projects/${projectId}/sessions`),
       ])
       const [recordResult, jobResult, runnerResult, chatResult] = results
       if (recordResult.status === 'fulfilled') {
@@ -463,7 +471,12 @@ function App() {
       if (jobResult.status === 'fulfilled') setJobs(jobResult.value)
       if (runnerResult.status === 'fulfilled') setRuntime(runnerResult.value)
       if (chatResult.status === 'fulfilled') {
-        setChats(chatResult.value)
+        const sessions = chatResult.value
+        setChats(sessions.filter((session) => !session.parent_session_id).map((session) => ({
+          id: session.id, title: session.title, objective: session.objective,
+          created_at: session.created_at,
+          updated_at: session.updated_at, sessions: [session, ...sessions.filter((child) => child.parent_session_id === session.id)],
+        })))
       }
       const failure = results.find((result) => result.status === 'rejected')
       if (failure?.status === 'rejected') throw failure.reason
@@ -473,7 +486,7 @@ function App() {
       setSyncState('error')
       setError(issue instanceof Error ? issue.message : 'Could not load project')
     }
-  }, [projectId])
+  }, [projectId, projects])
 
   useEffect(() => { void Promise.resolve().then(loadProjects) }, [loadProjects])
   useEffect(() => {
@@ -505,7 +518,7 @@ function App() {
   const pageRecord = route.recordId ? records.find((record) => record.id === route.recordId) : undefined
   const pageChat = route.chatId ? chats.find((chat) => chat.id === route.chatId) : undefined
   const pageSessionId = new URLSearchParams(location.search).get('session')
-  const primarySession = pageChat?.sessions.find((session) => session.id === pageChat.primary_session_id)
+  const primarySession = pageChat?.sessions.find((session) => !session.parent_session_id)
   const pageSession = pageChat?.sessions.find((session) => session.id === pageSessionId)
     ?? primarySession
   const activeJobs = jobs.filter((job) => ['queued', 'dispatched', 'active', 'running'].includes(job.state.toLowerCase())).length
@@ -559,7 +572,7 @@ function App() {
 
   const prepareChat = useCallback(async (input: { agent: string }) => {
     if (!projectId) throw new Error('Project is unavailable')
-    return api<ResearchChat>(`/api/v1/projects/${projectId}/chats/draft`, {
+    return api<Session>(`/api/v1/projects/${projectId}/sessions`, {
       method: 'POST', body: JSON.stringify(input),
     })
   }, [projectId])
@@ -567,27 +580,29 @@ function App() {
   const discardChatDraft = useCallback(async (chatId: string) => {
     if (!projectId) return
     try {
-      await api(`/api/v1/projects/${projectId}/chats/${chatId}/draft`, { method: 'DELETE' })
+      await api(`/api/v1/projects/${projectId}/sessions/${chatId}`, { method: 'DELETE' })
     } catch {
       // A draft may already have been promoted or removed while its page unmounts.
     }
   }, [projectId])
 
-  const createChat = useCallback(async (input: { chat_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: ChatPromptAttachment[] }) => {
+  const createChat = useCallback(async (input: { session_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: ChatPromptAttachment[] }) => {
     if (!projectId) return
-    const { chat_id, ...body } = input
-    const chat = await api<ResearchChat>(`/api/v1/projects/${projectId}/chats/${chat_id}/start`, {
-      method: 'POST', body: JSON.stringify(body),
+    const { session_id } = input
+    for (const option of input.config_options) {
+      await api(`/api/v1/projects/${projectId}/sessions/${session_id}/config-option`, { method: 'POST', body: JSON.stringify(option) })
+    }
+    await api(`/api/v1/projects/${projectId}/sessions/${session_id}/prompt`, {
+      method: 'POST', body: JSON.stringify({ text: input.objective, client_id: crypto.randomUUID(), attachments: input.attachments }),
     })
-    setChats((current) => [chat, ...current.filter((item) => item.id !== chat.id)])
-    if (chat.primary_session_id) navigate(chatPath(projectId, chat.id, chat.primary_session_id))
-    else navigate(projectPath(projectId))
-  }, [navigate, projectId])
+    await loadProject()
+    navigate(chatPath(projectId, session_id, session_id))
+  }, [loadProject, navigate, projectId])
 
   async function retryInterruptedChat(chatId: string) {
     if (!project) return
     const result = await api<{ session_id: string }>(
-      `/api/v1/projects/${project.id}/chats/${chatId}/retry`, { method: 'POST' },
+      `/api/v1/projects/${project.id}/sessions/${chatId}/retry`, { method: 'POST' },
     )
     await loadProject()
     navigate(chatPath(project.id, chatId, result.session_id))
@@ -595,7 +610,7 @@ function App() {
 
   async function renameChat(chatId: string, title: string) {
     if (!project) throw new Error('Project is unavailable')
-    const updated = await api<{ title: string }>(`/api/v1/projects/${project.id}/chats/${chatId}`, {
+    const updated = await api<Session>(`/api/v1/projects/${project.id}/sessions/${chatId}`, {
       method: 'PATCH', body: JSON.stringify({ title }),
     })
     setChats((current) => current.map((chat) => chat.id === chatId ? { ...chat, title: updated.title } : chat))
@@ -814,7 +829,7 @@ function ProjectDirectory({ projects, onOpen, onCreate }: { projects: Project[];
   return <section className="project-directory">
     <header><div><h1>Your projects</h1><p>Spaces where your team and agents think, share and work together.</p></div><Button onClick={onCreate}><Plus size={15} /> New project</Button></header>
     <label className="project-directory-search"><Search size={15} /><Input aria-label="Search your projects" placeholder="Search your projects" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-    {visible.length ? <div className="project-directory-grid">{visible.map((project) => <button className="project-directory-card" key={project.id} onClick={() => onOpen(project.id)}><strong>{project.name}</strong><span>Local Hiraku project</span><small>{project.role}</small></button>)}</div> : <p className="project-directory-empty">{projects.length ? 'No projects match your search.' : 'No projects yet. Create one to get started.'}</p>}
+    {visible.length ? <div className="project-directory-grid">{visible.map((project) => <button className="project-directory-card" key={project.id} onClick={() => onOpen(project.id)}><strong>{project.name}</strong><span>Local Hiraku project</span><small>Local</small></button>)}</div> : <p className="project-directory-empty">{projects.length ? 'No projects match your search.' : 'No projects yet. Create one to get started.'}</p>}
   </section>
 }
 
@@ -827,7 +842,7 @@ function Overview({ project, records, jobs, chats, runners, setSection, onRecord
   const jobStates = [...new Set(jobs.map((job) => job.state.toLowerCase()))]
     .map((state) => ({ state, count: jobs.filter((job) => job.state.toLowerCase() === state).length }))
   return <>
-    <PageHeading eyebrow="PROJECT OVERVIEW" title="Overview" description={`${project.name} · ${project.role} · created ${new Date(project.created_at).toLocaleDateString()}`} action={<Button variant="outline" onClick={onRefresh}><Activity size={15} /> Refresh</Button>} />
+    <PageHeading eyebrow="PROJECT OVERVIEW" title="Overview" description={`${project.name} · Local project · created ${new Date(project.created_at).toLocaleDateString()}`} action={<Button variant="outline" onClick={onRefresh}><Activity size={15} /> Refresh</Button>} />
     <div className="stats-grid">
       <StatCard label="Research records" value={records.length} detail="Ideas, methods & findings" icon={BookOpen} tone="mint" />
       <StatCard label="Experiments running" value={jobs.filter((job) => ['active', 'running', 'dispatched'].includes(job.state.toLowerCase())).length} detail={`${jobs.length} total submissions`} icon={FlaskConical} tone="blue" />
@@ -885,7 +900,7 @@ function DeleteChatButton({ projectId, chat, disabled, onDeleted }: { projectId:
   async function remove() {
     setDeleting(true); setError('')
     try {
-      await api(`/api/v1/projects/${projectId}/chats/${chat.id}`, { method: 'DELETE' })
+      await api(`/api/v1/projects/${projectId}/sessions/${chat.id}`, { method: 'DELETE' })
       setOpen(false); onDeleted()
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not delete chat')
@@ -909,7 +924,7 @@ const ChatTextPart: TextMessagePartComponent = ({ text, status }) => {
   const hasText = Boolean(text.trim())
   return <div className="assistant-markdown">
     {markdownTextPattern.test(text)
-      ? hasText && <Suspense fallback={<span className="inline-block min-h-4" />}><StreamdownTextPrimitive /></Suspense>
+      ? hasText && <Suspense fallback={<span className="inline-block min-h-4" />}><StreamdownTextPrimitive caret={status.type === 'running' ? 'block' : undefined} /></Suspense>
       : <StreamingText segments={[{ text }]} count={text.split(' ').length} streaming={status.type === 'running' && hasText} className="min-h-0 max-w-none text-inherit" />}
   </div>
 }
@@ -1037,7 +1052,7 @@ function ElicitationCard({ event, base, onError, response }: {
   />
 }
 
-function SessionChat({ projectId, session, chatId, onRetry }: { projectId: string; session: Session; chatId: string; onRetry?: () => Promise<void> }) {
+function SessionChat({ projectId, session, onRetry }: { projectId: string; session: Session; chatId?: string; onRetry?: () => Promise<void> }) {
   const nativeInspectorTarget = useContext(SessionInspectorContext)
   const navigate = useNavigate()
   const [events, setEvents] = useState<SessionEvent[]>([])
@@ -1050,7 +1065,7 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
   const [selectedNativeId, setSelectedNativeId] = useState<string | null>(null)
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [stoppingNativeIds, setStoppingNativeIds] = useState<Set<string>>(() => new Set())
-  const [permissionDecisions, setPermissionDecisions] = useState<Record<string, 'allow' | 'deny'>>({})
+  const [permissionDecisions, setPermissionDecisions] = useState<Record<string, string>>({})
   const [pendingPermissionDecisions, setPendingPermissionDecisions] = useState<Set<string>>(() => new Set())
   const [nativeSessionId, setNativeSessionId] = useState(session.native_session_id)
   const attachmentAdapter = useMemo(createStudioAttachmentAdapter, [])
@@ -1058,7 +1073,7 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
   const pendingPromptIds = useRef(new Set<string>())
   const replyStartedAt = useRef(new Map<string, Date>())
   const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
-  const chatBase = `/api/v1/projects/${projectId}/chats/${chatId}`
+  const chatBase = base
 
   useEffect(() => {
     if (session.native_session_id) setNativeSessionId(session.native_session_id)
@@ -1073,7 +1088,7 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
       try {
         const messages = await api<StoredChatMessage[]>(`${chatBase}/messages`)
         if (!active) return
-        setStoredMessages(messages.filter((message) => message.session_id === session.id))
+        setStoredMessages(messages)
       } catch (problem) { if (active) setError(problem instanceof Error ? problem.message : 'Could not load chat messages') }
       finally { polling = false }
     }
@@ -1092,11 +1107,11 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
         setIsRunning(true)
       }
       if (event.kind === 'session_config_options' && Array.isArray(event.payload.options)) {
-        setConfigOptions(event.payload.options)
+        setConfigOptions(event.payload.options as SessionConfigOption[])
         if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
       }
       if (event.kind === 'config_option_error') {
-        if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options)
+        if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options as SessionConfigOption[])
         setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
       }
       if (event.kind === 'error' && !event.payload.client_id) {
@@ -1123,7 +1138,7 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
     setIsRunning(true)
     setOptimistic((current) => [...current, { id: clientId, role: 'user', content: text, attachments, createdAt: new Date() }])
     try {
-      const saved = await api<{ id: string }>(`${chatBase}/messages`, { method: 'POST', body: JSON.stringify({ text, attachments: promptAttachments, client_id: clientId, session_id: session.id }) })
+      const saved = await api<{ id: string }>(`${chatBase}/prompt`, { method: 'POST', body: JSON.stringify({ text, attachments: promptAttachments, client_id: clientId }) })
       setOptimistic((current) => current.map((item) => item.id === clientId ? { ...item, id: saved.id } : item))
     } catch (problem) {
       pendingPromptIds.current.delete(clientId)
@@ -1249,11 +1264,12 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
       const reply = clientId ? acpReplies.get(clientId) : undefined
       if (!reply) return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
       renderedReplies.add(clientId!)
-      const status = !reply.done
-        ? { type: 'running' as const }
-        : reply.failed
-          ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error }
-          : { type: 'complete' as const, reason: 'stop' as const }
+      // Assistant messages reach storage only after their prompt completes.
+      // The terminal event may be missing on resume, so persisted replies are
+      // settled even when the reconstructed event stream has no completion.
+      const status = reply.failed
+        ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error }
+        : { type: 'complete' as const, reason: 'stop' as const }
       if (!reply.parts.length) return { id: message.id, role: message.role, content: message.content, status, createdAt: new Date(message.created_at) }
       const parts = [...reply.parts]
       const streamedText = parts.flatMap((part) => part.type === 'text' && !part.plan ? [part.text] : []).join('')
@@ -1377,11 +1393,11 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
       : child.state?.state ?? 'working'
   }
 
-  async function decide(id: string, decision: 'allow' | 'deny') {
+  async function decide(id: string, optionId: string) {
     setPendingPermissionDecisions((current) => new Set(current).add(id))
     try {
-      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ decision }) })
-      setPermissionDecisions((current) => ({ ...current, [id]: decision }))
+      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ option_id: optionId }) })
+      setPermissionDecisions((current) => ({ ...current, [id]: optionId }))
     }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not send permission decision') }
     finally {
@@ -1390,6 +1406,17 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
         next.delete(id)
         return next
       })
+    }
+  }
+
+  async function cancelPermission(id: string) {
+    setPendingPermissionDecisions((current) => new Set(current).add(id))
+    try {
+      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ cancel: true }) })
+      setPermissionDecisions((current) => ({ ...current, [id]: 'cancelled' }))
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not cancel permission request') }
+    finally {
+      setPendingPermissionDecisions((current) => { const next = new Set(current); next.delete(id); return next })
     }
   }
 
@@ -1446,8 +1473,11 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
               {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} />}
             </ThreadPrimitive.Messages>
             {permissionRequests.map((event) => {
-              const decision = permissionDecisions[event.payload.permission_id]
-                ?? events.find((reply) => reply.kind === 'permission_response' && reply.payload.permission_id === event.payload.permission_id)?.payload.decision
+              const response = events.find((reply) => reply.kind === 'permission_response' && reply.payload.permission_id === event.payload.permission_id)?.payload
+              const selectedOptionId = permissionDecisions[event.payload.permission_id] ?? response?.option_id ?? undefined
+              const cancelDecision = selectedOptionId === 'cancelled' || response?.cancel === true
+              const options = permissionOptions(event.payload)
+              const selectedOption = options.find((option) => option.optionId === selectedOptionId)
               const permissionPending = pendingPermissionDecisions.has(event.payload.permission_id)
               const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
                 ? event.payload.tool_call as Record<string, unknown>
@@ -1467,11 +1497,15 @@ function SessionChat({ projectId, session, chatId, onRetry }: { projectId: strin
                 subtitle="Permission required to continue"
                 description="Review the requested action before allowing it."
                 command={typeof input === 'string' ? input : JSON.stringify(input, null, 2)}
-                state={toolFinished ? 'done' : permissionPending || decision === 'allow' ? 'running' : decision === 'deny' ? 'denied' : 'request'}
+                state={toolFinished ? 'done' : permissionPending || selectedOption?.kind.startsWith('allow') ? 'running' : selectedOption || cancelDecision ? 'denied' : 'request'}
                 statusLabel={permissionPending ? 'Sending decision…' : undefined}
-                onAllowOnce={decision || permissionPending ? undefined : () => void decide(event.payload.permission_id, 'allow')}
-                onDeny={decision || permissionPending ? undefined : () => void decide(event.payload.permission_id, 'deny')}
-                allowOnceLabel="Allow once"
+                options={selectedOptionId || permissionPending ? undefined : options.map((option) => ({
+                  id: option.optionId,
+                  name: option.name,
+                  kind: option.kind,
+                  onSelect: () => void decide(event.payload.permission_id, option.optionId),
+                }))}
+                onCancel={selectedOptionId || permissionPending ? undefined : () => void cancelPermission(event.payload.permission_id)}
                 className="max-w-lg rounded-xl"
               />
             })}

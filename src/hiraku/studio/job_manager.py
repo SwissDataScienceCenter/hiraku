@@ -112,7 +112,7 @@ class JobManager:
             if project_row is None:
                 return
             project = Project.discover(project_row.root_path)
-            result = json.loads(row.payload_json).get("result", {})
+            result = row.payload.get("result", {})
             local_id = result.get("hiraku_job_id")
             if not local_id:
                 row.state = "DISPATCHED"
@@ -121,7 +121,7 @@ class JobManager:
         if not local_id:
             try:
                 result = _execute_job(
-                    {"id": job_id, "payload": json.loads(row.payload_json)},
+                    {"id": job_id, "payload": row.payload},
                     project.root,
                 )
             except Exception as exc:
@@ -131,9 +131,7 @@ class JobManager:
                 if row is None:
                     return
                 row.state = result.pop("state", "FAILED")
-                row.payload_json = json.dumps(
-                    {**json.loads(row.payload_json), "result": result}, default=str
-                )
+                row.payload = {**row.payload, "result": result}
                 row.updated_at = datetime.now(UTC)
                 add_project_event(
                     db,
@@ -156,7 +154,7 @@ class JobManager:
                     "DISPATCHED",
                 }:
                     return
-                result = json.loads(row.payload_json).get("result", {})
+                result = row.payload.get("result", {})
                 project_row = db.get(ProjectRow, row.project_id)
                 if project_row is None:
                     return
@@ -177,9 +175,7 @@ class JobManager:
                 if row is None:
                     return
                 row.state = state
-                row.payload_json = json.dumps(
-                    {**json.loads(row.payload_json), "result": result}, default=str
-                )
+                row.payload = {**row.payload, "result": result}
                 row.updated_at = datetime.now(UTC)
                 add_project_event(
                     db,

@@ -2,25 +2,23 @@
 
 from __future__ import annotations
 
-import json
-from typing import Any
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ..api_dependencies import current_user, get_db, require_member
-from ..database import ProjectRow, User
+from ..api_dependencies import get_db, require_project
+from ..api_responses import AgentSettingsResponse, RuntimeResponse
+from ..api_schemas import AgentSettingsUpdate
+from ..database import ProjectRow
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/runtime", tags=["runtime"])
 
 
-@router.get("")
+@router.get("", response_model=RuntimeResponse)
 def local_runtime(
     project_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    require_member(project_id, db, user)
+) -> RuntimeResponse:
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -40,26 +38,25 @@ def local_runtime(
         "agents": agents,
         "enabled_agents": {
             "opencode": True,
-            **json.loads(project.agent_settings_json or "{}"),
+            **project.agent_settings,
         },
         "executors": _executors(),
     }
 
 
-@router.put("/agents")
+@router.put("/agents", response_model=AgentSettingsResponse)
 def update_local_agents(
     project_id: str,
-    body: dict[str, Any],
-    user: User = Depends(current_user),
+    body: AgentSettingsUpdate,
     db: Session = Depends(get_db),
-) -> dict[str, dict[str, bool]]:
-    require_member(project_id, db, user, {"owner", "editor"})
+) -> AgentSettingsResponse:
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     from ..agents.registry import AgentRegistry
 
-    agents = body.get("agents")
+    agents = body.agents
     available = AgentRegistry().available_ids()
     if not isinstance(agents, dict) or any(
         not isinstance(name, str)
@@ -69,6 +66,6 @@ def update_local_agents(
     ):
         raise HTTPException(status_code=422, detail="Invalid agent settings")
     agents = {"opencode": True, **agents}
-    project.agent_settings_json = json.dumps(agents)
+    project.agent_settings = agents
     db.commit()
     return {"agents": agents}

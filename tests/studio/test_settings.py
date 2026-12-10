@@ -17,7 +17,7 @@ def test_settings_reads_ssh_hosts_and_stores_global_wandb_key(
     )
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
-    settings = StudioSettings(start_runner=False)
+    settings = StudioSettings()
     with TestClient(create_app(engine=engine, settings=settings)) as client:
         response = client.get("/api/v1/settings")
         hosts = response.json()["ssh_hosts"]
@@ -37,7 +37,7 @@ def test_settings_checks_and_moves_data_directory(tmp_path, monkeypatch) -> None
     current.mkdir(parents=True)
     (current / "marker").write_text("kept")
     engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
-    settings = StudioSettings(start_runner=False)
+    settings = StudioSettings()
     with TestClient(create_app(engine=engine, settings=settings)) as client:
         endpoint = "/api/v1/settings"
         check = client.put(endpoint, json={"check_data_dir": str(tmp_path / "new")})

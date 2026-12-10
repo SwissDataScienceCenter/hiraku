@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { FlaskConical, GitCompareArrows, LoaderCircle, Paperclip, Search, Send, Sparkles, X } from 'lucide-react'
-import type { ChatPromptAttachment, LocalRuntime, ResearchChat } from '@/types/studio'
+import type { ChatPromptAttachment, LocalRuntime, Session } from '@/types/studio'
 import { Button } from '@/components/ui/button'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
@@ -47,9 +47,9 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
   projectId: string
   runners: LocalRuntime[]
   onBack: () => void
-  onPrepare: (input: { agent: string }) => Promise<ResearchChat>
+  onPrepare: (input: { agent: string }) => Promise<Session>
   onDiscard: (chatId: string) => Promise<void>
-  onCreate: (input: { chat_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: ChatPromptAttachment[] }) => Promise<void>
+  onCreate: (input: { session_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: ChatPromptAttachment[] }) => Promise<void>
 }) {
   const runtime = runners.find((item) => item.online)
   const agents = (runtime?.capabilities ?? [])
@@ -63,7 +63,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
   const [objective, setObjective] = useState('')
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
-  const [draft, setDraft] = useState<ResearchChat | null>(null)
+  const [draft, setDraft] = useState<Session | null>(null)
   const [options, setOptions] = useState<SessionConfigOption[]>([])
   const [ready, setReady] = useState(false)
   const [prepareFailed, setPrepareFailed] = useState(false)
@@ -74,7 +74,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
   const [attachmentError, setAttachmentError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const submitted = useRef(false)
-  const setupRequest = useRef<{ key: string; promise: Promise<ResearchChat> } | null>(null)
+  const setupRequest = useRef<{ key: string; promise: Promise<Session> } | null>(null)
   const setupActive = useRef(false)
   const runnerId = runtime?.id
   const setupKey = `${projectId}:${runnerId ?? ''}:${selectedAgent}:${prepareAttempt}`
@@ -109,8 +109,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       if (!active) return
       setSetupStateKey(key)
       setDraft(chat)
-      const sessionId = chat.primary_session_id
-      if (!sessionId) throw new Error('Draft has no agent session')
+      const sessionId = chat.id
       stream = new EventSource(`/api/v1/projects/${projectId}/sessions/${sessionId}/events/stream`)
       stream.onmessage = (message) => {
         const event = JSON.parse(message.data) as { kind: string; payload: { options?: SessionConfigOption[]; message?: string } }
@@ -181,7 +180,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
         return choicesFor(option).some((choice) => choice.value === value) ? [{ config_id: option.id, value }] : []
       })
       await onCreate({
-        chat_id: draft.id,
+        session_id: draft.id,
         objective: objective.trim(),
         config_options,
         attachments,

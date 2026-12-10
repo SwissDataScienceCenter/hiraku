@@ -26,6 +26,9 @@ export function ApprovalCard({
   onAllowOnce,
   onAlwaysAllow,
   onDeny,
+  options,
+  onCancel,
+  cancelLabel = "Cancel request",
   allowOnceLabel = "Allow once",
   alwaysAllowLabel = "Always allow",
   denyLabel = "Deny",
@@ -46,6 +49,9 @@ export function ApprovalCard({
   | "onAllowOnce"
   | "onAlwaysAllow"
   | "onDeny"
+  | "options"
+  | "onCancel"
+  | "cancelLabel"
   | "allowOnceLabel"
   | "alwaysAllowLabel"
   | "denyLabel"
@@ -62,6 +68,9 @@ export function ApprovalCard({
   onAllowOnce?: (() => void) | undefined;
   onAlwaysAllow?: (() => void) | undefined;
   onDeny?: (() => void) | undefined;
+  options?: readonly { id: string; name: string; kind: string; onSelect: () => void }[];
+  onCancel?: (() => void) | undefined;
+  cancelLabel?: string | undefined;
   allowOnceLabel?: string | undefined;
   alwaysAllowLabel?: string | undefined;
   denyLabel?: string | undefined;
@@ -144,6 +153,31 @@ export function ApprovalCard({
       <div className="flex min-h-8 flex-wrap items-center justify-end gap-2">
         {state === "request" ? (
           <>
+            {options?.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                data-slot="approval-card-option"
+                onClick={option.onSelect}
+                title={`${option.kind} · ${option.id}`}
+                className={cn(
+                  option.kind.startsWith("reject") ? ghostButton : inkButton,
+                  "flex h-8 items-center rounded-full px-3.5 text-xs font-medium whitespace-nowrap",
+                )}
+              >
+                {option.name} <span className="ml-1 opacity-60">({option.id})</span>
+              </button>
+            ))}
+            {onCancel && (
+              <button
+                type="button"
+                data-slot="approval-card-cancel"
+                onClick={onCancel}
+                className={cn(ghostButton, "h-8 px-3.5 text-xs font-medium whitespace-nowrap")}
+              >
+                {cancelLabel}
+              </button>
+            )}
             {onDeny && (
               <button
                 type="button"

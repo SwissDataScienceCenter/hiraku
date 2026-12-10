@@ -6,7 +6,6 @@ import json
 import netrc
 import os
 import shutil
-import sqlite3
 from pathlib import Path
 
 
@@ -63,13 +62,3 @@ def move_studio_data(destination: Path) -> Path:
     shutil.move(current, destination)
     save_studio_preferences(data_dir=str(destination))
     return destination
-
-
-def migrate_legacy_database(database: Path) -> None:
-    """Copy the previous default database as a consistent SQLite snapshot."""
-    legacy = Path.home() / ".hiraku" / "studio" / "studio.sqlite"
-    if database.exists() or not legacy.is_file():
-        return
-    database.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(legacy) as source, sqlite3.connect(database) as target:
-        source.backup(target)

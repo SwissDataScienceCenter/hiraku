@@ -10,22 +10,21 @@ from sqlalchemy.orm import Session
 from ...errors import HirakuError
 from ...project import Project
 from ...record import Record, Vault
-from ..api_dependencies import current_user, get_db, require_member
+from ..api_dependencies import get_db, require_project
 from ..api_events import add_project_event
-from ..api_responses import local_record_response, record_revision
-from ..database import ProjectRow, User
+from ..api_responses import RecordResponse, local_record_response, record_revision
+from ..database import ProjectRow
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/records", tags=["records"])
 _EDITOR_ROLES = {"owner", "editor"}
 
 
-@router.get("")
+@router.get("", response_model=list[RecordResponse])
 def list_records(
     project_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[RecordResponse]:
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -36,15 +35,14 @@ def list_records(
     ]
 
 
-@router.get("/{record_id:path}")
+@router.get("/{record_id:path}", response_model=RecordResponse)
 def get_record(
     project_id: str,
     record_id: str,
     response: Response,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    require_member(project_id, db, user)
+) -> RecordResponse:
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -57,17 +55,16 @@ def get_record(
     return local_record_response(record, local.records_dir)
 
 
-@router.put("/{record_id:path}")
+@router.put("/{record_id:path}", response_model=RecordResponse)
 def write_record(
     project_id: str,
     record_id: str,
     body: dict[str, Any],
     response: Response,
     if_match: str | None = Header(default=None, alias="If-Match"),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> RecordResponse:
+    require_project(project_id, db)
     try:
         record = Record.model_validate({**body, "id": record_id})
     except ValueError as exc:
@@ -100,10 +97,9 @@ def delete_record(
     project_id: str,
     record_id: str,
     if_match: str | None = Header(default=None, alias="If-Match"),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")

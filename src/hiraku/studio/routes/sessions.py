@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import difflib
-import json
 import os
 import subprocess
 from datetime import UTC, datetime
@@ -17,15 +16,21 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from ..api_dependencies import (
-    current_user,
-    get_db,
-    require_member,
-)
+from ..api_dependencies import get_db, require_project
 from ..api_events import add_project_event as _event
 from ..api_events import add_session_event as _session_event
 from ..api_events import lock_session_events as _lock_session_events
 from ..api_events import stream_events as _event_stream
+from ..api_responses import (
+    ChangedPathResponse,
+    OperationResponse,
+    SessionArtifactResponse,
+    SessionDiffResponse,
+    SessionEventResponse,
+    SessionResponse,
+    SessionTreeEntryResponse,
+    TableArtifactResponse,
+)
 from ..api_responses import session_response as _session_response
 from ..api_schemas import (
     ElicitationDecision,
@@ -34,16 +39,16 @@ from ..api_schemas import (
     SessionConfigOption,
     SessionCreate,
     SessionPrompt,
+    SessionTitleUpdate,
 )
 from ..database import (
     AgentSession,
+    Message,
     ProjectRow,
     SessionEvent,
-    User,
 )
 
 router = APIRouter(tags=["sessions"])
-_EDITOR_ROLES = {"owner", "editor"}
 
 
 def _session_artifact_root(project_root: str, worktree_path: str | None) -> Path | None:
@@ -250,23 +255,20 @@ def _session_diff_lines(base: str, root: Path, relative_path: str) -> dict[str, 
     }
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/diff")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/diff",
+    response_model=SessionDiffResponse | list[ChangedPathResponse],
+)
 def get_session_diff(
     project_id: str,
     session_id: str,
     path: str | None = Query(default=None, max_length=4096),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, Any] | list[dict[str, str]]:
-    require_member(project_id, db, user)
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     project = db.get(ProjectRow, project_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-        or project is None
-    ):
+    if session is None or session.project_id != project_id or project is None:
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     if root is None or not root.is_dir():
@@ -315,37 +317,213 @@ _SESSION_ARTIFACTS = {
 }
 
 
-@router.get("/api/v1/projects/{project_id}/sessions")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions", response_model=list[SessionResponse]
+)
 def list_agent_sessions(
     project_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[SessionResponse]:
+    require_project(project_id, db)
     rows = db.scalars(
         select(AgentSession)
-        .where(AgentSession.project_id == project_id, AgentSession.owner_id == user.id)
+        .where(AgentSession.project_id == project_id)
         .order_by(AgentSession.created_at.desc())
     )
     return [_session_response(row) for row in rows]
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/artifacts")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}",
+    response_model=SessionResponse,
+)
+def get_agent_session(
+    project_id: str,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> SessionResponse:
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return _session_response(session)
+
+
+@router.patch(
+    "/api/v1/projects/{project_id}/sessions/{session_id}",
+    response_model=SessionResponse,
+)
+def rename_agent_session(
+    project_id: str,
+    session_id: str,
+    body: SessionTitleUpdate,
+    db: Session = Depends(get_db),
+) -> SessionResponse:
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    session.title = body.title.strip()
+    db.commit()
+    return _session_response(session)
+
+
+@router.delete("/api/v1/projects/{project_id}/sessions/{session_id}", status_code=204)
+def delete_agent_session(
+    project_id: str,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if session.status in {"queued", "starting", "active", "cancel_requested"}:
+        raise HTTPException(
+            status_code=409, detail="Stop the session before deleting it"
+        )
+    db.delete(session)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/retry",
+    status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
+)
+def retry_agent_session(
+    project_id: str,
+    session_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> OperationResponse:
+    require_project(project_id, db)
+    previous = db.get(AgentSession, session_id)
+    if previous is None or previous.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if previous.status != "interrupted":
+        raise HTTPException(status_code=409, detail="Session is not interrupted")
+    previous_prompt = db.scalar(
+        select(SessionEvent)
+        .where(
+            SessionEvent.session_id == previous.id,
+            SessionEvent.source == "user",
+            SessionEvent.kind == "prompt",
+        )
+        .order_by(SessionEvent.id.desc())
+    )
+    if previous_prompt is None:
+        raise HTTPException(status_code=409, detail="No prompt is available to retry")
+    messages = list(
+        db.scalars(
+            select(Message)
+            .where(Message.session_id == previous.id)
+            .order_by(Message.created_at, Message.id)
+        )
+    )
+    session_id_new = str(uuid4())
+    retry_id = str(uuid4())
+    source_prompt_id = previous_prompt.payload.get("message_id")
+    retry_source = db.get(Message, source_prompt_id) if source_prompt_id else None
+    if retry_source is None:
+        retry_source = next(
+            (
+                message
+                for message in reversed(messages)
+                if message.role == "user"
+                and message.content == previous_prompt.payload.get("text")
+            ),
+            None,
+        )
+    retry_message_id = retry_id
+    replacement = AgentSession(
+        id=session_id_new,
+        project_id=project_id,
+        parent_session_id=previous.parent_session_id,
+        title=previous.title,
+        objective=previous.objective,
+        agent=previous.agent,
+        status="queued",
+    )
+    db.add(replacement)
+    for message in messages:
+        db.add(
+            Message(
+                id=retry_message_id if message is retry_source else str(uuid4()),
+                session_id=session_id_new,
+                role=message.role,
+                content=message.content,
+                delivery_id=retry_id if message is retry_source else None,
+            )
+        )
+    payload = previous_prompt.payload
+    _session_event(
+        db,
+        session_id_new,
+        "user",
+        "prompt",
+        {
+            "text": payload.get("text", ""),
+            "attachments": payload.get("attachments", []),
+            "client_id": retry_id,
+            "message_id": retry_message_id,
+        },
+        delivery_id=retry_id,
+    )
+    if retry_source is None:
+        db.add(
+            Message(
+                id=retry_message_id,
+                session_id=session_id_new,
+                role="user",
+                content=payload.get("text", ""),
+                delivery_id=retry_id,
+            )
+        )
+    _event(db, project_id, "session.queued", {"session_id": session_id_new})
+    db.commit()
+    request.app.state.agent_manager.submit(session_id_new)
+    return {"id": session_id_new, "session_id": session_id_new, "status": "queued"}
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/messages",
+    response_model=list[dict[str, Any]],
+)
+def list_session_messages(
+    project_id: str,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    rows = db.scalars(
+        select(Message)
+        .where(Message.session_id == session_id)
+        .order_by(Message.created_at, Message.id)
+    )
+    from ..api_responses import message_response
+
+    return [message_response(row) for row in rows]
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/artifacts",
+    response_model=list[SessionArtifactResponse],
+)
 def list_session_artifacts(
     project_id: str,
     session_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[SessionArtifactResponse]:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     project = db.get(ProjectRow, project_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-        or project is None
-    ):
+    if session is None or session.project_id != project_id or project is None:
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     if root is None or not root.is_dir():
@@ -375,23 +553,20 @@ def list_session_artifacts(
     return artifacts
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/tree")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/tree",
+    response_model=list[SessionTreeEntryResponse],
+)
 def list_session_files(
     project_id: str,
     session_id: str,
     path: str = Query(default=".", max_length=4096),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[SessionTreeEntryResponse]:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     project = db.get(ProjectRow, project_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-        or project is None
-    ):
+    if session is None or session.project_id != project_id or project is None:
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     directory = _session_tree_directory(root, path) if root else None
@@ -425,18 +600,12 @@ def get_session_file(
     project_id: str,
     session_id: str,
     path: str = Query(min_length=1, max_length=4096),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    require_member(project_id, db, user)
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     project = db.get(ProjectRow, project_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-        or project is None
-    ):
+    if session is None or session.project_id != project_id or project is None:
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     relative_parts = Path(path).parts
@@ -462,24 +631,21 @@ def get_session_file(
     )
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/artifact")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/artifact",
+    responses={200: {"model": TableArtifactResponse}},
+)
 def get_session_artifact(
     project_id: str,
     session_id: str,
     path: str = Query(min_length=1, max_length=4096),
     download: bool = False,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    require_member(project_id, db, user)
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     project = db.get(ProjectRow, project_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-        or project is None
-    ):
+    if session is None or session.project_id != project_id or project is None:
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     path_parts = Path(path).parts
@@ -519,21 +685,18 @@ def get_session_artifact(
 @router.post(
     "/api/v1/projects/{project_id}/sessions/{session_id}/config-option",
     status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def set_session_config_option(
     project_id: str,
     session_id: str,
     body: SessionConfigOption,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     _lock_session_events(db, session_id)
     db.refresh(session)
@@ -550,28 +713,30 @@ def set_session_config_option(
     return {"status": "queued"}
 
 
-@router.post("/api/v1/projects/{project_id}/sessions", status_code=202)
+@router.post(
+    "/api/v1/projects/{project_id}/sessions",
+    status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
+)
 def create_agent_session(
     project_id: str,
     body: SessionCreate,
     request: Request,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
     from ..agents.registry import AgentRegistry
 
     if project is None or AgentRegistry().resolve(body.agent) is None:
         raise HTTPException(status_code=409, detail="ACP agent is unavailable")
-    if body.agent != "opencode" and not json.loads(
-        project.agent_settings_json or "{}"
-    ).get(body.agent, False):
+    if body.agent != "opencode" and not project.agent_settings.get(body.agent, False):
         raise HTTPException(status_code=409, detail="ACP agent is disabled")
     session = AgentSession(
         id=str(uuid4()),
         project_id=project_id,
-        owner_id=user.id,
+        title=body.title.strip(),
         agent=body.agent,
         status="queued",
     )
@@ -582,21 +747,19 @@ def create_agent_session(
     return {"id": session.id, "status": session.status}
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/events")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/events",
+    response_model=list[SessionEventResponse],
+)
 def list_session_events(
     project_id: str,
     session_id: str,
     after: int = Query(default=0, ge=0),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> list[dict[str, Any]]:
-    require_member(project_id, db, user)
+) -> list[SessionEventResponse]:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     rows = db.scalars(
         select(SessionEvent)
@@ -609,29 +772,28 @@ def list_session_events(
             "id": row.id,
             "source": row.source,
             "kind": row.kind,
-            "payload": json.loads(row.payload_json),
+            "payload": row.payload,
             "created_at": row.created_at.isoformat(),
         }
         for row in rows
     ]
 
 
-@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/events/stream")
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/events/stream",
+    responses={200: {"content": {"text/event-stream": {}}}},
+    response_class=StreamingResponse,
+)
 def stream_session_events(
     project_id: str,
     session_id: str,
     request: Request,
     after: int = Query(default=0, ge=0),
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    require_member(project_id, db, user)
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     db.rollback()
 
@@ -652,7 +814,7 @@ def stream_session_events(
                     {
                         "source": row.source,
                         "kind": row.kind,
-                        "payload": json.loads(row.payload_json),
+                        "payload": row.payload,
                         "created_at": row.created_at.isoformat(),
                     },
                 )
@@ -663,55 +825,86 @@ def stream_session_events(
 
 
 @router.post(
-    "/api/v1/projects/{project_id}/sessions/{session_id}/prompt", status_code=202
+    "/api/v1/projects/{project_id}/sessions/{session_id}/prompt",
+    status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def prompt_session(
     project_id: str,
     session_id: str,
     body: SessionPrompt,
-    user: User = Depends(current_user),
+    request: Request,
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     _lock_session_events(db, session_id)
     db.refresh(session)
     if session.status not in {"queued", "starting", "active"}:
         raise HTTPException(status_code=409, detail="Session is not active")
-    _session_event(
+    client_id = body.client_id or str(uuid4())
+    message_id = str(uuid4())
+    event = _session_event(
         db,
         session_id,
         "user",
         "prompt",
-        {"text": body.text, "client_id": body.client_id},
-        delivery_id=body.client_id,
+        {
+            "text": body.text,
+            "client_id": client_id,
+            "message_id": message_id,
+            "attachments": [
+                attachment.model_dump(exclude_none=True)
+                for attachment in body.attachments
+            ],
+        },
+        delivery_id=client_id,
     )
+    message_id = event.payload.get("message_id", message_id)
+    if (
+        db.scalar(
+            select(Message).where(
+                Message.session_id == session_id,
+                Message.delivery_id == client_id,
+            )
+        )
+        is None
+    ):
+        db.add(
+            Message(
+                id=message_id,
+                session_id=session_id,
+                role="user",
+                content=body.text,
+                delivery_id=client_id,
+            )
+        )
+    if not session.objective:
+        session.objective = body.text.strip() or f"Review {body.attachments[0].name}"
+        session.title = " ".join(session.objective.split())[:80] or "New Chat"
     db.commit()
-    return {"status": "queued"}
+    if session.status == "queued":
+        request.app.state.agent_manager.submit(session_id)
+    return {"id": message_id, "status": "queued"}
 
 
 @router.post(
-    "/api/v1/projects/{project_id}/sessions/{session_id}/cancel", status_code=202
+    "/api/v1/projects/{project_id}/sessions/{session_id}/cancel",
+    status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def cancel_session(
     project_id: str,
     session_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     _lock_session_events(db, session_id)
     db.refresh(session)
@@ -742,34 +935,29 @@ def cancel_session(
 @router.post(
     "/api/v1/projects/{project_id}/sessions/{session_id}/prompt/cancel",
     status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def cancel_prompt(
     project_id: str,
     session_id: str,
     body: PromptCancellation,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
     if session.status not in {"starting", "active"}:
         raise HTTPException(status_code=409, detail="Session is not active")
     prompts = db.scalars(
-        select(SessionEvent.payload_json).where(
+        select(SessionEvent.payload).where(
             SessionEvent.session_id == session_id,
             SessionEvent.source == "user",
             SessionEvent.kind == "prompt",
         )
     )
-    if not any(
-        json.loads(payload).get("client_id") == body.client_id for payload in prompts
-    ):
+    if not any(payload.get("client_id") == body.client_id for payload in prompts):
         raise HTTPException(status_code=404, detail="Prompt not found")
     _session_event(
         db,
@@ -786,20 +974,20 @@ def cancel_prompt(
     "/api/v1/projects/{project_id}/sessions/{session_id}/subagents/"
     "{native_session_id}/cancel",
     status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def cancel_native_subagent(
     project_id: str,
     session_id: str,
     native_session_id: str,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     if (
         session is None
         or session.project_id != project_id
-        or session.owner_id != user.id
         or session.status not in {"starting", "active"}
     ):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -813,7 +1001,7 @@ def cancel_native_subagent(
     )
     can_cancel = False
     for event in updates:
-        payload = json.loads(event.payload_json)
+        payload = event.payload
         if (
             payload.get("acp_session_id") != session.native_session_id
             or payload.get("sessionId") != native_session_id
@@ -841,48 +1029,57 @@ def cancel_native_subagent(
 @router.post(
     "/api/v1/projects/{project_id}/sessions/{session_id}/permissions/{permission_id}",
     status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def decide_permission(
     project_id: str,
     session_id: str,
     permission_id: str,
     body: PermissionDecision,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    if body.decision not in {"allow", "deny"}:
-        raise HTTPException(status_code=422, detail="Decision must be allow or deny")
+    if session.status not in {"starting", "active"}:
+        raise HTTPException(status_code=409, detail="Session is not active")
     _lock_session_events(db, session_id)
     permission_events = db.scalars(
-        select(SessionEvent.payload_json).where(
+        select(SessionEvent.payload).where(
             SessionEvent.session_id == session_id,
             SessionEvent.source == "agent",
             SessionEvent.kind == "permission_request",
         )
     )
-    if not any(
-        json.loads(payload).get("permission_id") == permission_id
-        for payload in permission_events
-    ):
+    request_payload = next(
+        (
+            payload
+            for payload in permission_events
+            if payload.get("permission_id") == permission_id
+        ),
+        None,
+    )
+    if request_payload is None:
         raise HTTPException(status_code=404, detail="Permission request not found")
+    options = request_payload.get("options")
+    offered_ids = {
+        option.get("optionId")
+        for option in options or []
+        if isinstance(option, dict) and isinstance(option.get("optionId"), str)
+    }
+    if not body.cancel and body.option_id not in offered_ids:
+        raise HTTPException(status_code=422, detail="Option was not offered")
     decision_events = db.scalars(
-        select(SessionEvent.payload_json).where(
+        select(SessionEvent.payload).where(
             SessionEvent.session_id == session_id,
             SessionEvent.source == "user",
             SessionEvent.kind == "permission_response",
         )
     )
     if any(
-        json.loads(payload).get("permission_id") == permission_id
-        for payload in decision_events
+        payload.get("permission_id") == permission_id for payload in decision_events
     ):
         raise HTTPException(status_code=409, detail="Permission was already decided")
     _session_event(
@@ -890,7 +1087,11 @@ def decide_permission(
         session_id,
         "user",
         "permission_response",
-        {"permission_id": permission_id, "decision": body.decision},
+        {
+            "permission_id": permission_id,
+            "option_id": body.option_id,
+            "cancel": body.cancel,
+        },
     )
     db.commit()
     return {"status": "submitted"}
@@ -899,49 +1100,44 @@ def decide_permission(
 @router.post(
     "/api/v1/projects/{project_id}/sessions/{session_id}/elicitation/{elicitation_id}",
     status_code=202,
+    response_model=OperationResponse,
+    response_model_exclude_none=True,
 )
 def answer_elicitation(
     project_id: str,
     session_id: str,
     elicitation_id: str,
     body: ElicitationDecision,
-    user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    require_member(project_id, db, user, _EDITOR_ROLES)
+) -> OperationResponse:
+    require_project(project_id, db)
     session = db.get(AgentSession, session_id)
-    if (
-        session is None
-        or session.project_id != project_id
-        or session.owner_id != user.id
-    ):
+    if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    if body.action not in {"accept", "decline"}:
-        raise HTTPException(status_code=422, detail="Action must be accept or decline")
+    if session.status not in {"starting", "active"}:
+        raise HTTPException(status_code=409, detail="Session is not active")
     _lock_session_events(db, session_id)
     requests = db.scalars(
-        select(SessionEvent.payload_json).where(
+        select(SessionEvent.payload).where(
             SessionEvent.session_id == session_id,
             SessionEvent.source == "agent",
             SessionEvent.kind == "elicitation_request",
         )
     )
     if not any(
-        (payload := json.loads(raw)).get("elicitation_id") == elicitation_id
+        (payload := raw).get("elicitation_id") == elicitation_id
         and payload.get("request_id") == body.request_id
         for raw in requests
     ):
         raise HTTPException(status_code=404, detail="Elicitation request not found")
     responses = db.scalars(
-        select(SessionEvent.payload_json).where(
+        select(SessionEvent.payload).where(
             SessionEvent.session_id == session_id,
             SessionEvent.source == "user",
             SessionEvent.kind == "elicitation_response",
         )
     )
-    if any(
-        json.loads(raw).get("elicitation_id") == elicitation_id for raw in responses
-    ):
+    if any(raw.get("elicitation_id") == elicitation_id for raw in responses):
         raise HTTPException(status_code=409, detail="Elicitation was already answered")
     _session_event(
         db,
