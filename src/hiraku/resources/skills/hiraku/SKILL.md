@@ -1,6 +1,6 @@
 ---
 name: hiraku
-description: Manage data science and research projects using Hiraku. Use when users ask to create, inspect, or update research records; launch or monitor computational jobs; inspect tracked experiment runs and leaderboards; or execute Hiraku project workflows. Prefer connected Hiraku MCP tools, with CLI fallback when available.
+description: Manage data science and research projects using Hiraku. Use when users ask to create, inspect, or update research records; launch or monitor computational jobs; or inspect tracked experiment runs and leaderboards. Prefer connected Hiraku MCP tools, with CLI fallback when available.
 ---
 
 # Hiraku quickstart
@@ -56,21 +56,12 @@ attribution. A submitted job does not automatically create a tracked run.
 Record findings from observed results and include relevant job/run IDs and
 metrics; distinguish missing evidence from a failed experiment.
 
-## Project workflows
+## Scientific workflows
 
-For a requested workflow, discover available workflows and inspect its
-definition at `hiraku://workflows/{workflow_id}` when needed. Start it with the
-workflow ID and input arguments. Follow the returned interrupt and response
-schema.
-
-Continue an existing session by checking its status and resuming with the
-current checkpoint; do not start a new session to continue paused work. Inspect
-the current checkpoint state before repeating actions.
-
-When an interrupt requests approval, use the approval tool to present a concise
-proposal and proposed response through structured MCP elicitation. Resume with
-the accepted result and current checkpoint. If elicitation is cancelled or
-declined, leave the session paused. Do not fabricate approval.
+Create and run outer scientific workflows in Studio or with native Python
+LangGraph. The agents in a workflow can use Hiraku MCP tools to work with
+records, jobs, and runs. MCP tools do not start or control the workflow graph.
+See the workflow guide for current instructions.
 
 ## CLI fallback
 

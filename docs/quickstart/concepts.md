@@ -9,7 +9,7 @@ Hiraku connects four core components:
 | [Record](../guides/records.md) |  A Markdown document with YAML metadata, following the [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format). |
 | [Job](../guides/jobs.md) | A single command execution delegated to a selected compute backend. Hiraku provides status and history of job submissions. |
 | [Leaderboard](../guides/leaderboards.md) | A named configuration for retrieving and comparing runs from CSV, MLflow, or Weights & Biases. |
-| [Workflow](../guides/workflows.md) | A LangGraph graph that orchestrates multiple steps and can checkpoint progress between calls.  |
+| [Workflow](../guides/workflows.md) | A native LangGraph graph that coordinates scientific steps and can save progress for monitoring and recovery. |
 
 ## Architecture
 

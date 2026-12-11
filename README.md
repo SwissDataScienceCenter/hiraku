@@ -53,8 +53,8 @@ Human and agents operate on a shared structure and interface. Hiraku provides:
   Weights & Biases, choose comparison metrics, and review results across
   experiments.
 - **[Workflows](https://swissdatasciencecenter.github.io/hiraku/guides/workflows/)** — define project-specific LangGraph
-  graphs to coordinate steps, with session history and checkpoints to preserve
-  progress between calls.
+  graphs in Studio or Python. Workflows coordinate persistent ACP sessions and
+  can use Hiraku's scientific APIs; Studio records their progress.
 - **[Studio](https://swissdatasciencecenter.github.io/hiraku/guides/studio/)** — open a local research workspace for projects,
   records, jobs, persistent ACP sessions, and workflow monitoring.
 

@@ -75,8 +75,9 @@ def test_root_help_lists_primary_commands() -> None:
     result = invoke("--help")
 
     assert result.exit_code == 0
-    for command in ("init", "record", "run", "job", "leaderboard", "workflow"):
+    for command in ("init", "record", "run", "job", "leaderboard"):
         assert command in result.output
+    assert "workflow" not in result.output
 
 
 def test_runs_command_is_under_leaderboard() -> None:
@@ -213,13 +214,11 @@ def test_domain_error_is_reported_as_click_error(tmp_path: Path, monkeypatch) ->
     assert "Traceback" not in result.output
 
 
-def test_workflow_help_lists_supported_commands() -> None:
-    result = invoke("workflow", "--help")
+def test_legacy_workflow_cli_is_not_registered() -> None:
+    result = invoke("workflow", "list")
 
-    assert result.exit_code == 0
-    for command in ("list", "graph", "start", "status", "resume"):
-        assert command in result.output
-    assert "send-event" not in result.output
+    assert result.exit_code == 2
+    assert "No such command 'workflow'" in result.output
 
 
 @pytest.mark.parametrize("args", [("mcp", "serve")])

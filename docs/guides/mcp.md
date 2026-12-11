@@ -100,14 +100,12 @@ resources are loaded on each request, including after changes made outside MCP.
 | URI | Content |
 | --- | --- |
 | `hiraku://records/{record_id}` | Record fields and Markdown as JSON. |
-| `hiraku://workflows/{workflow_id}` | Prompt document of a workflow. |
-| `hiraku://workflows/{workflow_id}/graph` | LangGraph topology as Mermaid text. |
 
 Percent-encode record IDs when constructing resource URIs, including slashes:
 the ID `literature/review` becomes `hiraku://records/literature%2Freview`.
 
-## Run a workflow
+## Workflows
 
-Discover workflows with `workflow_list`. Use `workflow_start` to start a session, `workflow_status` to inspect it, and `workflow_resume` with the checkpoint ID and response to continue after an interrupt. When an interrupt requests approval, `workflow_approval` can collect an approve, revise, or stop decision. Leave the session paused if the client cancels the request.
-
-See [Workflows](workflows.md) for graph authoring and checkpoint behavior.
+MCP provides scientific tools to agents, including agents used by a LangGraph
+workflow. Create and run the outer workflow in Studio or Python. See the
+[workflow guide](workflows.md) for details.

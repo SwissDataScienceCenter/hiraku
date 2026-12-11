@@ -45,9 +45,5 @@ class BackendError(HirakuError):
     """A tracking backend failed to return normalized runs."""
 
 
-class WorkflowError(HirakuError):
-    """A workflow, its code, or one of its tools is invalid."""
-
-
 class SectionNotFoundError(HirakuError):
     """A Markdown body has no section with the requested heading."""

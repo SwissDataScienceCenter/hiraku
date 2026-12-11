@@ -174,7 +174,7 @@ class Project(BaseModel):
 
     @property
     def workflows_dir(self) -> Path:
-        """Return the directory containing installed workflows."""
+        """Return the directory for project workflow definitions."""
         return self.hiraku_dir / "workflows"
 
     @property
@@ -238,9 +238,6 @@ class Project(BaseModel):
         project.workflows_dir.mkdir(parents=True, exist_ok=True)
         project.leaderboards_dir.mkdir(parents=True, exist_ok=True)
         (root / ".hiraku").mkdir(parents=True, exist_ok=True)
-
-        with as_file(files("hiraku.resources") / "workflows") as source:
-            shutil.copytree(source, project.workflows_dir, dirs_exist_ok=True)
 
         ignore_path = root / ".gitignore"
         content = ignore_path.read_text() if ignore_path.exists() else ""

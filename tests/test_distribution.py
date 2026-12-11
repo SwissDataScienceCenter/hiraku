@@ -8,7 +8,6 @@ REPOSITORY = Path(__file__).parents[1]
 PACKAGE = REPOSITORY / "src" / "hiraku"
 EXAMPLES = REPOSITORY / "examples"
 SKILLS = PACKAGE / "resources" / "skills"
-WORKFLOWS = PACKAGE / "resources" / "workflows"
 DASHBOARDS = PACKAGE / "resources" / "dashboards"
 
 
@@ -32,7 +31,7 @@ def test_wheel_contains_all_packaged_example_files(tmp_path: Path) -> None:
 
     expected = {
         f"hiraku/{path.relative_to(PACKAGE).as_posix()}"
-        for resource_root in (SKILLS, WORKFLOWS, DASHBOARDS)
+        for resource_root in (SKILLS, DASHBOARDS)
         for path in resource_root.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     }
@@ -41,10 +40,9 @@ def test_wheel_contains_all_packaged_example_files(tmp_path: Path) -> None:
         for path in EXAMPLES.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts
     )
-    assert any(path.endswith("collaborative/workflow.md") for path in expected)
     expected.add("hiraku/workflows/__init__.py")
     expected.add("hiraku/examples.py")
-    expected.add("hiraku/workflows/langgraph.py")
+    expected.add("hiraku/workflows/declarative.py")
     expected.update(
         {
             "psij-descriptors/local.py",

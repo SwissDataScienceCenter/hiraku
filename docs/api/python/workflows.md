@@ -1,28 +1,34 @@
-# Workflow
+# Workflows
 
-[View source on GitHub](https://github.com/SwissDataScienceCenter/hiraku/blob/main/src/hiraku/workflows/langgraph.py)
+Hiraku integrates native LangGraph execution with persistent ACP sessions and
+Studio monitoring. See the [workflow guide](../../guides/workflows.md) for
+examples.
 
-See [Workflows](../../guides/workflows.md) for a graph and CLI walkthrough.
+## Workflow context
 
-::: hiraku.workflows.langgraph.workflow_ids
+`WorkflowContext` opens the local Studio services for a registered project. It
+provides the project, named ACP sessions, checkpoint storage, and a method to
+stream a graph through the existing workflow monitor.
+
+::: hiraku.studio.workflow_context.WorkflowContext
     options:
       show_root_heading: true
       show_root_full_path: false
       show_signature_annotations: true
 
-::: hiraku.workflows.langgraph.start_workflow
+## Workflow monitoring
+
+`Workflows` records LangGraph task, update, and custom events. Use
+`associate_current_task` inside a node when associating an existing ACP session
+turn directly.
+
+::: hiraku.studio.workflows.Workflows
     options:
       show_root_heading: true
       show_root_full_path: false
       show_signature_annotations: true
 
-::: hiraku.workflows.langgraph.resume_workflow
-    options:
-      show_root_heading: true
-      show_root_full_path: false
-      show_signature_annotations: true
-
-::: hiraku.workflows.langgraph.workflow_status
+::: hiraku.studio.workflows.associate_current_task
     options:
       show_root_heading: true
       show_root_full_path: false
