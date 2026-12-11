@@ -49,6 +49,7 @@ from ..database import (
     JobRow,
     Message,
     ProjectRow,
+    SessionCommand,
     SessionEvent,
 )
 
@@ -418,12 +419,29 @@ def list_agent_sessions(
     db: Session = Depends(get_db),
 ) -> list[SessionResponse]:
     require_project(project_id, db)
-    rows = db.scalars(
-        select(AgentSession)
-        .where(AgentSession.project_id == project_id)
-        .order_by(AgentSession.created_at.desc())
+    rows = list(
+        db.scalars(
+            select(AgentSession)
+            .where(AgentSession.project_id == project_id)
+            .order_by(AgentSession.created_at.desc())
+        )
     )
-    return [_session_response(row) for row in rows]
+    generating = _generating_sessions(db, [row.id for row in rows])
+    return [_session_response(row, is_generating=row.id in generating) for row in rows]
+
+
+def _generating_sessions(db: Session, session_ids: list[str]) -> set[str]:
+    if not session_ids:
+        return set()
+    return set(
+        db.scalars(
+            select(SessionCommand.session_id).where(
+                SessionCommand.session_id.in_(session_ids),
+                SessionCommand.kind == "prompt",
+                SessionCommand.status.in_(("pending", "running")),
+            )
+        )
+    )
 
 
 @router.get(
@@ -439,7 +457,9 @@ def get_agent_session(
     session = db.get(AgentSession, session_id)
     if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    return _session_response(session)
+    return _session_response(
+        session, is_generating=session.id in _generating_sessions(db, [session.id])
+    )
 
 
 @router.patch(
@@ -458,7 +478,9 @@ def rename_agent_session(
         raise HTTPException(status_code=404, detail="Session not found")
     session.title = body.title.strip()
     db.commit()
-    return _session_response(session)
+    return _session_response(
+        session, is_generating=session.id in _generating_sessions(db, [session.id])
+    )
 
 
 @router.delete(

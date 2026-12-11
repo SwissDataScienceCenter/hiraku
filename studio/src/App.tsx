@@ -95,7 +95,7 @@ type Job = {
 type StoredChatMessage = { id: string; role: 'user' | 'assistant'; content: string; session_id?: string | null; created_at: string }
 type PromptAttachment = ChatPromptAttachment
 type SessionEvent = {
-  id: number; source: string; kind: string; payload: SessionEventPayload
+  id: number; source: string; kind: string; payload: SessionEventPayload; created_at?: string
 }
 type SessionContentPart = { type?: string; text?: string; content?: SessionContentPart[] }
 type SessionEventPayload = {
@@ -1097,7 +1097,7 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
   const [events, setEvents] = useState<SessionEvent[]>([])
   const [storedMessages, setStoredMessages] = useState<StoredChatMessage[]>([])
   const [optimistic, setOptimistic] = useState<ChatMessage[]>([])
-  const [isRunning, setIsRunning] = useState(false)
+  const [isRunning, setIsRunning] = useState(() => session.is_generating ?? false)
   const [error, setError] = useState('')
   const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([])
   const [configPending, setConfigPending] = useState(false)
@@ -1121,6 +1121,7 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
   useEffect(() => {
     let active = true
     let polling = false
+    let stream: EventSource | undefined
     const poll = async () => {
       if (!active || polling) return
       polling = true
@@ -1131,45 +1132,84 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
       } catch (problem) { if (active) setError(problem instanceof Error ? problem.message : 'Could not load chat messages') }
       finally { polling = false }
     }
-    const stream = new EventSource(`${base}/events/stream?after=${lastEventId.current}`, { withCredentials: true })
-    stream.onmessage = (message) => {
-      const id = Number(message.lastEventId)
-      if (!id || id <= lastEventId.current) return
-      const event = { id, ...JSON.parse(message.data) } as SessionEvent
-      lastEventId.current = id
-      if (event.payload.client_id && event.kind !== 'prompt' && !replyStartedAt.current.has(event.payload.client_id)) {
-        replyStartedAt.current.set(event.payload.client_id, new Date())
-      }
-      setEvents((current) => [...current, event])
-      if (event.kind === 'prompt' && event.payload.client_id) {
-        pendingPromptIds.current.add(event.payload.client_id)
-        setIsRunning(true)
-      }
-      if (event.kind === 'session_config_options' && Array.isArray(event.payload.options)) {
-        setConfigOptions(event.payload.options as SessionConfigOption[])
-        if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
-      }
-      if (event.kind === 'config_option_error') {
-        if (event.payload.message === 'This ACP agent does not support session options') {
-          setConfigOptions([])
-          setError('')
-          return
+    const connect = (after: number) => {
+      stream = new EventSource(`${base}/events/stream?after=${after}`, { withCredentials: true })
+      stream.onmessage = (message) => {
+        const id = Number(message.lastEventId)
+        if (!id || id <= lastEventId.current) return
+        const event = { id, ...JSON.parse(message.data) } as SessionEvent
+        lastEventId.current = id
+        if (event.payload.client_id && event.kind !== 'prompt' && !replyStartedAt.current.has(event.payload.client_id)) {
+          replyStartedAt.current.set(event.payload.client_id, new Date())
         }
-        if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options as SessionConfigOption[])
-        setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
-      }
-      if (event.kind === 'error' && !event.payload.client_id) {
-        setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
-      }
-      if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
-        pendingPromptIds.current.delete(event.payload.client_id)
-        setIsRunning(pendingPromptIds.current.size > 0)
+        setEvents((current) => [...current, event])
+        if (event.kind === 'prompt' && event.payload.client_id) {
+          pendingPromptIds.current.add(event.payload.client_id)
+          setIsRunning(true)
+        }
+        if (event.kind === 'session_config_options' && Array.isArray(event.payload.options)) {
+          setConfigOptions(event.payload.options as SessionConfigOption[])
+          if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
+        }
+        if (event.kind === 'config_option_error') {
+          if (event.payload.message === 'This ACP agent does not support session options') {
+            setConfigOptions([])
+            setError('')
+            return
+          }
+          if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options as SessionConfigOption[])
+          setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
+        }
+        if (event.kind === 'error' && !event.payload.client_id) {
+          setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
+        }
+        if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
+          pendingPromptIds.current.delete(event.payload.client_id)
+          setIsRunning(pendingPromptIds.current.size > 0)
+        }
       }
     }
+
+    const loadHistory = async () => {
+      const history: SessionEvent[] = []
+      let cursor = 0
+      while (active) {
+        const batch = await api<SessionEvent[]>(`${base}/events?after=${cursor}`)
+        history.push(...batch)
+        if (batch.length < 500) break
+        cursor = batch[batch.length - 1].id
+      }
+      if (!active) return
+      lastEventId.current = history.at(-1)?.id ?? 0
+      const pending = new Set<string>()
+      for (const event of history) {
+        const clientId = event.payload.client_id
+        if (!clientId) continue
+        if (event.kind === 'prompt') {
+          pending.add(clientId)
+          if (event.created_at) replyStartedAt.current.set(clientId, new Date(event.created_at))
+        } else if (['prompt_complete', 'error'].includes(event.kind)) {
+          pending.delete(clientId)
+        }
+      }
+      const generating = session.is_generating ?? pending.size > 0
+      pendingPromptIds.current = generating ? pending : new Set()
+      setEvents(history)
+      setIsRunning(generating)
+      const configEvent = [...history].reverse().find((event) => event.kind === 'session_config_options')
+      if (configEvent && Array.isArray(configEvent.payload.options)) {
+        setConfigOptions(configEvent.payload.options as SessionConfigOption[])
+        if (configEvent.payload.acp_session_id) setNativeSessionId(configEvent.payload.acp_session_id)
+      }
+      connect(lastEventId.current)
+    }
     void poll()
+    void loadHistory().catch((problem) => {
+      if (active) setError(problem instanceof Error ? problem.message : 'Could not load session events')
+    })
     const timer = window.setInterval(() => { void poll() }, 1000)
-    return () => { active = false; stream.close(); window.clearInterval(timer) }
-  }, [base, chatBase, session.id, session.parent_session_id])
+    return () => { active = false; stream?.close(); window.clearInterval(timer) }
+  }, [base, chatBase, session.id, session.is_generating, session.parent_session_id, session.status])
 
   const onNew = useCallback(async (message: AppendMessage) => {
     const text = message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n').trim()
@@ -1331,22 +1371,22 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
       return { id: message.id, role: message.role, content: parts, status, createdAt: new Date(message.created_at) }
     })
     const storedIds = new Set(storedMessages.map((message) => message.id))
-    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && (reply.parts.length || !reply.done)).flatMap(([id, reply]) => {
+    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && (reply.parts.length || (isRunning && !reply.done))).flatMap(([id, reply]) => {
       const content = reply.parts.filter((part) => part.type !== 'text' || part.plan || !storedMessages.some(
         (message) => message.role === 'assistant' && message.content.includes(part.text),
       ))
-      return content.length || !reply.done || reply.failed ? [{
+      return content.length || (isRunning && !reply.done) || reply.failed ? [{
         id: `stream-${id}`,
         role: 'assistant' as const,
         content,
         status: reply.done
           ? reply.failed ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error } : { type: 'complete' as const, reason: 'stop' as const }
-          : { type: 'running' as const },
+          : isRunning ? { type: 'running' as const } : { type: 'complete' as const, reason: 'stop' as const },
         createdAt: replyStartedAt.current.get(id) ?? createdAtByClientId.get(id) ?? new Date(),
       }] : []
     })
     return [...persisted, ...optimistic.filter((message) => !storedIds.has(message.id)), ...pending]
-  }, [acpReplies, events, optimistic, storedMessages])
+  }, [acpReplies, events, isRunning, optimistic, storedMessages])
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({ messages, isRunning, convertMessage: (message) => message, onNew, onCancel, isSendDisabled: configPending, adapters: { attachments: attachmentAdapter } })
   const permissionRequests = events.filter(isPermissionRequest)
   const elicitationRequests = events.filter(isElicitationRequest)
