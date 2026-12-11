@@ -5,6 +5,7 @@ import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/r
 import '@xyflow/react/dist/style.css'
 import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
+import WorkflowEditor from './WorkflowEditor'
 import type { WorkflowExecution, WorkflowTask } from '@/types/studio'
 
 type WorkflowDetail = WorkflowExecution & {
@@ -78,6 +79,8 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
   const [executions, setExecutions] = useState<WorkflowExecution[]>([])
   const [eventCursor, setEventCursor] = useState<number>()
   const [error, setError] = useState('')
+  const [authoring, setAuthoring] = useState<string | null | undefined>(undefined)
+  const [definitions, setDefinitions] = useState<{ id: string; name: string; error?: string | null }[]>([])
 
   const load = useCallback(async () => {
     try {
@@ -89,8 +92,11 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
   }, [projectId])
 
   useEffect(() => {
-    if (!workflowId) void Promise.resolve().then(load)
-  }, [load, workflowId])
+    if (!workflowId && authoring === undefined) void Promise.resolve().then(load)
+  }, [authoring, load, workflowId])
+  useEffect(() => {
+    if (!workflowId && authoring === undefined) void request<{ id: string; name: string; error?: string | null }[]>(`/api/v1/projects/${projectId}/workflows/definitions`).then(setDefinitions).catch((issue) => setError(issue instanceof Error ? issue.message : 'Could not load definitions'))
+  }, [authoring, projectId, workflowId])
   useEffect(() => {
     if (eventCursor == null || workflowId) return
     const source = new EventSource(
@@ -106,10 +112,12 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
   useElapsedRefresh(!workflowId && executions.some((execution) => execution.status === 'running'))
   useRefreshInterval(!workflowId && executions.some((execution) => execution.status === 'running'), load)
   if (workflowId) return <WorkflowDetailPage projectId={projectId} workflowId={workflowId} onOpenSession={onOpenSession} onBack={() => navigate(`/projects/${projectId}/workflows`)} />
+  if (authoring !== undefined) return <WorkflowEditor projectId={projectId} definitionId={authoring ?? undefined} onBack={() => setAuthoring(undefined)} onRun={(id) => navigate(`/projects/${projectId}/workflows/${id}`)} />
 
   return <>
-    <PageHeading eyebrow="NATIVE LANGGRAPH RUNS" title="Workflows" description="Live and historical executions registered by Python workflows." action={<Button variant="outline" onClick={() => void load()}><Activity size={15} /> Refresh</Button>} />
+    <PageHeading eyebrow="NATIVE LANGGRAPH RUNS" title="Workflows" description="Author local workflow definitions and inspect native LangGraph executions." action={<><Button onClick={() => setAuthoring(null)}>New workflow</Button> <Button variant="outline" onClick={() => void load()}><Activity size={15} /> Refresh</Button></>} />
     {error && <div className="inline-error" role="alert">{error}</div>}
+    <section className="workflow-definition-list"><h2>Definitions</h2>{definitions.length ? definitions.map((definition) => <button key={definition.id} onClick={() => setAuthoring(definition.id)}><Workflow size={15} /> <strong>{definition.name}</strong><span>{definition.id}</span>{definition.error && <em>{definition.error}</em>}</button>) : <span>No saved definitions.</span>}</section>
     {executions.length ? <div className="workflow-list">
       {executions.map((execution) => <a className="workflow-list-item" key={execution.id} href={`/projects/${projectId}/workflows/${execution.id}`}>
         <span className="workflow-list-icon"><Workflow size={18} /></span>

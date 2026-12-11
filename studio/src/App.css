@@ -1708,3 +1708,19 @@ body .studio-shell .chat-primary-thread { min-height: 0; }
   .jobs-toolbar .search-field { width: 100%; }
   .jobs-toolbar .toolbar-select { flex: 1; }
 }
+.workflow-definition-list { display: grid; gap: 8px; margin: 18px 0 28px; }
+.workflow-definition-list h2 { margin: 0 0 4px; font-size: 15px; }
+.workflow-definition-list button { display: flex; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--surface-raised); color: var(--text-primary); text-align: left; cursor: pointer; }
+.workflow-definition-list button span { color: var(--text-muted); }
+.workflow-definition-list button em { margin-left: auto; color: var(--status-error, #b42318); }
+.workflow-editor-toolbar, .workflow-author-meta { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; }
+.workflow-author-meta label, .workflow-author-config label { display: grid; gap: 5px; color: var(--text-secondary); font-size: 12px; }
+.workflow-author-meta input, .workflow-author-config input, .workflow-author-config select, .workflow-author-config textarea, .workflow-yaml-editor { width: 100%; border: 1px solid var(--border-subtle); border-radius: 7px; padding: 8px; background: var(--surface-raised); color: var(--text-primary); font: inherit; }
+.workflow-author-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(300px, .8fr); gap: 16px; }
+.workflow-author-graph { min-height: 570px; border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
+.workflow-author-config { max-height: 570px; overflow: auto; display: grid; align-content: start; gap: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; }
+.workflow-author-config h2 { margin: 12px 0 0; font-size: 14px; }
+.workflow-author-agent, .workflow-author-step { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.workflow-author-config textarea { min-height: 68px; resize: vertical; }
+.workflow-yaml-editor { min-height: 70vh; font-family: ui-monospace, monospace; white-space: pre; }
+@media (max-width: 850px) { .workflow-author-grid { grid-template-columns: 1fr; } .workflow-author-config { max-height: none; } }

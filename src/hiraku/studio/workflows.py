@@ -56,6 +56,7 @@ class Workflows:
         workflow_id: str | None = None,
         objective: str = "",
         config: Mapping[str, Any] | None = None,
+        definition_snapshot: Mapping[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Run ``graph`` natively while recording task, update and custom events."""
         workflow_id = workflow_id or str(uuid4())
@@ -75,6 +76,11 @@ class Workflows:
                 "name": name,
                 "objective": objective,
                 "graph": graph_snapshot,
+                "definition_snapshot": (
+                    _json_value(definition_snapshot)
+                    if definition_snapshot is not None
+                    else None
+                ),
                 "inputs": _json_value(inputs),
                 "process_id": os.getpid(),
                 "host_id": socket.gethostname(),
@@ -286,6 +292,7 @@ class Workflows:
                         objective=create["objective"],
                         status="running",
                         graph=create["graph"],
+                        definition_snapshot=create["definition_snapshot"],
                         inputs=create["inputs"],
                         process_id=create["process_id"],
                         host_id=create["host_id"],
