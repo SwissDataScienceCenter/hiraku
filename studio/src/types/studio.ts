@@ -6,7 +6,7 @@ export type RecordItem = {
 export type LocalRuntime = { id: string; name: string; capabilities: string[]; online: boolean; agents: Record<string, 'installed' | 'launchable' | 'unavailable'>; enabled_agents: Record<string, boolean> }
 export type Session = {
   id: string; project_id: string; agent: string; title: string; objective: string; status: string; created_at: string; updated_at: string
-  waiting_for_input?: boolean
+  waiting_for_input?: boolean; is_generating?: boolean
   native_session_id?: string | null
   worktree_path?: string | null; parent_session_id?: string | null
 }

@@ -15,6 +15,7 @@ from hiraku.studio.database import (
     JobRow,
     Message,
     ProjectRow,
+    SessionCommand,
     SessionEvent,
 )
 from hiraku.studio.routes.sessions import (
@@ -319,6 +320,19 @@ def test_prompt_delivery_is_idempotent_and_persisted(tmp_path) -> None:
             )
             == 1
         )
+        assert get_agent_session(project_id, session_id, db)["is_generating"] is True
+        assert list_agent_sessions(project_id, db)[0]["is_generating"] is True
+        command = db.scalar(
+            select(SessionCommand).where(
+                SessionCommand.session_id == session_id,
+                SessionCommand.delivery_id == body.client_id,
+            )
+        )
+        command.status = "completed"
+        db.commit()
+    with app.state.sessions() as db:
+        assert get_agent_session(project_id, session_id, db)["is_generating"] is False
+        assert list_agent_sessions(project_id, db)[0]["is_generating"] is False
         assert (
             db.scalar(
                 select(func.count())

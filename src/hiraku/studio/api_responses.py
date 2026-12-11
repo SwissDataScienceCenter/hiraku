@@ -52,6 +52,7 @@ class SessionResponse(BaseModel):
         "interrupted",
     ]
     waiting_for_input: bool = False
+    is_generating: bool = False
     native_session_id: str | None = None
     worktree_path: str | None = None
     parent_session_id: str | None = None
@@ -238,7 +239,7 @@ def job_response(row: JobRow) -> dict[str, Any]:
 
 
 def session_response(
-    row: AgentSession, *, waiting_for_input: bool = False
+    row: AgentSession, *, waiting_for_input: bool = False, is_generating: bool = False
 ) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -248,6 +249,7 @@ def session_response(
         "objective": row.objective,
         "status": row.status,
         "waiting_for_input": waiting_for_input,
+        "is_generating": is_generating,
         "native_session_id": row.native_session_id,
         "worktree_path": row.worktree_path,
         "parent_session_id": row.parent_session_id,
