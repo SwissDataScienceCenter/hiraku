@@ -1,6 +1,6 @@
 ---
 name: hiraku
-description: Manage data science and research projects using Hiraku. Use when users ask to create, inspect, or update research records; launch or monitor jobs; inspect runs; execute workflows; or review literature. For experiment records that test or compare approaches, delegate design before writing the record. For implementation or requests to run end to end, delegate implementation and results analysis to the configured project subagents.
+description: Manage data science and research projects using Hiraku. Use when users ask to create, inspect, or update research records; launch or monitor computational jobs; or inspect tracked experiment runs and leaderboards. Prefer connected Hiraku MCP tools, with CLI fallback when available.
 ---
 
 # Hiraku quickstart
@@ -33,34 +33,6 @@ related records explicitly when their context matters.
 Create a record when requested or needed for the task. Keep its identity and
 relationships separate from its metadata fields.
 
-## Specialist delegation
-
-Check the project's configured agents and delegate each matching phase to its
-specialist. When the matching subagent is available, delegation is required;
-do not silently perform that phase yourself. Invoke the configured subagent by
-its exact name through the host's subagent feature, then wait for its result;
-reading its definition or mentioning the role does not count as delegation.
-
-- **Literature review:** For paper discovery, cited evidence, or research gaps,
-  delegate to `literature-reviewer`. It follows the
-  `hiraku-literature-review` skill and saves a cited synthesis in a context
-  record.
-- **Research and experiments:** For hypothesis design, implementation,
-  execution, or analysis, delegate to `researcher`. Pass the assigned
-  hypothesis or research question, record ID, relevant evidence, and
-  user's request.
-
-Follow-up requests such as “run it” or “take it end to end” refer to the active
-experiment unless the user says otherwise. Run dependent phases in order: wait
-for the design before recording it, and wait for tracked results before
-summarizing conclusions. Do not start phases the user did not request. Give
-each specialist the goal, relevant record IDs, available evidence, and a clear
-expected output. Keep the main agent responsible for user communication,
-integrating results, and deciding what to save. If the required subagent is not
-available, do the work directly and state that delegation was unavailable.
-Subagent role instructions guide behavior; rely on host-enforced permissions
-for actual tool restrictions.
-
 ## Jobs and tracked evidence
 
 For agent-launched commands, prefer submitting through the connected `job_submit`
@@ -84,21 +56,12 @@ attribution. A submitted job does not automatically create a tracked run.
 Record findings from observed results and include relevant job/run IDs and
 metrics; distinguish missing evidence from a failed experiment.
 
-## Project workflows
+## Scientific workflows
 
-For a requested workflow, discover available workflows and inspect its
-definition at `hiraku://workflows/{workflow_id}` when needed. Start it with the
-workflow ID and input arguments. Follow the returned interrupt and response
-schema.
-
-Continue an existing session by checking its status and resuming with the
-current checkpoint; do not start a new session to continue paused work. Inspect
-the current checkpoint state before repeating actions.
-
-When an interrupt requests approval, use the approval tool to present a concise
-proposal and proposed response through structured MCP elicitation. Resume with
-the accepted result and current checkpoint. If elicitation is cancelled or
-declined, leave the session paused. Do not fabricate approval.
+Create and run outer scientific workflows in Studio or with native Python
+LangGraph. The agents in a workflow can use Hiraku MCP tools to work with
+records, jobs, and runs. MCP tools do not start or control the workflow graph.
+See the workflow guide for current instructions.
 
 ## CLI fallback
 

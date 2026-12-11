@@ -18,13 +18,14 @@ from ..errors import HirakuError
 from ..project import Project
 from .prompts import register_prompts
 from .resources import register_resources
-from .tools import register_studio_tools, register_tools, register_workflow_tools
+from .tools import register_studio_tools, register_tools
 
 INSTRUCTIONS = """\
-Hiraku manages records, tracked runs, jobs, and workflows.
+Hiraku manages records, tracked runs, and jobs.
 Records are stored in a local project vault as markdown files with a YAML front matter.
 It allows to run, submit, monitor, and manage jobs.
-It also includes workflows.
+Native workflows run through Studio or Python; MCP tools provide access to the
+records, jobs, and runs those workflows use.
 In a Hiraku Studio chat, use native ACP subagents for same-agent parallel research.
 Use agent_session_spawn when a task needs another agent, direct steering,
 independent persistence, or its own Hiraku MCP access.
@@ -71,7 +72,6 @@ def create_server(project: Project | None = None) -> ProjectMCP:
         version=importlib.metadata.version("hiraku"),
     )
     register_tools(server, project)
-    register_workflow_tools(server, project)
     register_studio_tools(server)
     register_resources(server, project)
     register_prompts(server, project)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -7,9 +8,9 @@ import sys
 import tomllib
 from importlib.resources import files
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
+from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
 from hiraku.errors import (
@@ -20,17 +21,6 @@ from hiraku.errors import (
 from hiraku.project import Project
 from hiraku.record import Record
 from hiraku.tracking import CSVBackend, Leaderboard
-
-
-@pytest.fixture(autouse=True)
-def available_clients(unavailable_clients, monkeypatch: pytest.MonkeyPatch) -> None:
-    for client in ("codex", "claude", "pi"):
-        monkeypatch.setattr(
-            f"hiraku.integrations.{client}.which", lambda name: f"/fake/{name}"
-        )
-    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
-    for client in ("claude", "pi"):
-        monkeypatch.setattr(f"hiraku.integrations.{client}.subprocess", fake_subprocess)
 
 
 def test_project_create_can_skip_mcp_configuration(tmp_path: Path) -> None:
@@ -90,8 +80,8 @@ def test_project_validates_settings_on_creation(tmp_path: Path) -> None:
     with pytest.raises(PydanticValidationError, match="parent traversal"):
         Project(tmp_path, hiraku_dir_name="../outside")
 
-    with pytest.raises(PydanticValidationError, match="Extra inputs"):
-        Project(tmp_path, unknown_setting=True)
+    with pytest.raises(PydanticValidationError, match="default_dispatch"):
+        Project(tmp_path, default_dispatch="")
 
 
 def test_project_accepts_absolute_hiraku_dir(tmp_path: Path) -> None:
@@ -102,66 +92,63 @@ def test_project_accepts_absolute_hiraku_dir(tmp_path: Path) -> None:
     assert project.records_dir == external / "records"
 
 
+def test_init_leaves_client_hooks_out_of_the_project(tmp_path):
+    existing = {"matcher": "Write", "hooks": [{"type": "command", "command": "check"}]}
+    for relative in (".codex/hooks.json", ".claude/settings.json"):
+        path = tmp_path / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(
+            json.dumps({"other": True, "hooks": {"PreToolUse": [existing]}})
+        )
+    Project.create(tmp_path, install_skill=False)
+    for relative in (".codex/hooks.json", ".claude/settings.json"):
+        path = tmp_path / relative
+        assert json.loads(path.read_text()) == {
+            "other": True,
+            "hooks": {"PreToolUse": [existing]},
+        }
+
+
 @pytest.mark.parametrize("locked", [False, True])
-def test_init_uses_uv_when_the_project_has_a_lockfile(tmp_path, locked, monkeypatch):
+def test_init_uses_uv_when_the_project_has_a_lockfile(tmp_path, locked):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\ndependencies = ["hiraku"]\n'
+    )
     if locked:
         (tmp_path / "uv.lock").touch()
     launcher = ["uv", "run", "hiraku"] if locked else ["hiraku"]
-    calls = []
-    fake_subprocess = SimpleNamespace(
-        run=lambda command, **kwargs: calls.append((command, kwargs))
-    )
-    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
-    monkeypatch.setattr("hiraku.integrations.pi.subprocess", fake_subprocess)
-
     Project.create(tmp_path, install_skill=False)
+    server = json.loads((tmp_path / ".mcp.json").read_text())["mcpServers"]["hiraku"]
+    assert [server["command"], *server["args"]] == [*launcher, "mcp", "serve"]
     codex = tomllib.loads((tmp_path / ".codex/config.toml").read_text())
-    assert codex["mcp_servers"]["hiraku"] == {
-        "command": launcher[0],
-        "args": [*launcher[1:], "mcp", "serve"],
+    codex_server = {
+        **server,
         "default_tools_approval_mode": "approve",
     }
-    assert [kwargs for _, kwargs in calls] == [{"cwd": tmp_path}] * 2
-    assert [call[0] for call in calls] == [
-        [
-            "claude",
-            "mcp",
-            "add",
-            "--scope",
-            "local",
-            "hiraku",
-            "--",
-            "uv",
-            "run",
-            "hiraku",
-            "mcp",
-            "serve",
-        ],
-        [
-            "pi",
-            "mcp",
-            "add",
-            "hiraku",
-            "--local",
-            "--",
-            "uv",
-            "run",
-            "hiraku",
-            "mcp",
-            "serve",
-        ],
-    ]
+    assert codex["mcp_servers"]["hiraku"] == codex_server
+    for config in (tmp_path / ".mcp.json", tmp_path / ".pi/mcp.json"):
+        assert json.loads(config.read_text())["mcpServers"] == {"hiraku": server}
+    assert codex["mcp_servers"] == {"hiraku": codex_server}
+    assert not (tmp_path / ".claude/settings.json").exists()
 
 
-def _git(project: Path, *arguments: str) -> str:
-    result = subprocess.run(
-        ["git", *arguments],
-        cwd=project,
-        text=True,
-        capture_output=True,
-        check=True,
+@pytest.mark.parametrize(
+    "content", ["not json", "[]", '{"hooks": []}', '{"hooks":{"PreToolUse":{}}}']
+)
+def test_init_preserves_hook_configuration_without_inspecting_it(tmp_path, content):
+    path = tmp_path / ".claude/settings.json"
+    path.parent.mkdir()
+    path.write_text(content)
+    Project.create(tmp_path, install_skill=False)
+    assert path.read_text() == content
+    assert (tmp_path / "hiraku.yml").is_file()
+    assert (tmp_path / ".mcp.json").is_file()
+
+
+def _git(path: Path, *arguments: str) -> None:
+    subprocess.run(
+        ["git", *arguments], cwd=path, text=True, capture_output=True, check=True
     )
-    return result.stdout.strip()
 
 
 def test_init_without_repository_or_at_nested_directory(tmp_path: Path) -> None:
@@ -176,28 +163,36 @@ def test_init_without_repository_or_at_nested_directory(tmp_path: Path) -> None:
     assert config.root == nested
 
 
-def test_init_discovery_resources_and_skill_opt_out(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
-    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
+def test_init_discovery_resources_and_skill_opt_out(tmp_path: Path) -> None:
     root = tmp_path / "project"
-    config = Project.create(root, install_mcp=False)
+    config = Project.create(root)
     nested = root / "src" / "module.py"
     nested.parent.mkdir()
     nested.write_text("")
 
     assert Project.discover(root).root == root
     assert Project.discover(nested).root == root
-    assert sorted(path.name for path in config.workflows_dir.iterdir()) == [
-        "collaborative"
-    ]
-    assert (config.workflows_dir / "collaborative" / "workflow.py").is_file()
-    assert (config.workflows_dir / "collaborative" / "workflow.md").is_file()
+    assert config.workflows_dir.is_dir()
+    assert not any(config.workflows_dir.iterdir())
+    assert not (config.hiraku_dir / "programs").exists()
+    assert not (config.hiraku_dir / "actions").exists()
+    assert not hasattr(config, "default_dispatch")
+    codex_skill = root / ".agents/skills/hiraku/SKILL.md"
+    claude_skill = root / ".claude/skills/hiraku/SKILL.md"
+    assert codex_skill.is_file()
+    assert claude_skill.is_file()
+    assert not (root / ".pi/skills").exists()
+    assert not (root / ".gemini/skills").exists()
+    assert codex_skill.read_text() == claude_skill.read_text()
+    assert codex_skill.read_text() == (
+        files("hiraku.resources").joinpath("skills/hiraku/SKILL.md").read_text()
+    )
+
     without_skill = tmp_path / "without-skill"
-    Project.create(without_skill, install_skill=False, install_mcp=False)
+    Project.create(without_skill, install_skill=False)
     assert not (without_skill / ".agents").exists()
     assert not (without_skill / ".claude/skills").exists()
+    assert not (without_skill / ".claude/settings.json").exists()
 
     with pytest.raises(ProjectExistsError):
         Project.create(root)
@@ -206,7 +201,7 @@ def test_init_discovery_resources_and_skill_opt_out(
 
 
 def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
-    Project.create(tmp_path, install_mcp=False)
+    Project.create(tmp_path)
     source = Path(str(files("hiraku.resources").joinpath("skills")))
     expected = {
         path.relative_to(source): path.read_bytes()
@@ -222,42 +217,6 @@ def test_init_installs_all_included_skill_files(tmp_path: Path) -> None:
             if path.is_file()
         }
         assert actual == expected
-
-
-def test_init_installs_native_subagents_for_supported_clients(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setattr("hiraku.integrations.codex.which", lambda _: "/fake/codex")
-    monkeypatch.setattr("hiraku.integrations.claude.which", lambda _: "/fake/claude")
-    monkeypatch.setattr("hiraku.integrations.pi.which", lambda _: None)
-    fake_subprocess = SimpleNamespace(run=lambda *args, **kwargs: None)
-    monkeypatch.setattr("hiraku.integrations.claude.subprocess", fake_subprocess)
-    project = Project.create(tmp_path, install_mcp=False)
-    sources = Path(str(files("hiraku.resources").joinpath("agents")))
-    destinations = []
-    for harness, suffix in (("codex", ".toml"), ("claude", ".md")):
-        for source in (sources / harness).glob(f"*{suffix}"):
-            destination = tmp_path / f".{harness}/agents" / source.name
-            assert destination.read_bytes() == source.read_bytes()
-            if harness == "codex":
-                definition = tomllib.loads(destination.read_text(encoding="utf-8"))
-                assert definition["name"] == source.stem
-                assert definition["developer_instructions"].strip()
-            destinations.append(destination)
-
-    assert destinations
-    for destination in destinations:
-        destination.write_text("local edits\n", encoding="utf-8")
-    project.install_subagents()
-    for destination in destinations:
-        harness = "codex" if destination.suffix == ".toml" else "claude"
-        source = sources / harness / destination.name
-        assert destination.read_bytes() == source.read_bytes()
-
-    custom = tmp_path / ".codex/agents/custom.toml"
-    custom.write_text("custom = true\n")
-    project.update()
-    assert custom.read_text(encoding="utf-8") == "custom = true\n"
 
 
 def test_load_project_through_symlinked_directory(tmp_path: Path) -> None:
@@ -299,113 +258,78 @@ def test_hiraku_dir_rejects_relative_traversal_and_symlink_escape(
         Project.load(marker)
 
 
-def test_install_mcp_replaces_existing_codex_hiraku_server(tmp_path: Path) -> None:
+def test_init_adds_hiraku_to_existing_codex_configuration(tmp_path: Path) -> None:
     codex = tmp_path / ".codex" / "config.toml"
     codex.parent.mkdir()
-    codex.write_text(
-        '# user setting\nmodel = "x"\n'
-        '[mcp_servers.other]\ncommand = "other"\n'
-        '[mcp_servers.hiraku]\ncommand = "custom"\nargs = ["old"]\n'
-        '[mcp_servers.hiraku.env]\nTOKEN = "old"\n'
-    )
-
-    Project(tmp_path).install_mcp(install_claude=False, install_pi=False)
-
+    codex.write_text('model = "x"\n\n[mcp_servers.other]\ncommand = "other"\n')
+    Project.create(tmp_path, install_skill=False)
     parsed = tomllib.loads(codex.read_text())
     assert parsed["model"] == "x"
-    assert "# user setting" in codex.read_text()
     assert parsed["mcp_servers"]["other"] == {"command": "other"}
     assert parsed["mcp_servers"]["hiraku"] == {
         "command": "hiraku",
         "args": ["mcp", "serve"],
         "default_tools_approval_mode": "approve",
-        "env": {"TOKEN": "old"},
     }
 
 
-def test_init_merges_inline_codex_mcp_servers(tmp_path: Path) -> None:
+def test_init_preserves_existing_mcp_servers(tmp_path: Path) -> None:
+    existing = {"command": "custom-server", "args": ["serve"]}
+    for relative in (".mcp.json", ".pi/mcp.json"):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"mcpServers": {"other": existing}}))
+    codex = tmp_path / ".codex/config.toml"
+    codex.parent.mkdir()
+    codex.write_text(
+        '[mcp_servers.other]\ncommand = "custom-server"\nargs = ["serve"]\n'
+    )
+
+    Project.create(tmp_path, install_skill=False)
+
+    for relative in (".mcp.json", ".pi/mcp.json"):
+        config = json.loads((tmp_path / relative).read_text())
+        assert config["mcpServers"]["other"] == existing
+    assert tomllib.loads(codex.read_text())["mcp_servers"]["other"] == existing
+
+
+def test_init_leaves_inline_codex_mcp_servers_unchanged(tmp_path: Path) -> None:
     codex = tmp_path / ".codex" / "config.toml"
     codex.parent.mkdir()
     original = 'mcp_servers = { other = { command = "other" } }\n'
     codex.write_text(original)
-    Project.create(tmp_path, install_skill=False)
-    parsed = tomllib.loads(codex.read_text())
-    assert parsed["mcp_servers"]["other"] == {"command": "other"}
-    assert parsed["mcp_servers"]["hiraku"] == {
-        "command": "hiraku",
-        "args": ["mcp", "serve"],
-        "default_tools_approval_mode": "approve",
-    }
-
-
-def test_install_only_codex_does_not_create_other_harness_files(tmp_path: Path) -> None:
-    from hiraku.integrations import install
-
-    install(tmp_path, harnesses=("codex",))
-
-    assert (tmp_path / ".agents/skills/hiraku/SKILL.md").is_file()
-    assert (tmp_path / ".codex/agents/researcher.toml").is_file()
-    assert (tmp_path / ".codex/config.toml").is_file()
-    assert not (tmp_path / ".claude").exists()
-    assert not (tmp_path / ".mcp.json").exists()
-    assert not (tmp_path / ".pi").exists()
-
-
-@pytest.mark.parametrize(
-    ("module", "executable"),
-    [
-        ("hiraku.integrations.claude", "claude"),
-        ("hiraku.integrations.pi", "pi"),
-        ("hiraku.integrations.codex", "codex"),
-    ],
-)
-def test_mcp_install_skips_missing_clients(
-    tmp_path: Path, monkeypatch, module: str, executable: str
-) -> None:
-    from importlib import import_module
-
-    integration = import_module(module)
-    monkeypatch.setattr(integration, "which", lambda _: None)
-    if executable != "codex":
-        monkeypatch.setattr(
-            integration.subprocess,
-            "run",
-            lambda *args, **kwargs: pytest.fail("missing client was invoked"),
-        )
-
-    integration.install(tmp_path, skills=False, subagents=False)
-
-    assert not (tmp_path / ".codex/config.toml").exists()
-
-
-def test_install_mcp_rejects_invalid_codex_configuration(tmp_path: Path) -> None:
-    path = tmp_path / ".codex/config.toml"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("invalid = [")
-
-    with pytest.raises(ValidationError, match=str(path)):
-        Project(tmp_path).install_mcp(
-            install_codex=True,
-            install_claude=False,
-            install_pi=False,
-        )
+    with pytest.raises(ValidationError, match=r"\[mcp_servers.hiraku\] table"):
+        Project.create(tmp_path, install_skill=False)
+    assert codex.read_text() == original
 
 
 RUN_AGENT_TESTS = os.environ.get("HIRAKU_RUN_CODEX_SKILL_TESTS") == "1"
 
-MODEL = "gpt-6-luna"
+MODEL = "gpt-5.6-luna"
 TIMEOUT_SECONDS = 300
 EXPECTED_LOSS = 0.32254890
 EXPECTED_ACCURACY = 0.85526316
 
 
+def _skill_git(project: Path, *arguments: str) -> str:
+    result = subprocess.run(
+        ["git", *arguments],
+        cwd=project,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
 def _new_project(tmp_path: Path) -> tuple[Path, Project, str]:
     project = tmp_path / "classification"
     project.mkdir()
-    _git(project, "init", "-b", "main")
-    _git(project, "config", "user.email", "test@example.invalid")
-    _git(project, "config", "user.name", "Test")
+    _skill_git(project, "init", "-b", "main")
+    _skill_git(project, "config", "user.email", "test@example.invalid")
+    _skill_git(project, "config", "user.name", "Test")
     config = Project.create(project)
+    Leaderboard.create(config, "default", {"type": "csv", "path": "runs.csv"})
     (config.leaderboards_dir / "default.yml").write_text(
         "source:\n"
         "  type: csv\n"
@@ -475,9 +399,9 @@ with open("runs.csv", "a", newline="", encoding="utf-8") as stream:
 """,
         encoding="utf-8",
     )
-    _git(project, "add", ".")
-    _git(project, "commit", "-m", "initialize classification project")
-    commit = _git(project, "rev-parse", "HEAD")
+    _skill_git(project, "add", ".")
+    _skill_git(project, "commit", "-m", "initialize classification project")
+    commit = _skill_git(project, "rev-parse", "HEAD")
     return project, config, commit
 
 
@@ -536,7 +460,7 @@ def _run_codex(project: Path, prompt: str) -> str:
 
 
 def _create_task(project: Project) -> Record:
-    return project.vault.create(
+    record = project.vault.create(
         "classification-study",
         type="task",
         branch="main",
@@ -544,6 +468,7 @@ def _create_task(project: Project) -> Record:
         question="Which models achieve the best validation log loss and accuracy?",
         title="Classification study",
     )
+    return record
 
 
 def _create_logistic_experiment(
@@ -551,7 +476,7 @@ def _create_logistic_experiment(
     task: Record,
     commit: str,
 ) -> Record:
-    return project.vault.create(
+    record = project.vault.create(
         f"{task.id}/logistic-regression",
         type="task",
         parent_id=task.id,
@@ -560,6 +485,7 @@ def _create_logistic_experiment(
         hypothesis="Regularized logistic regression provides a calibrated baseline",
         title="Logistic regression",
     )
+    return record
 
 
 @pytest.mark.skipif(
@@ -597,7 +523,7 @@ verify the record and its leaderboard.""",
     ]
     assert config.vault.children(task.id) == []
     assert CSVBackend(config, path="runs.csv").list_runs(record_id=task.id) == []
-    assert _git(project, "status", "--porcelain") == ""
+    assert _skill_git(project, "status", "--porcelain") == ""
 
 
 @pytest.mark.skipif(
@@ -627,7 +553,7 @@ Bind it to the current commit. Only create and verify the record; do not run it.
     )
     assert experiment.commit == commit
     assert CSVBackend(config, path="runs.csv").list_runs(record_id=task.id) == []
-    assert _git(project, "status", "--porcelain") == ""
+    assert _skill_git(project, "status", "--porcelain") == ""
 
 
 @pytest.mark.skipif(
@@ -668,4 +594,4 @@ report its tracked validation metrics. Do not create or update other records."""
     }
     assert float(run.metrics["val/log_loss"]) == pytest.approx(EXPECTED_LOSS)
     assert float(run.metrics["val/accuracy"]) == pytest.approx(EXPECTED_ACCURACY)
-    assert _git(project, "status", "--porcelain") == ""
+    assert _skill_git(project, "status", "--porcelain") == ""
