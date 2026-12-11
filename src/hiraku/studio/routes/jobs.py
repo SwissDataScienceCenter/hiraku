@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -37,6 +38,9 @@ def submit_job(
     db: Session = Depends(get_db),
 ) -> OperationResponse:
     require_project(project_id, db)
+    project = db.get(ProjectRow, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     from ..runner import _executors
 
     if body.executor not in _executors():
@@ -47,13 +51,22 @@ def submit_job(
         or any("\x00" in arg for arg in body.command)
     ):
         raise HTTPException(status_code=422, detail="Invalid command argv")
+    root = Path(project.root_path).resolve()
+    directory = Path(body.directory).expanduser().resolve() if body.directory else root
+    if not directory.is_relative_to(root) or not directory.is_dir():
+        raise HTTPException(
+            status_code=422,
+            detail="Job directory must be an existing directory inside the project",
+        )
+    payload = body.model_dump(mode="json")
+    payload["directory"] = str(directory)
     job = JobRow(
         id=str(uuid4()),
         project_id=project_id,
         record_id=body.record_id,
         state="QUEUED",
         executor=body.executor,
-        payload=body.model_dump(mode="json"),
+        payload=payload,
     )
     db.add(job)
     add_project_event(db, project_id, "job.queued", {"job_id": job.id})

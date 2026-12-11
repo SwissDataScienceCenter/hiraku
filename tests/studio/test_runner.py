@@ -45,7 +45,6 @@ def test_acp_setup_timeout_reports_stderr_and_stops_process(
                     tmp_path,
                     "session",
                     state,
-                    tmp_path / "owner.json",
                 )
             assert "startup diagnostic" in str(error.value)
 

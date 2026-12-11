@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 
 from hiraku.studio.api import StudioSettings, create_app
@@ -20,6 +21,7 @@ from hiraku.studio.routes.sessions import (
     answer_elicitation,
     create_agent_session,
     decide_permission,
+    delete_agent_session,
     get_agent_session,
     list_agent_sessions,
     prompt_session,
@@ -57,6 +59,27 @@ def test_openapi_has_unified_sessions_and_sse(tmp_path) -> None:
         "/api/v1/projects/{project_id}/sessions/{session_id}/events/stream",
     ):
         assert "text/event-stream" in paths[path]["get"]["responses"]["200"]["content"]
+
+
+def test_api_rejects_nonlocal_hosts_and_cross_origin_mutations(tmp_path) -> None:
+    app, _, _ = _app(tmp_path)
+    client = TestClient(app)
+
+    host_response = client.get("/api/v1/projects", headers={"host": "attacker.test"})
+    origin_response = client.post(
+        "/api/v1/projects",
+        headers={"origin": "https://attacker.test"},
+        json={"path": str(tmp_path)},
+    )
+    port_response = client.post(
+        "/api/v1/projects",
+        headers={"origin": "http://testserver:5173"},
+        json={"path": str(tmp_path)},
+    )
+
+    assert host_response.status_code == 400
+    assert origin_response.status_code == 403
+    assert port_response.status_code == 403
 
 
 def test_empty_sessions_are_the_persistent_resource(tmp_path, monkeypatch) -> None:
@@ -141,13 +164,14 @@ def test_fresh_sqlite_app_starts_and_retries_with_history(
     request = SimpleNamespace(app=app)
     with app.state.sessions() as db:
         result = retry_agent_session(project_id, session_id, request, db)
-    assert result.id in submitted
+    retry_id = result["id"]
+    assert retry_id in submitted
     with app.state.sessions() as db:
-        retried = db.get(AgentSession, result.id)
+        retried = db.get(AgentSession, retry_id)
         history = list(
             db.scalars(
                 select(Message)
-                .where(Message.session_id == result.id)
+                .where(Message.session_id == retry_id)
                 .order_by(Message.created_at, Message.id)
             )
         )
@@ -178,6 +202,94 @@ def test_jobs_have_no_agent_session_dependency(tmp_path) -> None:
     with app.state.sessions() as db:
         job = db.get(JobRow, "independent-job")
     assert job is not None and job.session_id is None and job.state == "QUEUED"
+
+
+def test_deleting_active_chat_stops_and_removes_its_session_tree(tmp_path) -> None:
+    app, project_id, session_id = _app(tmp_path)
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()
+    marker = worktree / "result.txt"
+    marker.write_text("preserve worktree files")
+    with app.state.sessions() as db:
+        root = db.get(AgentSession, session_id)
+        root.worktree_path = str(worktree)
+        child = AgentSession(
+            id="delegated-session",
+            project_id=project_id,
+            parent_session_id=session_id,
+            agent="opencode",
+            status="active",
+        )
+        db.add(child)
+        db.add_all(
+            [
+                Message(
+                    id="root-message",
+                    session_id=session_id,
+                    role="user",
+                    content="Research this",
+                ),
+                Message(
+                    id="child-message",
+                    session_id=child.id,
+                    role="assistant",
+                    content="Delegated result",
+                ),
+                SessionEvent(
+                    session_id=session_id,
+                    source="agent",
+                    kind="completed",
+                    payload={},
+                ),
+                JobRow(
+                    id="attached-job",
+                    project_id=project_id,
+                    session_id=session_id,
+                    state="COMPLETED",
+                    executor="local-detached",
+                    payload={"command": ["python", "train.py"]},
+                ),
+            ]
+        )
+        db.commit()
+
+    with app.state.sessions() as db:
+        response = delete_agent_session(project_id, session_id, db)
+        assert response.status_code == 202
+        assert db.get(AgentSession, session_id).status == "cancel_requested"
+        assert db.get(AgentSession, "delegated-session").status == "cancel_requested"
+        response = delete_agent_session(project_id, session_id, db)
+        assert response.status_code == 202
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(SessionEvent)
+                .where(SessionEvent.kind == "cancel")
+            )
+            == 2
+        )
+
+    with app.state.sessions() as db:
+        db.get(AgentSession, session_id).status = "cancelled"
+        db.get(AgentSession, "delegated-session").status = "cancelled"
+        db.commit()
+    with app.state.sessions() as db:
+        response = delete_agent_session(project_id, session_id, db)
+        assert response.status_code == 204
+
+    with app.state.sessions() as db:
+        assert db.get(AgentSession, session_id) is None
+        assert db.get(AgentSession, "delegated-session") is None
+        assert db.get(JobRow, "attached-job").session_id is None
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(Message.session_id.in_([session_id, "delegated-session"]))
+            )
+            == 0
+        )
+    assert marker.read_text() == "preserve worktree files"
 
 
 def test_prompt_delivery_is_idempotent_and_persisted(tmp_path) -> None:

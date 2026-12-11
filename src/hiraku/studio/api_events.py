@@ -7,13 +7,14 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from .database import AgentSession, ProjectEvent, SessionEvent
+from .database import AgentSession, ProjectEvent, SessionCommand, SessionEvent
 
 
 def add_project_event(
@@ -70,6 +71,15 @@ def add_session_event(
         delivery_id=delivery_id,
     )
     db.add(event)
+    if source == "user":
+        db.add(
+            SessionCommand(
+                session_id=session_id,
+                kind=kind,
+                payload=payload,
+                delivery_id=delivery_id or uuid4().hex,
+            )
+        )
     return event
 
 

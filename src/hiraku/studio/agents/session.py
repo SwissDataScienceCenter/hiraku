@@ -57,16 +57,11 @@ def _run_agent_session(store, root: Path, task: dict) -> None:
         )
         return
     try:
-        directory = _session_directory(root, session_id)
-        state_path = directory / "owner.json"
-        state = json.loads(state_path.read_text()) if state_path.exists() else None
+        state = store.runtime_state(session_id)
         if state and (
-            state.get("inflight_event_ids")
-            or state.get("pending_permissions")
-            or state.get("pending_elicitations")
+            state.get("inflight_command_id")
+            or any((state.get("pending_interactions") or {}).values())
         ):
-            state["status"] = "interrupted"
-            _write_session_state(state_path, state)
             store.status(
                 session_id,
                 "interrupted",
@@ -76,26 +71,23 @@ def _run_agent_session(store, root: Path, task: dict) -> None:
             return
         worktree = (
             Path(state["worktree_path"])
-            if state
-            else _session_worktree(root, session_id)
+            if state.get("worktree_path")
+            else (_session_worktree(root, session_id))
         )
-        state = state or {
-            "session_id": session_id,
-            "agent": task["agent"],
-            "worktree_path": str(worktree),
-            "status": "starting",
-            "inbox_after": 0,
-        }
-        _write_session_state(state_path, state)
-        asyncio.run(_run_acp(store, command, worktree, session_id, state, state_path))
+        state.update(
+            session_id=session_id,
+            agent=task["agent"],
+            worktree_path=str(worktree),
+            status="starting",
+        )
+        store.update_runtime(session_id, state)
+        asyncio.run(_run_acp(store, command, worktree, session_id, state))
     except Exception as exc:
-        state_path = _session_directory(root, session_id) / "owner.json"
-        if state_path.is_file():
-            with contextlib.suppress(OSError, ValueError):
-                state = json.loads(state_path.read_text(encoding="utf-8"))
+        with contextlib.suppress(ValueError):
+            state = store.runtime_state(session_id)
         if state and state.get("native_session_id"):
             state["status"] = "interrupted"
-            _write_session_state(state_path, state)
+            store.update_runtime(session_id, state)
             status = "interrupted"
         else:
             status = "failed"
@@ -115,19 +107,12 @@ def _run_agent_session(store, root: Path, task: dict) -> None:
         logger.exception("ACP session %s failed", session_id)
 
 
-def _write_session_state(path: Path, state: dict) -> None:
-    from ...io import atomic_write
-
-    atomic_write(path, json.dumps(state))
-
-
 async def _run_acp(
     store,
     command: list[str],
     worktree: Path,
     studio_session_id: str,
     state: dict,
-    state_path: Path,
 ) -> None:
     from acp import PROTOCOL_VERSION
     from acp.schema import (
@@ -148,10 +133,11 @@ async def _run_acp(
     pending: dict[str, asyncio.Future[dict]] = {}
     pending_elicitations: dict[str, asyncio.Future[dict]] = {}
     update_lock = asyncio.Lock()
-    active_reply: list[str] = []
+    active_reply: list[tuple[str | None, str]] = []
     root_session_id: str | None = None
     active_prompt_id: str | None = None
     session_config_options = []
+    session_options_supported = False
 
     async def emit(kind: str, payload: dict, delivery_id: str | None = None) -> None:
         await asyncio.to_thread(
@@ -162,11 +148,17 @@ async def _run_acp(
         if getattr(update, "session_update", None) == "agent_message_chunk":
             content = getattr(update, "content", None)
             if session_id == root_session_id:
-                active_reply.append(getattr(content, "text", ""))
+                message_id = getattr(update, "message_id", None)
+                text = getattr(content, "text", "")
+                if active_reply and active_reply[-1][0] == message_id:
+                    active_reply[-1] = (message_id, active_reply[-1][1] + text)
+                else:
+                    active_reply.append((message_id, text))
         nonlocal session_config_options
         if (
             session_id == root_session_id
             and getattr(update, "session_update", None) == "config_option_update"
+            and session_options_supported
         ):
             session_config_options = update.config_options or []
         payload = update.model_dump(mode="json", by_alias=True)
@@ -185,7 +177,7 @@ async def _run_acp(
         future: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         pending[permission_id] = future
         state.setdefault("pending_permissions", []).append(permission_id)
-        _write_session_state(state_path, state)
+        store.update_runtime(studio_session_id, state)
         await emit(
             "permission_request",
             {
@@ -212,7 +204,7 @@ async def _run_acp(
         finally:
             pending.pop(permission_id, None)
             state["pending_permissions"].remove(permission_id)
-            _write_session_state(state_path, state)
+            store.update_runtime(studio_session_id, state)
 
     async def on_auth_status(state: str, **kwargs) -> None:
         await emit("auth_status", {"state": state}, str(uuid4()))
@@ -231,7 +223,7 @@ async def _run_acp(
         future: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         pending_elicitations[elicitation_id] = future
         state.setdefault("pending_elicitations", []).append(elicitation_id)
-        _write_session_state(state_path, state)
+        store.update_runtime(studio_session_id, state)
         await emit(
             "elicitation_request",
             {
@@ -247,7 +239,7 @@ async def _run_acp(
         finally:
             pending_elicitations.pop(elicitation_id, None)
             state["pending_elicitations"].remove(elicitation_id)
-            _write_session_state(state_path, state)
+            store.update_runtime(studio_session_id, state)
         if response["action"] == "cancel":
             return CancelElicitationResponse()
         if response["action"] == "decline":
@@ -295,6 +287,10 @@ async def _run_acp(
                     ),
                 )
                 capabilities = initialized.agent_capabilities
+                session_options_supported = bool(
+                    capabilities.session_capabilities
+                    and capabilities.session_capabilities.options
+                )
                 if state.get("native_session_id"):
                     if not capabilities.load_session:
                         raise RuntimeError(
@@ -319,7 +315,7 @@ async def _run_acp(
             getattr(response, "config_options", None) or session_config_options
         )
         state.update(status="active", native_session_id=native_id)
-        _write_session_state(state_path, state)
+        store.update_runtime(studio_session_id, state)
         await emit(
             "session_config_options",
             {
@@ -327,7 +323,9 @@ async def _run_acp(
                 "options": [
                     option.model_dump(mode="json", by_alias=True)
                     for option in session_config_options
-                ],
+                ]
+                if session_options_supported
+                else [],
             },
         )
         await asyncio.to_thread(
@@ -357,6 +355,7 @@ async def _run_acp(
         ) -> None:
             nonlocal active_prompt_id
             delivery_id = client_id or f"event:{event_id}"
+            command_status = "failed"
             prompt_capabilities = capabilities.prompt_capabilities
             supports_images = bool(prompt_capabilities and prompt_capabilities.image)
             supports_embedded = bool(
@@ -412,6 +411,7 @@ async def _run_acp(
                                 f"assistant:{delivery_id}",
                             )
                 else:
+                    command_status = "completed"
                     kind = "prompt_complete"
                     payload = {
                         "stop_reason": response.stop_reason,
@@ -421,7 +421,7 @@ async def _run_acp(
                         await asyncio.to_thread(
                             store.message,
                             studio_session_id,
-                            "".join(active_reply),
+                            "\n\n".join(text for _, text in active_reply),
                             f"assistant:{delivery_id}",
                         )
                 finally:
@@ -432,11 +432,23 @@ async def _run_acp(
                     f"completion:{delivery_id}",
                 )
                 state["inflight_event_ids"].remove(event_id)
-                _write_session_state(state_path, state)
+                store.update_runtime(studio_session_id, state)
+                await asyncio.to_thread(
+                    store.finish_command,
+                    event_id,
+                    "cancelled" if cancelled else command_status,
+                )
 
         async def configure(payload: dict, event_id: int) -> None:
             nonlocal session_config_options
+            command_status = "failed"
             try:
+                if not session_options_supported:
+                    logger.debug(
+                        "Ignoring config option for ACP agent without session options"
+                    )
+                    command_status = "cancelled"
+                    return
                 selected = next(
                     (
                         option
@@ -493,9 +505,15 @@ async def _run_acp(
                         ]
                     },
                 )
+                command_status = "completed"
             finally:
                 state["inflight_event_ids"].remove(event_id)
-                _write_session_state(state_path, state)
+                store.update_runtime(studio_session_id, state)
+                await asyncio.to_thread(
+                    store.finish_command,
+                    event_id,
+                    "cancelled" if cancelled else command_status,
+                )
 
         async def cancel_native(target: str) -> None:
             async with asyncio.timeout(_ACP_CONTROL_TIMEOUT):
@@ -508,11 +526,14 @@ async def _run_acp(
                 events = await asyncio.to_thread(store.inbox, studio_session_id, after)
                 for event in events:
                     event_id = event["id"]
+                    if not await asyncio.to_thread(store.claim_command, event_id):
+                        continue
                     payload = event["payload"]
                     kind = event["kind"]
                     if kind in {"prompt", "config_option"}:
                         state.setdefault("inflight_event_ids", []).append(event_id)
-                        _write_session_state(state_path, state)
+                        state["inflight_command_id"] = str(event_id)
+                        store.update_runtime(studio_session_id, state)
                         if kind == "prompt":
                             schedule(
                                 run_prompt(
@@ -544,9 +565,14 @@ async def _run_acp(
                             future.set_result(payload)
                     else:
                         logger.warning("Unknown ACP inbox operation: %s", kind)
+                    if kind not in {"prompt", "config_option"}:
+                        await asyncio.to_thread(
+                            store.finish_command, event_id, "completed"
+                        )
                     after = event_id
                     state["inbox_after"] = after
-                    _write_session_state(state_path, state)
+                    state["inflight_command_id"] = None
+                    store.update_runtime(studio_session_id, state)
                 if cancelled:
                     break
                 await asyncio.sleep(0.2)
@@ -583,7 +609,7 @@ async def _run_acp(
         state.pop("inflight_event_ids", None)
         state.pop("pending_permissions", None)
         state.pop("pending_elicitations", None)
-        _write_session_state(state_path, state)
+        store.update_runtime(studio_session_id, state)
         await asyncio.to_thread(
             store.status,
             studio_session_id,
@@ -625,17 +651,17 @@ def _keeper_main() -> None:
     directory.mkdir(parents=True, exist_ok=True)
     try:
         with FileLock(str(directory / "keeper.lock"), timeout=0):
-            state_path = directory / "owner.json"
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
+            store.keeper(session_id, os.getpid())
             task = {
                 "id": session_id,
-                "agent": state.get("agent") or os.environ["HIRAKU_STUDIO_AGENT"],
+                "agent": os.environ["HIRAKU_STUDIO_AGENT"],
                 "command": json.loads(os.environ["HIRAKU_STUDIO_AGENT_COMMAND"]),
             }
             _run_agent_session(store, root, task)
     except Timeout:
         logger.info("Keeper already running for %s", session_id)
     finally:
+        store.keeper(session_id, None)
         engine.dispose()
 
 

@@ -1,25 +1,36 @@
 import type { FormEvent, ReactNode } from 'react'
-import { Check, CircleStop, ChevronDown, Download, Ellipsis, FileJson, FileText, FolderTree, FlaskConical, Image, Package, PanelRight, PanelRightClose, Pencil, Table2, TerminalSquare, Bot, X } from 'lucide-react'
+import { Bot, Check, CircleStop, ChevronDown, Copy, Download, ExternalLink, FileJson, FileText, FolderOpen, FolderTree, FlaskConical, Image, Package, Pencil, Search, Table2, TerminalSquare, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Group, Panel, Separator as ResizeHandle } from 'react-resizable-panels'
 import SessionStatus from '@/components/SessionStatus'
 import { agentName } from '@/lib/agent-name'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { FileTree, type FileTreeNode } from '../../@/components/assistant-ui/elements/file-tree'
 import { CodeDiff, type DiffLine } from '../../@/components/assistant-ui/elements/code-diff'
+import { SyntaxHighlighter } from '../../@/components/assistant-ui/elements/shiki-highlighter'
 import type { Session, SessionArtifact } from '@/types/studio'
 import MarkdownContent from '@/components/MarkdownContent'
 import SessionInspectorContext from './SessionInspectorContext'
 import './ChatSessionPage.css'
 
 type InspectorTab = 'files' | 'artifacts' | 'experiments' | 'terminal' | 'agents'
+const inspectorSections = [
+  ['files', 'Files', FolderTree],
+  ['artifacts', 'Artifacts', Package],
+  ['experiments', 'Experiments', FlaskConical],
+  ['terminal', 'Terminal', TerminalSquare],
+] as const
 
 function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId: string; sessionId: string; worktree: string; tab: Exclude<InspectorTab, 'agents'> }) {
   const [artifacts, setArtifacts] = useState<SessionArtifact[]>([])
   const [files, setFiles] = useState<{ name: string; path: string; is_dir: boolean }[]>([])
   const [directory, setDirectory] = useState('.')
-  const [filePreview, setFilePreview] = useState<{ path: string; content: string | null } | null>(null)
+  const [fileQuery, setFileQuery] = useState('')
+  const [artifactQuery, setArtifactQuery] = useState('')
+  const [filePreviews, setFilePreviews] = useState<{ path: string; content: string | null }[]>([])
+  const [activeFilePath, setActiveFilePath] = useState('')
+  const [showingFile, setShowingFile] = useState(false)
   const [changedFiles, setChangedFiles] = useState<{ path: string }[]>([])
   const [selectedDiffPath, setSelectedDiffPath] = useState('')
   const [diff, setDiff] = useState<{ path: string; additions: number; deletions: number; lines: DiffLine[]; binary?: boolean } | null>(null)
@@ -30,6 +41,7 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
   const [preview, setPreview] = useState<string | string[][] | null>(null)
   const [previewTruncated, setPreviewTruncated] = useState(false)
   const [error, setError] = useState('')
+  const [fileActionError, setFileActionError] = useState('')
   const [loading, setLoading] = useState(false)
   const base = `/api/v1/projects/${projectId}/sessions/${sessionId}`
 
@@ -76,25 +88,50 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
   async function openFile(path: string) {
     setSelectedDiffPath('')
     setDiff(null)
-    const artifact = artifacts.find((item) => item.path === path)
-    if (artifact) { await openArtifact(artifact); return }
+    setActiveFilePath(path)
+    setShowingFile(true)
+    if (filePreviews.some((item) => item.path === path)) return
     setSelected(null)
-    setFilePreview({ path, content: null })
+    setFilePreviews((current) => [...current, { path, content: null }])
     try {
       const response = await fetch(`${base}/file?path=${encodeURIComponent(path)}`, { credentials: 'include' })
       if (!response.ok) throw new Error(`Could not preview file (${response.status})`)
-      setFilePreview({ path, content: await response.text() })
+      const content = await response.text()
+      setFilePreviews((current) => current.map((item) => item.path === path ? { ...item, content } : item))
     } catch (problem) {
-      setFilePreview({
-        path,
-        content: problem instanceof Error ? problem.message : 'Could not preview file',
+      const content = problem instanceof Error ? problem.message : 'Could not preview file'
+      setFilePreviews((current) => current.map((item) => item.path === path ? { ...item, content } : item))
+    }
+  }
+
+  function closeFileTab(path: string) {
+    const index = filePreviews.findIndex((item) => item.path === path)
+    const remaining = filePreviews.filter((item) => item.path !== path)
+    setFilePreviews(remaining)
+    if (activeFilePath === path) {
+      setActiveFilePath(remaining[Math.max(0, index - 1)]?.path ?? '')
+      setShowingFile(remaining.length > 0)
+    }
+  }
+
+  async function runDesktopAction(action: 'open-in-editor' | 'reveal-in-files', path: string) {
+    setFileActionError('')
+    try {
+      const response = await fetch(`${base}/${action}?path=${encodeURIComponent(path)}`, {
+        method: 'POST',
+        credentials: 'include',
       })
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null) as { detail?: string } | null
+        throw new Error(detail?.detail ?? `Could not ${action === 'open-in-editor' ? 'open the editor' : 'reveal the file'} (${response.status})`)
+      }
+    } catch (problem) {
+      setFileActionError(problem instanceof Error ? problem.message : 'Could not open the desktop app')
     }
   }
 
   async function openDiff(path: string) {
     setSelected(null)
-    setFilePreview(null)
     setSelectedDiffPath(path)
     setDiff(null)
     setDiffError('')
@@ -136,37 +173,71 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
 
   const artifactUrl = selected && `${base}/artifact?path=${encodeURIComponent(selected.path)}`
   const downloadUrl = selected && `${artifactUrl}&download=true`
+  const visibleFiles = files.filter((file) => `${file.name} ${file.path}`.toLowerCase().includes(fileQuery.trim().toLowerCase()))
+  const visibleArtifacts = artifacts.filter((item) => `${item.name} ${item.path} ${item.kind}`.toLowerCase().includes(artifactQuery.trim().toLowerCase()))
+  const directoryParts = directory === '.' ? [] : directory.split('/')
+  const activeFile = filePreviews.find((item) => item.path === activeFilePath)
+  const fileLanguage = (path: string) => ({ py: 'python', pyw: 'python', js: 'javascript', jsx: 'jsx', ts: 'typescript', tsx: 'tsx', json: 'json', toml: 'toml', yml: 'yaml', yaml: 'yaml', md: 'markdown', sh: 'bash', html: 'html', css: 'css', sql: 'sql' } as Record<string, string>)[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'text'
+  const worktreeName = worktree.split('/').at(-1) || worktree
+  const readableWorktreeName = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(worktreeName) ? 'Session worktree' : worktreeName
   return <aside className="worktree-panel" aria-label="Worktree files and artifacts">
-    <header><div><p className="eyebrow">THIS WORKTREE</p><strong title={worktree}>{worktree.split('/').at(-1) || worktree}</strong></div><span title={worktree}>{worktree}</span></header>
+    <header><div><p className="eyebrow">THIS WORKTREE</p><strong title={worktree}>{readableWorktreeName}</strong></div><span title={worktree}>{worktree}</span></header>
     {tab === 'files' && <>
-      <div className="worktree-file-browser">
-        {directory !== '.' && <Button variant="ghost" size="sm" onClick={() => { setDirectory(directory.split('/').slice(0, -1).join('/') || '.'); setFilePreview(null); setSelected(null); setSelectedDiffPath('') }}>← Parent folder</Button>}
+      {!showingFile && <div className="worktree-file-browser">
+        <nav className="worktree-breadcrumbs" aria-label="File path">
+          <button type="button" aria-current={directory === '.' ? 'location' : undefined} onClick={() => { setDirectory('.'); setSelected(null); setSelectedDiffPath('') }}>Workspace</button>
+          {directoryParts.map((part, index) => <span key={`${part}-${index}`}>
+            <ChevronDown size={12} aria-hidden="true" />
+            <button type="button" aria-current={index === directoryParts.length - 1 ? 'location' : undefined} onClick={() => { setDirectory(directoryParts.slice(0, index + 1).join('/')); setSelected(null); setSelectedDiffPath('') }}>{part}</button>
+          </span>)}
+        </nav>
+        <label className="worktree-search"><Search size={14} aria-hidden="true" /><Input type="search" aria-label="Search files" placeholder="Search this folder" value={fileQuery} onChange={(event) => setFileQuery(event.target.value)} /></label>
         <FileTree
           label={directory === '.' ? 'Files' : directory}
-          nodes={files.map((file): FileTreeNode => ({ path: file.path, name: file.name, depth: 0, kind: file.is_dir ? 'folder' : 'file' }))}
-          visibleCount={files.length}
+          nodes={visibleFiles.map((file): FileTreeNode => ({ path: file.path, name: file.name, depth: 0, kind: file.is_dir ? 'folder' : 'file' }))}
+          visibleCount={visibleFiles.length}
           totalAdditions={0}
           totalDeletions={0}
           showChanges={false}
-          onNodeSelect={(node) => node.kind === 'folder' ? (setDirectory(node.path), setFilePreview(null), setSelected(null), setSelectedDiffPath('')) : void openFile(node.path)}
+          selectedPath={activeFilePath}
+          onNodeSelect={(node) => node.kind === 'folder' ? (setDirectory(node.path), setSelected(null), setSelectedDiffPath('')) : void openFile(node.path)}
         />
         {!files.length && <small className="worktree-artifact-empty">{treeError || 'This folder is empty.'}</small>}
-      </div>
-      {filePreview && <section className="worktree-file-preview"><strong>{filePreview.path}</strong><pre>{filePreview.content ?? 'Loading…'}</pre></section>}
+        {!!files.length && !visibleFiles.length && <small className="worktree-artifact-empty">No files match “{fileQuery}”.</small>}
+      </div>}
+      {filePreviews.length > 0 && <div className="worktree-file-tabs" role="tablist" aria-label="Open files">
+        {filePreviews.map((file) => <div className="worktree-file-tab" key={file.path} role="group" aria-label={`Open file ${file.path}`}>
+          <button type="button" role="tab" aria-selected={activeFilePath === file.path} title={file.path} onClick={() => { setActiveFilePath(file.path); setShowingFile(true) }}><FileText size={13} /><span>{file.path.split('/').at(-1)}</span></button>
+          <button type="button" className="worktree-file-tab-close" aria-label={`Close ${file.path}`} title={`Close ${file.path}`} onClick={() => closeFileTab(file.path)}><X size={12} /></button>
+        </div>)}
+      </div>}
+      {activeFile && <section className="worktree-file-preview" aria-label={`Preview ${activeFile.path}`}>
+        <header><strong title={activeFile.path}>{activeFile.path}</strong><span>
+          <button type="button" className="worktree-download" aria-label="Copy file path" title="Copy path" onClick={() => { void navigator.clipboard?.writeText(activeFile.path) }}><Copy size={14} /></button>
+          <button type="button" className="worktree-download" aria-label="Open in default text editor" title="Open in default text editor" onClick={() => void runDesktopAction('open-in-editor', activeFile.path)}><ExternalLink size={14} /></button>
+          <button type="button" className="worktree-download" aria-label="Reveal in file manager" title="Reveal in file manager" onClick={() => void runDesktopAction('reveal-in-files', activeFile.path)}><FolderOpen size={14} /></button>
+        </span></header>
+        {fileActionError && <p className="form-error" role="alert">{fileActionError}</p>}
+        {activeFile.content === null ? <p className="muted-copy">Loading file…</p> : <SyntaxHighlighter code={activeFile.content} language={fileLanguage(activeFile.path)} className="worktree-code-editor" />}
+      </section>}
+      {!showingFile && <>
       <div className="worktree-artifact-heading">Changes <span>{changedFiles.length}</span></div>
-      {changedFiles.length ? <div className="worktree-artifact-list">{changedFiles.map(({ path }) => <button key={path} className="worktree-artifact" type="button" aria-pressed={selectedDiffPath === path} title={`View changes in ${path}`} onClick={() => void openDiff(path)}><FileText size={15} /><span><strong>{path.split('/').at(-1)}</strong><small>{path}</small></span></button>)}</div> : <p className="worktree-artifact-empty">No changes in this worktree yet.</p>}
+      {changedFiles.length ? <div className="worktree-artifact-list worktree-changes-list">{changedFiles.map(({ path }) => <button key={path} className="worktree-artifact" type="button" aria-pressed={selectedDiffPath === path} title={`View changes in ${path}`} onClick={() => void openDiff(path)}><FileText size={15} /><span><strong>{path.split('/').at(-1)}</strong><small>{path}</small></span></button>)}</div> : <p className="worktree-artifact-empty">No changes in this worktree yet.</p>}
       {selectedDiffPath && <section className="worktree-preview" aria-label={`Changes in ${selectedDiffPath}`}>
         {diffLoading ? <p className="muted-copy">Loading diff…</p> : diffError ? <p className="form-error" role="alert">{diffError}</p> : diff?.binary ? <p className="muted-copy">Binary file changes are not shown.</p> : diff && <CodeDiff filename={diff.path} additions={diff.additions} deletions={diff.deletions} lines={diff.lines} cycle={0} className="max-w-none" />}
       </section>}
+      </>}
     </>}
     {tab === 'artifacts' && <>
-      <div className="worktree-artifact-heading">Run outputs <span>{artifacts.length}</span></div>
-      {artifacts.length ? <div className="worktree-artifact-list">{artifacts.map((item) => {
+      <div className="worktree-artifact-heading">Run outputs <span>{visibleArtifacts.length} / {artifacts.length}</span></div>
+      <label className="worktree-search"><Search size={14} aria-hidden="true" /><Input type="search" aria-label="Search artifacts" placeholder="Search outputs" value={artifactQuery} onChange={(event) => setArtifactQuery(event.target.value)} /></label>
+      {visibleArtifacts.length ? <div className="worktree-artifact-list">{visibleArtifacts.map((item) => {
       const Icon = item.kind === 'image' ? Image : item.kind === 'table' ? Table2 : item.kind === 'data' ? FileJson : FileText
       return <button key={item.path} className="worktree-artifact" type="button" aria-pressed={selected?.path === item.path} title={item.path} onClick={() => void openArtifact(item)}><Icon size={15} /><span><strong>{item.name}</strong><small>{item.path}</small></span></button>
-      })}</div> : <p className="worktree-artifact-empty">{error || 'Generated charts and data files will appear here.'}</p>}
+      })}</div> : <p className="worktree-artifact-empty">{error || (artifacts.length ? 'No outputs match your search.' : 'Generated charts and data files will appear here.')}</p>}
       {selected && <section className="worktree-preview" aria-label={`Preview ${selected.name}`}>
-      <header><strong>{selected.name}</strong><span><a className="worktree-download" href={downloadUrl ?? undefined} download={selected.name} aria-label={`Download ${selected.name}`} title="Download artifact"><Download size={14} /></a><Button variant="ghost" size="icon" aria-label="Close artifact preview" onClick={() => { setSelected(null); setPreview(null) }}><X size={14} /></Button></span></header>
+      <header><strong title={selected.path}>{selected.name}</strong><span><a className="worktree-download" href={downloadUrl ?? undefined} download={selected.name} aria-label={`Download ${selected.name}`} title="Download artifact"><Download size={14} /></a><Button variant="ghost" size="icon" aria-label="Close artifact preview" onClick={() => { setSelected(null); setPreview(null) }}><X size={14} /></Button></span></header>
+      <div className="worktree-preview-meta"><code>{selected.path}</code><span>{selected.kind}</span><span>{selected.size < 1024 ? `${selected.size} B` : `${(selected.size / 1024).toFixed(1)} KB`}</span></div>
       {error ? <p className="form-error" role="alert">{error}</p> : loading ? <p className="muted-copy">Loading preview…</p> : selected.kind === 'image' && artifactUrl ? <img src={artifactUrl} alt={selected.name} /> : selected.kind === 'table' && Array.isArray(preview) ? <><div className="worktree-table-wrap"><table><tbody>{preview.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => rowIndex === 0 ? <th key={cellIndex}>{cell}</th> : <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>{previewTruncated && <small className="muted-copy">Showing the first 100 rows.</small>}</> : selected.kind === 'document' && typeof preview === 'string' ? <div className="worktree-markdown"><MarkdownContent>{preview}</MarkdownContent></div> : typeof preview === 'string' ? <pre>{preview}</pre> : null}
       </section>}
     </>}
@@ -175,7 +246,7 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
   </aside>
 }
 
-export default function ChatSessionPage({ title, description, status, runner, worktree, primarySession, delegatedAgents = [], selectedAgent, selectedAgentRunner, selectedAgentWorktree, selectedAgentContent, onCloseAgent, onBack, onOpenAgent, onStopAgent, onRetry, onRename, onDelete, children }: {
+export default function ChatSessionPage({ title, description, status, runner, worktree, primarySession, delegatedAgents = [], selectedAgent, selectedAgentRunner, selectedAgentWorktree, selectedAgentContent, onCloseAgent, onOpenAgent, onStopAgent, onRetry, onRename, children }: {
   title: string
   description: string
   status: string
@@ -188,17 +259,17 @@ export default function ChatSessionPage({ title, description, status, runner, wo
   selectedAgentWorktree?: string | null
   selectedAgentContent?: ReactNode
   onCloseAgent?: () => void
-  onBack: () => void
   onOpenAgent?: (session: Session) => void
   onStopAgent?: (session: Session) => Promise<void>
   onRetry?: () => Promise<void>
   onRename?: (title: string) => Promise<void>
-  onDelete?: () => ReactNode
   children: ReactNode
 }) {
   const [actionError, setActionError] = useState('')
-  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [inspectorOpen, setInspectorOpen] = useState(Boolean(selectedAgent))
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(selectedAgent ? 'agents' : 'files')
+  const [inspectorTabs, setInspectorTabs] = useState<InspectorTab[]>(selectedAgent ? ['agents'] : [])
+  const [inspectorWidth, setInspectorWidth] = useState(36)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(title)
   const [savingTitle, setSavingTitle] = useState(false)
@@ -226,11 +297,23 @@ export default function ChatSessionPage({ title, description, status, runner, wo
   }
   const runningAgents = delegatedAgents.filter((agent) => ['queued', 'starting', 'active'].includes(agent.status)).length
   const stoppingAgents = delegatedAgents.filter((agent) => agent.status === 'cancel_requested').length
-  const rawBranch = worktree?.split('/').filter(Boolean).at(-1)
-  const branch = rawBranch && !/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(rawBranch) ? rawBranch : 'Session worktree'
-  const runtime = agentName(primarySession.agent)
+  function openInspectorTab(tab: InspectorTab) {
+    setInspectorTabs((current) => current.includes(tab) ? current : [...current, tab])
+    setInspectorTab(tab)
+    setInspectorOpen(true)
+  }
+  function closeInspectorTab(tab: InspectorTab) {
+    const index = inspectorTabs.indexOf(tab)
+    const remaining = inspectorTabs.filter((item) => item !== tab)
+    setInspectorTabs(remaining)
+    if (inspectorTab === tab) {
+      const nextTab = remaining[Math.max(0, index - 1)]
+      if (nextTab) setInspectorTab(nextTab)
+      else setInspectorOpen(false)
+    }
+  }
 
-  return <section className="chat-session-page">
+  return <section className="chat-session-page" aria-description={description || undefined}>
     <header className="session-toolbar">
       <div className="session-toolbar-title">
         {editingTitle ? <form className="session-title-form" onSubmit={(event) => void saveTitle(event)}>
@@ -238,37 +321,44 @@ export default function ChatSessionPage({ title, description, status, runner, wo
           <Button variant="ghost" size="icon" aria-label="Save session name" title="Save" disabled={!titleDraft.trim() || savingTitle} type="submit"><Check size={15} /></Button>
           <Button variant="ghost" size="icon" aria-label="Cancel rename" title="Cancel" disabled={savingTitle} type="button" onClick={() => { setTitleDraft(title); setEditingTitle(false) }}><X size={15} /></Button>
         </form> : <div className="session-toolbar-name"><h1 title={title}>{title}</h1>{onRename && <Button variant="ghost" size="icon" aria-label="Rename session" title="Rename session" onClick={() => { setTitleDraft(title); setEditingTitle(true) }}><Pencil size={14} /></Button>}</div>}
-        <div className="session-toolbar-meta"><span>{runtime}</span><span>{runner}</span><SessionStatus status={status} waitingForInput={primarySession.waiting_for_input} /><span title={worktree ?? 'No worktree'}>{branch}</span></div>
       </div>
       <div className="session-toolbar-actions">
-        {['queued', 'starting', 'active'].includes(status) && <Button variant="outline" size="sm" className="terminate-session" onClick={() => void stopAgent(primarySession)}><CircleStop size={14} /> Stop session</Button>}
+        <nav className="session-workspace-actions" aria-label="Open workspace tools">
+          {inspectorSections.map(([tab, label, Icon]) => <Button key={tab} variant="ghost" size="icon" aria-label={`Open ${label} tab`} title={label} aria-pressed={inspectorOpen && inspectorTab === tab} onClick={() => openInspectorTab(tab)}>
+            <Icon size={16} />
+          </Button>)}
+        </nav>
         {status === 'interrupted' && onRetry && <Button variant="outline" size="sm" onClick={() => void onRetry()}>Retry</Button>}
-        {onDelete?.()}
-        <Button variant="ghost" size="icon" aria-label={inspectorOpen ? 'Close workspace inspector' : 'Open workspace inspector'} aria-expanded={inspectorOpen} title={inspectorOpen ? 'Hide inspector' : 'Show inspector'} onClick={() => setInspectorOpen((open) => !open)}>{inspectorOpen ? <PanelRightClose size={16} /> : <PanelRight size={16} />}</Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Session actions" title="Session actions"><Ellipsis size={17} /></Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="session-overflow-menu">
-            <DropdownMenuLabel>Session details</DropdownMenuLabel>
-            <DropdownMenuItem disabled><span className="session-overflow-label">Worktree</span><code>{branch}</code></DropdownMenuItem>
-            <DropdownMenuItem disabled><span className="session-overflow-label">Session ID</span><code>{primarySession.id}</code></DropdownMenuItem>
-            <DropdownMenuItem disabled className="session-overflow-objective">{description}</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={onBack}>Project overview</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
       </div>
     </header>
     {actionError && <p className="form-error chat-action-error" role="alert">{actionError}</p>}
-    <div className={`chat-workspace${inspectorOpen ? ' inspector-open' : ''}`}>
-      <SessionInspectorContext.Provider value={nativeInspectorTarget}>
-        <div className="chat-primary-thread">{children}</div>
-      </SessionInspectorContext.Provider>
-      {inspectorOpen && <button className="inspector-scrim" aria-label="Close workspace inspector" onClick={() => setInspectorOpen(false)} />}
-      <aside className={`workspace-inspector${inspectorOpen ? ' open' : ''}`} aria-label="Workspace inspector" aria-hidden={!inspectorOpen} hidden={!inspectorOpen}>
-        <header className="workspace-inspector-header">
-          <strong>Workspace</strong>
-          <Button variant="ghost" size="icon" aria-label="Close workspace inspector" onClick={() => setInspectorOpen(false)}><X size={15} /></Button>
-        </header>
+    <div className="chat-workspace">
+      <Group
+        className="chat-panel-group"
+        orientation="horizontal"
+        defaultLayout={inspectorOpen ? { conversation: 100 - inspectorWidth, inspector: inspectorWidth } : { conversation: 100 }}
+        onLayoutChange={(layout) => { if (layout.inspector) setInspectorWidth(layout.inspector) }}
+      >
+        <Panel id="conversation" minSize={inspectorOpen ? '35%' : '100%'} className="chat-primary-thread">
+          <SessionInspectorContext.Provider value={nativeInspectorTarget}>{children}</SessionInspectorContext.Provider>
+        </Panel>
+        {inspectorOpen && <ResizeHandle className="workspace-resize-handle" aria-label="Resize workspace panel" />}
+        {inspectorOpen && <Panel id="inspector" minSize="22%" maxSize="65%" className="chat-inspector-panel">
+            <aside className="workspace-inspector" aria-label="Workspace panel">
+              <header className="workspace-inspector-header">
+                <nav className="workspace-open-tabs" role="tablist" aria-label="Open workspace tabs">
+                  {inspectorTabs.map((tab) => {
+                    const section = inspectorSections.find(([id]) => id === tab)
+                    const label = section?.[1] ?? 'Agents'
+                    const Icon = section?.[2] ?? Bot
+                    return <div className="workspace-open-tab" key={tab} role="group" aria-label={`${label} tab`}>
+                      <button type="button" role="tab" aria-selected={inspectorTab === tab} onClick={() => setInspectorTab(tab)}><Icon size={14} /><span>{label}</span></button>
+                      <button type="button" className="workspace-tab-close" aria-label={`Close ${label} tab`} title={`Close ${label} tab`} onClick={() => closeInspectorTab(tab)}><X size={12} /></button>
+                    </div>
+                  })}
+                </nav>
+                <Button variant="ghost" size="icon" aria-label="Close workspace panel" title="Close panel" onClick={() => setInspectorOpen(false)}><X size={15} /></Button>
+              </header>
         <div className="workspace-inspector-layout">
           <div className="workspace-inspector-content" role="tabpanel" aria-label={`${inspectorTab} panel`}>
             {inspectorTab === 'agents' ? <div className="inspector-agent-content">
@@ -279,7 +369,7 @@ export default function ChatSessionPage({ title, description, status, runner, wo
               const task = agent.objective?.replace(/\s+/g, ' ').trim() || 'Delegated research task'
               const objective = task.length > 100 ? `${task.slice(0, 97).trimEnd()}…` : task
               return <article className="delegated-agent-row" key={agent.id}>
-                <button className="delegated-agent-open" onClick={() => { setInspectorOpen(true); setInspectorTab('agents'); onOpenAgent?.(agent) }} aria-label={`Open ${objective}`}>
+                <button className="delegated-agent-open" onClick={() => { openInspectorTab('agents'); onOpenAgent?.(agent) }} aria-label={`Open ${objective}`}>
                   <span className="delegated-agent-copy"><strong>{objective}</strong><span>{agentName(agent.agent)} · {selectedAgentRunner ?? runner}</span><SessionStatus status={agent.status} waitingForInput={agent.waiting_for_input} /></span>
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
@@ -296,19 +386,10 @@ export default function ChatSessionPage({ title, description, status, runner, wo
           <div className="native-inspector-target" ref={setNativeInspectorTarget} />
             </div> : worktree ? <WorktreeArtifacts key={primarySession.id} projectId={primarySession.project_id} sessionId={primarySession.id} worktree={worktree} tab={inspectorTab} /> : <p className="inspector-empty">This session has no worktree.</p>}
           </div>
-          <nav className="workspace-inspector-nav" aria-label="Workspace sections">
-            {([
-              ['files', 'Files', FolderTree],
-              ['artifacts', 'Artifacts', Package],
-              ['experiments', 'Experiments', FlaskConical],
-              ['terminal', 'Terminal', TerminalSquare],
-              ['agents', 'Agents', Bot],
-            ] as const).map(([tab, label, Icon]) => <button key={tab} type="button" aria-current={inspectorTab === tab ? 'page' : undefined} onClick={() => setInspectorTab(tab)}>
-              <Icon size={17} aria-hidden="true" /><span>{label}</span>{tab === 'agents' && delegatedAgents.length > 0 && <small>{delegatedAgents.length}</small>}
-            </button>)}
-          </nav>
         </div>
-      </aside>
+            </aside>
+          </Panel>}
+      </Group>
     </div>
   </section>
 }

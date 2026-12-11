@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import difflib
 import os
+import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,7 +16,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from ..api_dependencies import get_db, require_project
@@ -43,8 +46,10 @@ from ..api_schemas import (
 )
 from ..database import (
     AgentSession,
+    JobRow,
     Message,
     ProjectRow,
+    SessionCommand,
     SessionEvent,
 )
 
@@ -70,6 +75,95 @@ def _session_artifact_file(root: Path, relative_path: str) -> Path | None:
     except (OSError, RuntimeError):
         return None
     return path if path.is_relative_to(root) and path.is_file() else None
+
+
+def _launch_desktop_app(arguments: list[str]) -> None:
+    options = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        subprocess.Popen(arguments, **options)
+    else:
+        subprocess.Popen(arguments, start_new_session=True, **options)
+
+
+def _launch_file_manager(path: Path) -> None:
+    if sys.platform == "darwin":
+        _launch_desktop_app(["open", "-R", str(path)])
+        return
+    if os.name == "nt":
+        _launch_desktop_app(["explorer.exe", "/select,", str(path)])
+        return
+
+    manager = ""
+    if shutil.which("xdg-mime"):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            manager = (
+                subprocess.run(
+                    ["xdg-mime", "query", "default", "inode/directory"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                .stdout.strip()
+                .lower()
+            )
+    for app, executable in (
+        ("nautilus", "nautilus"),
+        ("dolphin", "dolphin"),
+        ("caja", "caja"),
+    ):
+        if app in manager and shutil.which(executable):
+            _launch_desktop_app([executable, "--select", str(path)])
+            return
+    opener = shutil.which("xdg-open")
+    if opener:
+        _launch_desktop_app([opener, str(path.parent)])
+        return
+    raise OSError("No file manager launcher is available")
+
+
+def _launch_text_editor(path: Path) -> None:
+    if sys.platform == "darwin":
+        _launch_desktop_app(["open", "-t", str(path)])
+        return
+    if os.name == "nt":
+        os.startfile(path)  # type: ignore[attr-defined]
+        return
+
+    desktop_id = ""
+    if shutil.which("xdg-mime"):
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            desktop_id = subprocess.run(
+                ["xdg-mime", "query", "default", "text/plain"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            ).stdout.strip()
+    if desktop_id and shutil.which("gio"):
+        data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+        data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+        entries = [data_home, *(Path(item) for item in data_dirs.split(":") if item)]
+        desktop_file = next(
+            (
+                base / "applications" / desktop_id
+                for base in entries
+                if (base / "applications" / desktop_id).is_file()
+            ),
+            None,
+        )
+        if desktop_file:
+            _launch_desktop_app(["gio", "launch", str(desktop_file), path.as_uri()])
+            return
+    opener = shutil.which("xdg-open")
+    if opener:
+        _launch_desktop_app([opener, str(path)])
+        return
+    raise OSError("No text editor launcher is available")
 
 
 def _session_changed_files(root: Path) -> list[str]:
@@ -368,7 +462,11 @@ def rename_agent_session(
     return _session_response(session)
 
 
-@router.delete("/api/v1/projects/{project_id}/sessions/{session_id}", status_code=204)
+@router.delete(
+    "/api/v1/projects/{project_id}/sessions/{session_id}",
+    status_code=204,
+    responses={202: {"model": OperationResponse}},
+)
 def delete_agent_session(
     project_id: str,
     session_id: str,
@@ -378,11 +476,63 @@ def delete_agent_session(
     session = db.get(AgentSession, session_id)
     if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    if session.status in {"queued", "starting", "active", "cancel_requested"}:
-        raise HTTPException(
-            status_code=409, detail="Stop the session before deleting it"
-        )
-    db.delete(session)
+
+    project_sessions = list(
+        db.scalars(select(AgentSession).where(AgentSession.project_id == project_id))
+    )
+    children: dict[str, list[AgentSession]] = {}
+    for item in project_sessions:
+        if item.parent_session_id:
+            children.setdefault(item.parent_session_id, []).append(item)
+    sessions_to_delete = []
+    pending = [session]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if item.id in seen:
+            continue
+        seen.add(item.id)
+        sessions_to_delete.append(item)
+        pending.extend(children.get(item.id, []))
+
+    still_stopping = False
+    for item in sessions_to_delete:
+        if item.status in {"queued", "starting", "active", "running"}:
+            _lock_session_events(db, item.id)
+            db.refresh(item)
+        if item.status == "queued":
+            cancelled = db.execute(
+                update(AgentSession)
+                .where(AgentSession.id == item.id, AgentSession.status == "queued")
+                .values(status="cancelled", updated_at=datetime.now(UTC))
+            ).rowcount
+            if cancelled:
+                item.status = "cancelled"
+                _event(
+                    db,
+                    project_id,
+                    "session.updated",
+                    {"session_id": item.id, "status": "cancelled"},
+                )
+            else:
+                db.refresh(item)
+        if item.status in {"starting", "active", "running"}:
+            _session_event(db, item.id, "user", "cancel", {})
+            item.status = "cancel_requested"
+        if item.status == "cancel_requested":
+            still_stopping = True
+
+    if still_stopping:
+        db.commit()
+        return JSONResponse(status_code=202, content={"status": "stopping"})
+
+    session_ids = [item.id for item in sessions_to_delete]
+    db.execute(delete(SessionEvent).where(SessionEvent.session_id.in_(session_ids)))
+    db.execute(delete(Message).where(Message.session_id.in_(session_ids)))
+    db.execute(
+        update(JobRow).where(JobRow.session_id.in_(session_ids)).values(session_id=None)
+    )
+    db.execute(delete(AgentSession).where(AgentSession.id.in_(session_ids)))
     db.commit()
     return Response(status_code=204)
 
@@ -609,12 +759,8 @@ def get_session_file(
         raise HTTPException(status_code=404, detail="Session not found")
     root = _session_artifact_root(project.root_path, session.worktree_path)
     relative_parts = Path(path).parts
-    if (
-        root is None
-        or path not in _session_changed_files(root)
-        or any(part.lower() == "records" for part in relative_parts)
-    ):
-        raise HTTPException(status_code=404, detail="Artifact not found")
+    if root is None or any(part.lower() == "records" for part in relative_parts):
+        raise HTTPException(status_code=404, detail="File not found")
     file = _session_artifact_file(root, path)
     if file is None:
         raise HTTPException(status_code=404, detail="File not found")
@@ -629,6 +775,60 @@ def get_session_file(
         media_type="text/plain; charset=utf-8",
         headers={"X-Content-Type-Options": "nosniff"},
     )
+
+
+def _session_file_for_desktop_action(
+    project_id: str,
+    session_id: str,
+    path: str,
+    db: Session,
+) -> Path:
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    project = db.get(ProjectRow, project_id)
+    if session is None or session.project_id != project_id or project is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    root = _session_artifact_root(project.root_path, session.worktree_path)
+    if root is None or any(part.lower() == "records" for part in Path(path).parts):
+        raise HTTPException(status_code=404, detail="File not found")
+    file = _session_artifact_file(root, path)
+    if file is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return file
+
+
+@router.post("/api/v1/projects/{project_id}/sessions/{session_id}/open-in-editor")
+def open_session_file_in_editor(
+    project_id: str,
+    session_id: str,
+    path: str = Query(min_length=1, max_length=4096),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    file = _session_file_for_desktop_action(project_id, session_id, path, db)
+    try:
+        _launch_text_editor(file)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not open the text editor"
+        ) from exc
+    return {"status": "opened"}
+
+
+@router.post("/api/v1/projects/{project_id}/sessions/{session_id}/reveal-in-files")
+def reveal_session_file_in_files(
+    project_id: str,
+    session_id: str,
+    path: str = Query(min_length=1, max_length=4096),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    file = _session_file_for_desktop_action(project_id, session_id, path, db)
+    try:
+        _launch_file_manager(file)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not open the file manager"
+        ) from exc
+    return {"status": "opened"}
 
 
 @router.get(
@@ -915,6 +1115,14 @@ def cancel_session(
             .values(status="cancelled", updated_at=datetime.now(UTC))
         ).rowcount
         if cancelled:
+            db.execute(
+                update(SessionCommand)
+                .where(
+                    SessionCommand.session_id == session_id,
+                    SessionCommand.status == "pending",
+                )
+                .values(status="cancelled", updated_at=datetime.now(UTC))
+            )
             _event(
                 db,
                 project_id,

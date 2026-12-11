@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tooltip as AppTooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { chatSuggestions } from '@/lib/chat-suggestions'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
 import 'katex/dist/katex.min.css'
@@ -305,7 +306,7 @@ function sessionIndicator(session: Session) {
   return { tone: 'idle', label: session.status === 'completed' ? 'Idle' : session.status.replaceAll('_', ' ') }
 }
 
-function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }: { chats: ResearchChat[]; activeChatId: string; activeSessionId?: string; onCreate: () => void; onOpen: (chat: ResearchChat, session: Session) => void }) {
+function SidebarChats({ projectId, chats, activeChatId, activeSessionId, onCreate, onOpen, onDelete }: { projectId: string; chats: ResearchChat[]; activeChatId: string; activeSessionId?: string; onCreate: () => void; onOpen: (chat: ResearchChat, session: Session) => void; onDelete: (chat: ResearchChat) => void }) {
   const [query, setQuery] = useState('')
   const shown = useMemo(() => chats.filter((chat) =>
     `${chat.title} ${chat.objective} ${chat.sessions.map((session) => `${session.agent} ${session.objective}`).join(' ')}`
@@ -325,7 +326,7 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
     } },
   })
 
-  return <AssistantRuntimeProvider runtime={runtime}>
+  return <AssistantRuntimeProvider runtime={runtime}><TooltipProvider delayDuration={350}>
     <ThreadListPrimitive.Root className="session-nav-list" aria-label="Recent agent sessions">
       <ThreadListPrimitive.New className="session-nav-create"><Plus size={14} />New session</ThreadListPrimitive.New>
       {chats.length > 0 && <label className="session-nav-search"><Search size={13} /><Input aria-label="Search sessions" placeholder="Search sessions" value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
@@ -338,10 +339,29 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
         const state = sessionIndicator(primary)
         return <div className="session-nav-group" key={chat.id}>
           <ThreadListItemPrimitive.Root className={cn('session-nav-item', 'thread-list-item', chat.id === activeChatId && !activeSessionId && 'active')} aria-current={chat.id === activeChatId && !activeSessionId ? 'page' : undefined}>
-            <ThreadListItemPrimitive.Trigger className="session-nav-trigger" title={chat.title}>
-              <span className={`session-nav-status ${state.tone}`} title={state.label} aria-label={state.label} />
-              <ThreadListItemPrimitive.Title fallback="Untitled session" />
-            </ThreadListItemPrimitive.Trigger>
+            <AppTooltip>
+              <TooltipTrigger asChild><ThreadListItemPrimitive.Trigger className="session-nav-trigger" title={chat.title}>
+                <span className={`session-nav-status ${state.tone}`} title={state.label} aria-label={state.label} />
+                <ThreadListItemPrimitive.Title fallback="Untitled session" />
+              </ThreadListItemPrimitive.Trigger></TooltipTrigger>
+              <TooltipContent side="right" align="start" sideOffset={8} className="chat-hover-preview">
+                <strong className="chat-hover-title">{chat.title}</strong>
+                {chat.objective && <p className="chat-hover-objective">{chat.objective}</p>}
+                <div className="chat-hover-divider" />
+                <div className="chat-hover-section-heading">Sessions <span>{chat.sessions.length}</span></div>
+                <div className="chat-hover-sessions">{chat.sessions.slice(0, 3).map((item) => {
+                  const itemState = sessionIndicator(item)
+                  return <div className="chat-hover-session" key={item.id}>
+                    <span className={`session-nav-status ${itemState.tone}`} />
+                    <span className="chat-hover-agent">{agentName(item.agent)}</span>
+                    <span className="chat-hover-status">{itemState.label}</span>
+                    <time>{timeAgo(item.updated_at)}</time>
+                  </div>
+                })}</div>
+                {chat.sessions.length > 3 && <small className="chat-hover-more">and {chat.sessions.length - 3} more</small>}
+              </TooltipContent>
+            </AppTooltip>
+            <ChatActions projectId={projectId} chat={chat} onDeleted={() => onDelete(chat)} />
           </ThreadListItemPrimitive.Root>
           {children.map((session) => {
             const childState = sessionIndicator(session)
@@ -353,7 +373,7 @@ function SidebarChats({ chats, activeChatId, activeSessionId, onCreate, onOpen }
         </div>
       }}</ThreadListPrimitive.Items> : <p className="session-nav-empty">{chats.length ? 'No matching sessions' : 'No sessions yet'}</p>}
     </ThreadListPrimitive.Root>
-  </AssistantRuntimeProvider>
+  </TooltipProvider></AssistantRuntimeProvider>
 }
 const commandEntries: { label: string; section: Section; icon: typeof Atom }[] = [
   ...navGroups.flatMap((group) => group.items.filter((item) => !item.disabled)),
@@ -472,7 +492,7 @@ function App() {
       if (runnerResult.status === 'fulfilled') setRuntime(runnerResult.value)
       if (chatResult.status === 'fulfilled') {
         const sessions = chatResult.value
-        setChats(sessions.filter((session) => !session.parent_session_id).map((session) => ({
+        setChats(sessions.filter((session) => !session.parent_session_id && session.objective.trim()).map((session) => ({
           id: session.id, title: session.title, objective: session.objective,
           created_at: session.created_at,
           updated_at: session.updated_at, sessions: [session, ...sessions.filter((child) => child.parent_session_id === session.id)],
@@ -626,7 +646,7 @@ function App() {
           {navGroups.map(({ label: group, items }) => <nav className="main-nav" aria-label={`${group} navigation`} key={group}>
             <span className="sidebar-section-label">{group}</span>
             {items.map(({ section: destination, label, icon: Icon, disabled }) => <button key={destination} aria-label={label} title={disabled ? `${label} (coming soon)` : label} disabled={disabled || !projectId} aria-current={section === destination ? 'page' : undefined} className={cn('nav-link', section === destination && 'nav-active')} onClick={() => goToSection(destination)}><Icon size={16} /><span>{label}</span>{destination === 'Jobs' && activeJobs > 0 && <span className="nav-count">{activeJobs}</span>}</button>)}
-            {group === 'Chats' && <SidebarChats chats={chats} activeChatId={pageChat?.id ?? ''} activeSessionId={pageSession?.id} onCreate={() => navigate(`${chatsPath(projectId)}/new`)} onOpen={openChat} />}
+            {group === 'Chats' && <SidebarChats projectId={projectId} chats={chats} activeChatId={pageChat?.id ?? ''} activeSessionId={pageSession?.id} onCreate={() => navigate(`${chatsPath(projectId)}/new`)} onOpen={openChat} onDelete={(chat) => { void loadProject(); if (chat.id === pageChat?.id) navigate(projectPath(projectId)) }} />}
           </nav>)}
           <div className="sidebar-spacer" />
           <button className="nav-link" aria-label="Settings" title="Settings" aria-current={route.isSettings ? 'page' : undefined} disabled={!projectId} onClick={() => navigate(`${projectPath(projectId)}/settings`)}><Settings size={16} /><span>Settings</span></button>
@@ -653,10 +673,10 @@ function App() {
         <motion.div key={`${location.pathname}${location.search}`} className="page-scroll" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
           {error && <div className="inline-error" role="alert"><span>{error}</span><button onClick={() => void loadProject()}><Activity size={14} /> Retry</button></div>}
           {!project ? <ProjectDirectory projects={projects} onOpen={changeProject} onCreate={() => setAddProjectOpen(true)} /> : <>
-            {route.isSettings ? <SettingsPage projectId={project.id} runners={runners} /> : route.section === 'records' && route.recordId ? <RecordDetailPage record={records.find((record) => record.id === route.recordId) ?? records[0]} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : route.section === 'records' ? <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : route.isNewChat ? <ChatCreatePage projectId={project.id} runners={runners} onBack={() => navigate(projectPath(project.id))} onPrepare={prepareChat} onDiscard={discardChatDraft} onCreate={createChat} /> : route.chatId && pageChat && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner="This computer" worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession?.parent_session_id ? pageSession : undefined} selectedAgentRunner="This computer" selectedAgentWorktree={pageSession?.worktree_path} selectedAgentContent={pageSession?.parent_session_id && pageSession ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onBack={() => navigate(projectPath(project.id))} onDelete={() => <DeleteChatButton projectId={project.id} chat={pageChat} disabled={pageChat.sessions.some((session) => ['queued', 'starting', 'active', 'cancel_requested'].includes(session.status))} onDeleted={() => { void loadProject(); navigate(projectPath(project.id)) }} />} onRetry={() => retryInterruptedChat(pageChat.id)} onRename={(title) => renameChat(pageChat.id, title)}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} onRetry={() => retryInterruptedChat(pageChat.id)} /></ChatSessionPage> : section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
-            {section === 'Jobs' && <JobsPage jobs={jobs} runners={runners} projectId={project.id} records={records} refresh={() => void loadProject()} />}
-            {section === 'Leaderboards' && <LeaderboardsPage key={project.id} projectId={project.id} />}
-            {section === 'Compute' && <ComputePage runners={runners} />}
+            {route.isSettings ? <SettingsPage projectId={project.id} runners={runners} /> : route.section === 'records' && route.recordId ? <RecordDetailPage record={records.find((record) => record.id === route.recordId) ?? records[0]} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : route.section === 'records' ? <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : route.isNewChat ? <ChatCreatePage projectId={project.id} runners={runners} onBack={() => navigate(projectPath(project.id))} onPrepare={prepareChat} onDiscard={discardChatDraft} onCreate={createChat} /> : route.chatId && pageChat && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner="This computer" worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession?.parent_session_id ? pageSession : undefined} selectedAgentRunner="This computer" selectedAgentWorktree={pageSession?.worktree_path} selectedAgentContent={pageSession?.parent_session_id && pageSession ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onRetry={() => retryInterruptedChat(pageChat.id)} onRename={(title) => renameChat(pageChat.id, title)}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} onRetry={() => retryInterruptedChat(pageChat.id)} /></ChatSessionPage> : section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
+            {route.section === 'jobs' && <JobsPage jobs={jobs} runners={runners} projectId={project.id} records={records} refresh={() => void loadProject()} />}
+            {route.section === 'leaderboards' && <LeaderboardsPage key={project.id} projectId={project.id} />}
+            {route.section === 'compute' && <ComputePage runners={runners} />}
           </>}
         </motion.div>
       </main>
@@ -893,22 +913,38 @@ function RecordsPage({ records, search, setSearch, onRecord }: { records: Record
   </>
 }
 
-function DeleteChatButton({ projectId, chat, disabled, onDeleted }: { projectId: string; chat: ResearchChat; disabled: boolean; onDeleted: () => void }) {
+function ChatActions({ projectId, chat, onDeleted }: { projectId: string; chat: ResearchChat; onDeleted: () => void }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const [deleting, setDeleting] = useState(false)
   async function remove() {
     setDeleting(true); setError('')
     try {
-      await api(`/api/v1/projects/${projectId}/sessions/${chat.id}`, { method: 'DELETE' })
+      const path = `/api/v1/projects/${projectId}/sessions/${chat.id}`
+      const deadline = Date.now() + 120_000
+      while (true) {
+        const result = await api<{ status: string } | undefined>(path, { method: 'DELETE' })
+        if (result?.status !== 'stopping') break
+        if (Date.now() >= deadline) throw new Error('The agent is still stopping. Try deleting again in a moment.')
+        await new Promise((resolve) => window.setTimeout(resolve, 1000))
+      }
       setOpen(false); onDeleted()
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Could not delete chat')
     } finally { setDeleting(false) }
   }
   return <>
-    <Button variant="ghost" size="icon" aria-label={`Delete ${chat.title}`} title={disabled ? 'Cancel or finish agents before deleting' : `Delete ${chat.title}`} disabled={disabled} onClick={() => setOpen(true)}><Trash2 size={15} /></Button>
-      <Dialog open={open} onOpenChange={setOpen}><DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>This permanently deletes the chat, its messages, and its agent session history. Worktree files remain in the local project.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent></Dialog>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="session-nav-more" aria-label={`Options for ${chat.title}`} title={`Options for ${chat.title}`}><MoreHorizontal size={15} /></Button></DropdownMenuTrigger>
+      <DropdownMenuContent align="end" side="right">
+        <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setOpen(true)}>
+          <Trash2 size={14} /> Delete chat
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    <Dialog open={open} onOpenChange={setOpen}>
+    <DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>This permanently deletes the chat, its messages, and its agent session history. Active agents are stopped first. Worktree files remain in the local project.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Stopping and deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent>
+    </Dialog>
   </>
 }
 
@@ -1111,6 +1147,11 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
         if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
       }
       if (event.kind === 'config_option_error') {
+        if (event.payload.message === 'This ACP agent does not support session options') {
+          setConfigOptions([])
+          setError('')
+          return
+        }
         if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options as SessionConfigOption[])
         setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
       }
@@ -1462,9 +1503,7 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
             <div className="my-auto flex flex-col px-2 pb-8">
               <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
               <div className="mt-4 flex flex-col">
-                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Find the project records relevant to my research question and summarize their key methods and findings." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Find relevant records</span></ThreadPrimitive.Suggestion>
-                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Compare the recent experiment results and explain the most important differences." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Compare experiment results</span></ThreadPrimitive.Suggestion>
-                <ThreadPrimitive.Suggestion className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt="Propose a reproducible experiment to test my hypothesis, including a command and useful metrics." send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>Plan an experiment</span></ThreadPrimitive.Suggestion>
+                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt={prompt} send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
               </div>
             </div>
           </AuiIf>

@@ -10,7 +10,13 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from ..api_events import add_project_event, add_session_event, lock_session_events
-from ..database import AgentSession, Message, ProjectRow, SessionEvent
+from ..database import (
+    AgentSession,
+    Message,
+    ProjectRow,
+    SessionCommand,
+    SessionEvent,
+)
 
 
 class AgentStore:
@@ -22,13 +28,13 @@ class AgentStore:
     def inbox(self, session_id: str, after: int) -> list[dict[str, Any]]:
         with self.sessions() as db:
             rows = db.scalars(
-                select(SessionEvent)
+                select(SessionCommand)
                 .where(
-                    SessionEvent.session_id == session_id,
-                    SessionEvent.source == "user",
-                    SessionEvent.id > after,
+                    SessionCommand.session_id == session_id,
+                    SessionCommand.status == "pending",
+                    SessionCommand.id > after,
                 )
-                .order_by(SessionEvent.id)
+                .order_by(SessionCommand.id)
                 .limit(100)
             )
             return [
@@ -36,9 +42,88 @@ class AgentStore:
                     "id": row.id,
                     "kind": row.kind,
                     "payload": row.payload,
+                    "delivery_id": row.delivery_id,
                 }
                 for row in rows
             ]
+
+    def claim_command(self, command_id: int) -> bool:
+        with self.sessions.begin() as db:
+            changed = db.execute(
+                update(SessionCommand)
+                .where(
+                    SessionCommand.id == command_id,
+                    SessionCommand.status == "pending",
+                )
+                .values(status="running", updated_at=datetime.now(UTC))
+            )
+            return changed.rowcount == 1
+
+    def finish_command(
+        self, command_id: int, status: str, error: str | None = None
+    ) -> None:
+        if status not in {"completed", "failed", "interrupted", "cancelled"}:
+            raise ValueError("Invalid command terminal status")
+        with self.sessions.begin() as db:
+            db.execute(
+                update(SessionCommand)
+                .where(
+                    SessionCommand.id == command_id,
+                    SessionCommand.status == "running",
+                )
+                .values(status=status, error=error, updated_at=datetime.now(UTC))
+            )
+
+    def runtime_state(self, session_id: str) -> dict[str, Any]:
+        with self.sessions() as db:
+            row = db.get(AgentSession, session_id)
+            if row is None:
+                raise ValueError("Session not found")
+            return {
+                "session_id": row.id,
+                "agent": row.agent,
+                "status": row.status,
+                "native_session_id": row.native_session_id,
+                "worktree_path": row.worktree_path,
+                "inbox_after": row.inbox_cursor,
+                "inflight_command_id": row.inflight_command_id,
+                "pending_interactions": row.pending_interactions or {},
+                "pending_permissions": (row.pending_interactions or {}).get(
+                    "permissions", []
+                ),
+                "pending_elicitations": (row.pending_interactions or {}).get(
+                    "elicitations", []
+                ),
+                "recovery_attempts": row.recovery_attempts,
+            }
+
+    def update_runtime(self, session_id: str, state: dict[str, Any]) -> None:
+        with self.sessions.begin() as db:
+            row = db.get(AgentSession, session_id)
+            if row is None:
+                return
+            for source, target in (
+                ("native_session_id", "native_session_id"),
+                ("worktree_path", "worktree_path"),
+                ("inbox_after", "inbox_cursor"),
+                ("inflight_command_id", "inflight_command_id"),
+                ("pending_interactions", "pending_interactions"),
+                ("recovery_attempts", "recovery_attempts"),
+            ):
+                if source in state:
+                    setattr(row, target, state[source])
+            if "pending_permissions" in state or "pending_elicitations" in state:
+                row.pending_interactions = {
+                    "permissions": state.get("pending_permissions", []),
+                    "elicitations": state.get("pending_elicitations", []),
+                }
+
+    def keeper(self, session_id: str, pid: int | None) -> None:
+        with self.sessions.begin() as db:
+            row = db.get(AgentSession, session_id)
+            if row is not None:
+                row.keeper_pid = pid
+                row.keeper_started_at = datetime.now(UTC) if pid else None
 
     def event(
         self,
@@ -78,6 +163,41 @@ class AgentStore:
             session.native_session_id = native_session_id or session.native_session_id
             session.worktree_path = worktree_path or session.worktree_path
             session.updated_at = datetime.now(UTC)
+            if status in {"completed", "failed", "cancelled", "interrupted"}:
+                pending_status = {
+                    "completed": "cancelled",
+                    "failed": "failed",
+                    "cancelled": "cancelled",
+                    "interrupted": "interrupted",
+                }[status]
+                db.execute(
+                    update(SessionCommand)
+                    .where(
+                        SessionCommand.session_id == session_id,
+                        SessionCommand.status == "pending",
+                    )
+                    .values(
+                        status=pending_status,
+                        error="Session ended before command acknowledgement",
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+                db.execute(
+                    update(SessionCommand)
+                    .where(
+                        SessionCommand.session_id == session_id,
+                        SessionCommand.status == "running",
+                    )
+                    .values(
+                        status=(
+                            "interrupted"
+                            if status in {"failed", "interrupted"}
+                            else pending_status
+                        ),
+                        error="Session ended while command outcome was uncertain",
+                        updated_at=datetime.now(UTC),
+                    )
+                )
             add_project_event(
                 db,
                 session.project_id,
