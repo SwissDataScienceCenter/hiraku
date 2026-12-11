@@ -101,6 +101,52 @@ class ProjectEventResponse(BaseModel):
     created_at: str
 
 
+class WorkflowTaskResponse(BaseModel):
+    id: int
+    task_id: str
+    namespace: list[str]
+    node_name: str
+    status: str
+    input: Any = None
+    output: Any = None
+    error: str | None = None
+    session_id: str | None = None
+    turn_id: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+
+
+class WorkflowParticipantResponse(BaseModel):
+    id: str
+    title: str
+    agent: str
+
+
+class WorkflowResponse(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    objective: str
+    status: str
+    started_at: str
+    completed_at: str | None = None
+    updated_at: str
+    process_id: int
+    host_id: str
+    participating_agents: list[WorkflowParticipantResponse] = []
+    graph: dict[str, Any] | None = None
+    inputs: Any = None
+    outputs: Any = None
+    error: str | None = None
+    tasks: list[WorkflowTaskResponse] | None = None
+    event_cursor: int | None = None
+
+
+class WorkflowListResponse(BaseModel):
+    items: list[WorkflowResponse]
+    event_cursor: int
+
+
 class SessionEventResponse(BaseModel):
     id: int
     source: str

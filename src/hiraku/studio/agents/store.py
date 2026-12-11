@@ -87,7 +87,6 @@ class AgentStore:
                 "worktree_path": row.worktree_path,
                 "inbox_after": row.inbox_cursor,
                 "inflight_command_id": row.inflight_command_id,
-                "pending_interactions": row.pending_interactions or {},
                 "pending_permissions": (row.pending_interactions or {}).get(
                     "permissions", []
                 ),
@@ -107,7 +106,6 @@ class AgentStore:
                 ("worktree_path", "worktree_path"),
                 ("inbox_after", "inbox_cursor"),
                 ("inflight_command_id", "inflight_command_id"),
-                ("pending_interactions", "pending_interactions"),
                 ("recovery_attempts", "recovery_attempts"),
             ):
                 if source in state:

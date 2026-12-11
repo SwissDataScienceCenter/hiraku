@@ -35,6 +35,7 @@ from .routes.records import router as records_router
 from .routes.runtime import router as runtime_router
 from .routes.sessions import router as sessions_router
 from .routes.settings import router as settings_router
+from .routes.workflows import router as workflows_router
 from .storage import studio_preferences, wandb_api_key_from_netrc
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,7 @@ def create_app(
     app.router.lifespan_context = lifespan
 
     app.include_router(settings_router)
+    app.include_router(workflows_router)
     app.include_router(projects_router)
     app.include_router(records_router)
     app.include_router(jobs_router)

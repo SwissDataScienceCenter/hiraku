@@ -81,6 +81,13 @@ def validate_database_schema(engine) -> None:
     issues = []
     for table_name, table in Base.metadata.tables.items():
         if table_name not in existing_tables:
+            # These monitoring tables were added after Studio's first schema.
+            # SQLAlchemy creates them below without altering existing data.
+            if table_name in {
+                "studio_workflow_executions",
+                "studio_workflow_tasks",
+            }:
+                continue
             issues.append(f"missing table {table_name}")
             continue
         existing_columns = {
@@ -295,3 +302,59 @@ class ProjectEvent(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
+
+
+class WorkflowExecution(Base):
+    """Durable metadata for a graph executing in an external Python process."""
+
+    __tablename__ = "studio_workflow_executions"
+    __table_args__ = (
+        Index("ix_workflows_project_updated", "project_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("studio_projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(200))
+    objective: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(30), default="running")
+    graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    inputs: Mapped[Any] = mapped_column(JSON, default=dict)
+    outputs: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    process_id: Mapped[int] = mapped_column(Integer)
+    host_id: Mapped[str] = mapped_column(String(100))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class WorkflowTask(Base):
+    """One native LangGraph task execution, including repeated node calls."""
+
+    __tablename__ = "studio_workflow_tasks"
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "task_id", "namespace"),
+        Index("ix_workflow_tasks_order", "workflow_id", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("studio_workflow_executions.id", ondelete="CASCADE"), index=True
+    )
+    task_id: Mapped[str] = mapped_column(String(100))
+    namespace: Mapped[list[str]] = mapped_column(JSON, default=list)
+    node_name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(30), default="pending")
+    input: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    output: Mapped[Any | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    session_id: Mapped[str | None] = mapped_column(
+        ForeignKey("studio_agent_sessions.id", ondelete="SET NULL"), index=True
+    )
+    turn_id: Mapped[str | None] = mapped_column(String(200))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
