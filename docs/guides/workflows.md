@@ -1,9 +1,11 @@
 # Workflows
 
-Hiraku runs project-defined workflows with LangGraph. Each workflow lives in
-`hiraku/workflows/<id>/` and contains a `workflow.py` graph definition plus an
-optional `workflow.md` file for editable instructions, metadata, and defaults.
-There is no Hiraku-specific graph schema or separate session engine.
+Hiraku runs project-defined workflows with LangGraph. Native Python workflows
+live in `hiraku/workflows/<id>/` and contain a `workflow.py` graph definition
+plus an optional `workflow.md` file for editable instructions, metadata, and
+defaults. Studio also supports a constrained YAML format for simple agent
+workflows; Hiraku compiles those definitions to native LangGraph graphs. There
+is no separate workflow execution engine.
 
 ## Run a workflow
 
@@ -146,6 +148,150 @@ Use standard LangGraph construction directly when a workflow needs branching,
 loops, parallel work, or human approval. Hiraku does not add decorators or a
 second graph-definition layer. Workflows can call Hiraku's research APIs for
 records, launches, tracked runs, and provenance from their nodes.
+
+## Studio monitoring
+
+### Project-scoped context for Python graphs
+
+For graphs that use Studio's persistent ACP sessions, `WorkflowContext` resolves
+the registered project, session manager, checkpoint file, and Studio monitor.
+Workflow nodes call `workflow.ask()` using a named agent. The helper reuses the
+same session across nodes, derives a stable delivery ID from the workflow and
+LangGraph task, and associates the turn with the live Studio task.
+
+```python
+async with WorkflowContext(
+    project_root,
+    name="Research review",
+    objective=question,
+) as workflow:
+    workflow.define_agent("designer", agent="codex", title="Designer")
+    graph = build_graph(workflow)  # ordinary LangGraph StateGraph
+    async for event in workflow.stream(graph, {"question": question}):
+        print(event)
+```
+
+The project must already be registered in Studio. The context owns its local
+Studio database connection when no session factory is supplied, and stores
+LangGraph checkpoints in `.hiraku/langgraph-checkpoints.sqlite`. It does not
+replace LangGraph's state, routing, interrupt, or resume APIs.
+
+### Declarative Studio workflows
+
+Studio's Workflows page can author and run a limited YAML definition, saved in
+`hiraku/workflows/<id>/workflow.yaml`. Definitions declare text inputs, named
+ACP harnesses, agent invocation steps, connections, and output references.
+Prompt interpolation accepts only `{{ inputs.name }}` and
+`{{ steps.step_id.output }}` references. It never evaluates Python or template
+expressions. The visual and YAML views use the same validated definition; saved
+executions retain a definition snapshot and appear in the existing live graph
+inspector.
+
+Open **Studio → Workflows → New workflow** to create a definition, or choose a
+saved definition to edit it. The visual editor provides agent invocation steps
+and connections; switching to YAML edits the same definition. Use **Validate**
+to check it, **Save and validate** to store it in the project, and **Run** to
+provide its declared text inputs and start an execution. The workflow must use
+an ACP harness available and enabled for the project.
+
+```yaml
+version: 1
+id: hypothesis-refinement
+name: Hypothesis refinement
+inputs:
+  objective: {type: text, required: true}
+agents:
+  designer: {agent: codex, title: Designer}
+  reviewer: {agent: codex, title: Reviewer}
+  methodologist: {agent: codex, title: Methodologist}
+steps:
+  - id: design
+    type: agent.invoke
+    agent: designer
+    prompt: "Propose a falsifiable hypothesis for {{ inputs.objective }}"
+  - id: review
+    type: agent.invoke
+    agent: reviewer
+    prompt: "Review {{ steps.design.output }}"
+  - id: methodology
+    type: agent.invoke
+    agent: methodologist
+    prompt: "Assess methods for {{ steps.design.output }}"
+  - id: refine
+    type: agent.invoke
+    agent: designer
+    prompt: "Refine {{ steps.design.output }} using {{ steps.review.output }} and {{ steps.methodology.output }}"
+connections:
+  - {from: design, to: review}
+  - {from: design, to: methodology}
+  - {from: [review, methodology], to: refine}
+outputs:
+  refined: "{{ steps.refine.output }}"
+```
+
+This compiles to a native LangGraph `StateGraph`; independent reviewer branches
+write to a reducer-backed output map and refinement waits on the explicit join.
+Studio starts each declarative run in the API process and tracks the task until
+that process shuts down. Shutdown cancels its local tasks. It does not supervise
+or resume an abandoned graph process after a crash. The ACP runtime still owns
+agent sessions and their recovery. Definitions are stored as project YAML; this
+change assumes a fresh Studio database for the added nullable execution snapshot
+column and does not migrate an existing database.
+
+The YAML editor currently supports agent invocation only. It cannot create a
+research record, submit or wait for a job, or collect run metrics. Use a native
+Python graph for experiment execution until those deterministic operations are
+added as declarative steps.
+
+Python applications can stream a compiled LangGraph through
+`hiraku.studio.workflows.Workflows` to persist native task execution and publish
+activity to the project's Studio event stream. The graph still runs in the
+calling process; this monitor records and displays its execution but does not
+detach or recover the graph process.
+
+```python
+from hiraku.studio.workflows import Workflows
+
+monitor = Workflows(session_factory)
+async for event in monitor.stream(
+    project_id=project_id,
+    name="Research review",
+    objective="Evaluate the candidate hypothesis",
+    graph=compiled_graph,
+    inputs={"question": question},
+):
+    print(event)
+```
+
+For async streaming with resumable interrupts, compile the graph with an async
+checkpointer such as `AsyncSqliteSaver` and provide a stable
+`configurable.thread_id`. The example uses a project-local SQLite checkpoint
+file. Studio's event database and LangGraph's checkpoint store are separate:
+Studio keeps execution metadata and replayable activity, while LangGraph owns
+the resumable graph state.
+
+Nodes that use a managed ACP conversation can associate their LangGraph task
+with its Studio session and turn. Call `associate_current_task` from inside the
+node, before making the turn through `AgentSessions`:
+
+```python
+from hiraku.studio.workflows import associate_current_task
+
+async def investigate(state):
+    associate_current_task(session_id=state["session_id"], turn_id=state["turn_id"])
+    result = await agent_sessions.ask(
+        session_id=state["session_id"],
+        text=state["question"],
+        client_id=state["turn_id"],
+    )
+    return {"answer": result.response}
+```
+
+Studio records the graph topology, inputs, task starts and results, task
+associations, final output, and terminal status. The Workflows page replays
+project events after refresh and links associated tasks back to their managed
+ACP sessions. A stale status means the process stopped reporting; its final
+outcome is unknown.
 
 ## State and persistence
 

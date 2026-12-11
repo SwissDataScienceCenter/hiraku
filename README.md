@@ -55,6 +55,8 @@ Human and agents operate on a shared structure and interface. Hiraku provides:
 - **[Workflows](https://swissdatasciencecenter.github.io/hiraku/guides/workflows/)** — define project-specific LangGraph
   graphs to coordinate steps, with session history and checkpoints to preserve
   progress between calls.
+- **[Studio](https://swissdatasciencecenter.github.io/hiraku/guides/studio/)** — open a local research workspace for projects,
+  records, jobs, persistent ACP sessions, and workflow monitoring.
 
 ## Examples
 
