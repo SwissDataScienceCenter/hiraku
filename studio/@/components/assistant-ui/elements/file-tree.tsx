@@ -23,12 +23,14 @@ export function FileTree({
   label,
   showChanges = true,
   onNodeSelect,
+  selectedPath,
   className,
   ...props
 }: Omit<
   ComponentProps<"div">,
   | "children" | "nodes" | "visibleCount" | "totalAdditions"
   | "totalDeletions" | "label" | "showChanges" | "onNodeSelect"
+  | "selectedPath"
 > & {
   nodes: readonly FileTreeNode[];
   visibleCount: number;
@@ -37,6 +39,7 @@ export function FileTree({
   label?: string;
   showChanges?: boolean;
   onNodeSelect?: (node: FileTreeNode) => void;
+  selectedPath?: string;
 }) {
   const files = nodes.filter((node) => node.kind === "file").length;
 
@@ -68,6 +71,7 @@ export function FileTree({
           <button
             type="button"
             key={node.path}
+            aria-pressed={node.path === selectedPath}
             onClick={() => onNodeSelect?.(node)}
             disabled={!onNodeSelect}
             className="fade-in slide-in-from-left-1 animate-in fill-mode-both hover:bg-foreground/[0.03] flex items-center gap-2 rounded-lg px-1 py-1 text-[13px] transition-colors duration-300"

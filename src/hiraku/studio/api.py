@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 from contextlib import asynccontextmanager
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Response
+from fastapi import Request as ApiRequest
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..project import Project
 from .agents.manager import AgentManager
+from .agents.runtime import AgentSessions
 from .api_schemas import (
     StudioSettings,
 )
-from .database import Base, ProjectRow
+from .database import Base, ProjectRow, open_database, validate_database_schema
 from .job_manager import JobManager
 from .routes.events import router as events_router
 from .routes.jobs import router as jobs_router
@@ -29,6 +35,9 @@ from .routes.records import router as records_router
 from .routes.runtime import router as runtime_router
 from .routes.sessions import router as sessions_router
 from .routes.settings import router as settings_router
+from .storage import studio_preferences, wandb_api_key_from_netrc
+
+logger = logging.getLogger(__name__)
 
 
 class _StudioFrontend(StaticFiles):
@@ -41,14 +50,23 @@ class _StudioFrontend(StaticFiles):
             return await super().get_response("index.html", scope)
 
 
+def _is_loopback_host(host: str, *, allow_testserver: bool = False) -> bool:
+    if host == "localhost" or (allow_testserver and host == "testserver"):
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def create_app(
     *,
     settings: StudioSettings | None = None,
     engine: Engine | None = None,
 ) -> FastAPI:
     """Create the Studio API; tests may supply an isolated SQLAlchemy engine."""
+    allow_testserver = engine is not None
     config = settings or StudioSettings.from_env()
-    from .storage import studio_preferences, wandb_api_key_from_netrc
 
     preferences = studio_preferences()
     saved_key = preferences.get("wandb_api_key")
@@ -66,42 +84,57 @@ def create_app(
     elif not os.environ.get("WANDB_API_KEY") and netrc_key:
         os.environ["WANDB_API_KEY"] = netrc_key
     if engine is None:
-        from .storage import studio_data_dir
-
-        db_path = studio_data_dir() / "studio.sqlite"
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        db_engine = create_engine(
-            f"sqlite:///{db_path}",
-            connect_args={"check_same_thread": False, "timeout": 30},
-            pool_pre_ping=True,
-        )
-        from sqlalchemy import event
-
-        @event.listens_for(db_engine, "connect")
-        def configure_sqlite(connection, _record) -> None:
-            cursor = connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=30000")
-            cursor.close()
+        db_engine = open_database()
     else:
         db_engine = engine
-        database = db_engine.url.database
-        db_path = (
-            Path(database).expanduser().resolve()
-            if database and database != ":memory:"
-            else None
-        )
+        validate_database_schema(db_engine)
+        Base.metadata.create_all(db_engine)
 
-    sessions = sessionmaker(db_engine, expire_on_commit=False)
+    database = db_engine.url.database
+
+    db_path = (
+        Path(database).expanduser().resolve()
+        if database and database != ":memory:"
+        else None
+    )
+
+    sessions = sessionmaker(
+        db_engine,
+        expire_on_commit=False,
+    )
     app = FastAPI(title="Hiraku Studio API", version="1")
+
+    @app.middleware("http")
+    async def protect_localhost(request: ApiRequest, call_next):
+        host = request.url.hostname or ""
+        if not _is_loopback_host(host, allow_testserver=allow_testserver):
+            return Response("Invalid Host header", status_code=400)
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            fetch_site = request.headers.get("sec-fetch-site")
+            if fetch_site == "cross-site":
+                return Response("Cross-site request rejected", status_code=403)
+            origin = request.headers.get("origin")
+            if origin:
+                origin_parts = urlsplit(origin)
+                origin_host = origin_parts.hostname or ""
+                if (
+                    not _is_loopback_host(
+                        origin_host, allow_testserver=allow_testserver
+                    )
+                    or origin_parts.netloc.lower()
+                    != request.headers.get("host", "").lower()
+                    or origin_parts.scheme != request.url.scheme
+                ):
+                    return Response("Cross-origin request rejected", status_code=403)
+        return await call_next(request)
+
     app.state.engine = db_engine
     app.state.sessions = sessions
     app.state.studio_settings = config
     app.state.wandb_api_key_source = wandb_key_source
-    Base.metadata.create_all(db_engine)
 
     app.state.agent_manager = AgentManager(sessions, db_path)
+    app.state.agent_sessions = AgentSessions(app.state.agent_manager)
     app.state.job_manager = JobManager(sessions)
 
     def start_saved_projects() -> None:
@@ -128,7 +161,21 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         start_saved_projects()
-        yield
+
+        async def recover_sessions() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(app.state.agent_manager.recover)
+                except Exception:
+                    logger.exception("Could not reconcile ACP sessions")
+                await asyncio.sleep(2)
+
+        recovery_task = asyncio.create_task(recover_sessions())
+        try:
+            yield
+        finally:
+            recovery_task.cancel()
+            await asyncio.gather(recovery_task, return_exceptions=True)
 
     app.router.lifespan_context = lifespan
 

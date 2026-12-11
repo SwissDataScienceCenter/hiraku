@@ -11,15 +11,15 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
+import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
 from filelock import FileLock, Timeout
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from ..database import AgentSession, ProjectRow
+from ..database import AgentSession, ProjectRow, SessionCommand
 from .registry import AgentRegistry
 from .store import AgentStore
 
@@ -77,48 +77,13 @@ RECOVERABLE_STATES = {
     "starting",
     "active",
     "cancel_requested",
+    "interrupted",
+    "failed",
 }
 
 
 def session_directory(root: Path, session_id: str) -> Path:
     return root / ".hiraku" / "studio" / "sessions" / session_id
-
-
-def read_state(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-
-    state = json.loads(path.read_text(encoding="utf-8"))
-
-    if not isinstance(state, dict):
-        raise ValueError("Invalid keeper state")
-
-    return state
-
-
-def write_state(path: Path, state: dict[str, Any]) -> None:
-    """Atomically replace persisted keeper state."""
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    fd, temporary = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=".owner-",
-        suffix=".tmp",
-    )
-
-    temporary_path = Path(temporary)
-
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(state, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-
-        os.replace(temporary_path, path)
-
-    finally:
-        temporary_path.unlink(missing_ok=True)
 
 
 def keeper_running(directory: Path) -> bool:
@@ -133,6 +98,25 @@ def keeper_running(directory: Path) -> bool:
         return True
 
 
+def _wait_for_keeper(process: subprocess.Popen, directory: Path) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if keeper_running(directory):
+            return
+        if process.poll() is not None:
+            raise RuntimeError(
+                f"Keeper exited during startup with code {process.returncode}"
+            )
+        time.sleep(0.05)
+    with contextlib.suppress(ProcessLookupError):
+        process.terminate()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=1)
+    if process.poll() is None:
+        process.kill()
+    raise TimeoutError("Keeper did not acquire its session lock in time")
+
+
 def _spawn_keeper(
     *,
     database: Path,
@@ -141,7 +125,7 @@ def _spawn_keeper(
     agent: str,
     command: list[str],
     resume: bool,
-) -> None:
+) -> subprocess.Popen:
     """Spawn a keeper. Caller must hold the launch lock."""
 
     directory = session_directory(root, session_id)
@@ -189,6 +173,7 @@ def _spawn_keeper(
         process.pid,
         resume,
     )
+    return process
 
 
 def start_keeper(
@@ -215,7 +200,7 @@ def start_keeper(
             if keeper_running(directory):
                 return False
 
-            _spawn_keeper(
+            process = _spawn_keeper(
                 database=database,
                 root=root,
                 session_id=session_id,
@@ -224,6 +209,7 @@ def start_keeper(
                 resume=resume,
             )
 
+            _wait_for_keeper(process, directory)
             return True
 
     except Timeout:
@@ -237,21 +223,16 @@ def start_keeper(
 def _interrupt(
     store: AgentStore,
     session_id: str,
-    state_path: Path,
-    state: dict[str, Any],
     reason: str,
 ) -> None:
     """Persist a session interruption and its diagnostic reason."""
 
-    state["status"] = "interrupted"
-
-    write_state(state_path, state)
-
+    state = store.runtime_state(session_id)
     store.status(
         session_id,
         "interrupted",
-        state.get("native_session_id"),
-        state.get("worktree_path"),
+        state["native_session_id"],
+        state["worktree_path"],
     )
 
     store.event(
@@ -322,7 +303,6 @@ def _recover_keeper(
     directory = session_directory(root, session_id)
     directory.mkdir(parents=True, exist_ok=True)
 
-    state_path = directory / "owner.json"
     launch_lock = FileLock(str(directory / "launch.lock"))
 
     try:
@@ -338,105 +318,78 @@ def _recover_keeper(
                     return
 
                 status = session.status
+                native_session_id = session.native_session_id
+                worktree_path = session.worktree_path
+                attempts = session.recovery_attempts
+                running_commands = list(
+                    db.scalars(
+                        select(SessionCommand.id).where(
+                            SessionCommand.session_id == session_id,
+                            SessionCommand.status == "running",
+                        )
+                    )
+                )
+                interrupted_commands = db.scalar(
+                    select(SessionCommand.id)
+                    .where(
+                        SessionCommand.session_id == session_id,
+                        SessionCommand.status == "interrupted",
+                    )
+                    .limit(1)
+                )
 
             if status not in RECOVERABLE_STATES:
                 return
-
-            try:
-                state = read_state(state_path)
-            except (OSError, ValueError):
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    {},
-                    "Invalid keeper recovery state",
-                )
+            if status in {"failed", "interrupted"} and attempts > 0:
                 return
 
             if status == "cancel_requested":
-                state["status"] = "cancelled"
-                write_state(state_path, state)
-
-                store.status(
-                    session_id,
-                    "cancelled",
-                    state.get("native_session_id"),
-                    state.get("worktree_path"),
+                store.status(session_id, "cancelled", native_session_id, worktree_path)
+                return
+            if status == "starting" and not native_session_id:
+                _interrupt(
+                    store, session_id, "Keeper stopped before session became active"
                 )
                 return
-
-            if not state:
+            if not native_session_id or not worktree_path:
+                return
+            if running_commands:
+                for command_id in running_commands:
+                    store.finish_command(command_id, "interrupted", "Keeper terminated")
                 _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Keeper recovery state is missing",
+                    store, session_id, "Keeper stopped during an unresolved command"
                 )
                 return
-
-            if state.get("status") != "active":
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Keeper stopped before session became active",
-                )
+            if interrupted_commands is not None:
                 return
-
-            if (
-                state.get("inflight_event_ids")
-                or state.get("pending_permissions")
-                or state.get("pending_elicitations")
-            ):
+            if attempts:
                 _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Keeper stopped during an unresolved operation",
-                )
-                return
-
-            if not state.get("native_session_id"):
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Native ACP session ID is missing",
-                )
-                return
-
-            if state.get("resume_attempted"):
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Previous recovery attempt did not succeed",
+                    store, session_id, "Previous native session restoration failed"
                 )
                 return
 
             command = registry.resolve(agent)
 
             if not command:
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    f"Agent '{agent}' is unavailable",
-                )
+                _interrupt(store, session_id, f"Agent '{agent}' is unavailable")
                 return
-
-            state["resume_attempted"] = True
-            write_state(state_path, state)
+            with store.sessions.begin() as db:
+                claimed = db.execute(
+                    update(AgentSession)
+                    .where(
+                        AgentSession.id == session_id,
+                        AgentSession.status == status,
+                    )
+                    .values(
+                        status="starting",
+                        recovery_attempts=AgentSession.recovery_attempts + 1,
+                    )
+                )
+                if claimed.rowcount != 1:
+                    return
 
             try:
-                _spawn_keeper(
+                process = _spawn_keeper(
                     database=database,
                     root=root,
                     session_id=session_id,
@@ -444,14 +397,9 @@ def _recover_keeper(
                     command=command,
                     resume=True,
                 )
-            except OSError:
-                _interrupt(
-                    store,
-                    session_id,
-                    state_path,
-                    state,
-                    "Failed to launch recovery keeper",
-                )
+                _wait_for_keeper(process, directory)
+            except (OSError, RuntimeError, TimeoutError):
+                _interrupt(store, session_id, "Failed to launch recovery keeper")
                 raise
 
     except Timeout:

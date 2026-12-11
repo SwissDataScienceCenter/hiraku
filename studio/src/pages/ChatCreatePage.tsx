@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { FlaskConical, GitCompareArrows, LoaderCircle, Paperclip, Search, Send, Sparkles, X } from 'lucide-react'
 import type { ChatPromptAttachment, LocalRuntime, Session } from '@/types/studio'
+import { chatSuggestions } from '@/lib/chat-suggestions'
 import { Button } from '@/components/ui/button'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
@@ -19,6 +20,11 @@ type SessionConfigOption = {
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 const TEXT_TYPES = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json'])
+const suggestionIcons: Record<string, typeof Search> = {
+  'Find relevant records': Search,
+  'Compare experiment results': GitCompareArrows,
+  'Plan an experiment': FlaskConical,
+}
 
 async function readAttachment(file: File): Promise<ChatPromptAttachment> {
   if (file.size > MAX_ATTACHMENT_BYTES) throw new Error('Attachments must be 5 MB or smaller')
@@ -225,11 +231,10 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       <h1 id="chat-create-title">What are we working on?</h1>
       <p>Ask a question, explore an idea, or plan an experiment with your agent.</p>
       <div className="chat-create-suggestions">
-        {[
-          { label: 'Find relevant records', icon: Search, prompt: 'Find records relevant to my question' },
-          { label: 'Compare experiments', icon: GitCompareArrows, prompt: 'Compare recent experiment results' },
-          { label: 'Plan an experiment', icon: FlaskConical, prompt: 'Propose a reproducible experiment' },
-        ].map(({ label, icon: Icon, prompt }) => <button key={prompt} type="button" onClick={() => setObjective(prompt)}><Icon size={14} aria-hidden="true" />{label}</button>)}
+        {chatSuggestions.map(({ label, prompt }) => {
+          const Icon = suggestionIcons[label]
+          return <button key={prompt} type="button" onClick={() => setObjective(prompt)}><Icon size={14} aria-hidden="true" />{label}</button>
+        })}
       </div>
     </div>
     <form className="chat-create-composer" onSubmit={submit}>

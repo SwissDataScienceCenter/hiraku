@@ -1437,8 +1437,24 @@ html body .project-dialog-content .dialog-form > input {
 .session-nav-search { display: flex; height: 30px; align-items: center; gap: 7px; margin: 1px 5px 5px; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 0 8px; color: var(--muted-foreground); }
 .session-nav-search input { height: 26px; min-width: 0; border: 0; padding: 0; font-size: 11px; box-shadow: none; }
 .session-nav-search input:focus-visible { outline: none; }
-.session-nav-item.thread-list-item { display: block; min-height: 0; padding: 0; }
+.session-nav-item.thread-list-item { position: relative; display: flex; min-height: 0; align-items: center; gap: 2px; padding: 0; }
 .session-nav-trigger { display: flex; width: 100%; min-height: 28px; align-items: center; gap: 8px; overflow: hidden; border: 0; border-radius: 5px; padding: 4px 7px; color: inherit; text-align: left; background: transparent; cursor: pointer; font-size: 11px; }
+.thread-list-item .session-nav-trigger { min-width: 0; flex: 1; }
+.session-nav-more { width: 26px; height: 26px; flex: none; margin-right: 2px; opacity: 0; }
+.thread-list-item:hover .session-nav-more,.thread-list-item:focus-within .session-nav-more { opacity: 1; }
+.chat-hover-preview { display: block; width: 360px; max-width: min(360px, calc(100vw - 24px)); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 15px 16px; color: var(--foreground); background: var(--card); box-shadow: 0 12px 32px rgb(0 0 0 / 24%); white-space: normal; }
+.chat-hover-preview [data-radix-popper-arrow] { display: none; }
+.chat-hover-title { display: block; overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.chat-hover-objective { display: -webkit-box; overflow: hidden; margin: 7px 0 0; color: var(--muted-foreground); font-size: 11px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.chat-hover-divider { height: 1px; margin: 12px 0 10px; background: var(--border-subtle); }
+.chat-hover-section-heading { display: flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: 10px; }
+.chat-hover-section-heading > span { display: grid; min-width: 18px; height: 18px; place-items: center; border-radius: 999px; color: var(--foreground); background: var(--accent); font-size: 10px; }
+.chat-hover-sessions { display: grid; gap: 8px; margin-top: 10px; }
+.chat-hover-session { display: flex; min-width: 0; align-items: center; gap: 8px; color: var(--foreground); font-size: 11px; }
+.chat-hover-session .session-nav-status { width: 8px; height: 8px; }
+.chat-hover-agent { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
+.chat-hover-status,.chat-hover-session time,.chat-hover-more { color: var(--muted-foreground); font-size: 10px; white-space: nowrap; }
+.chat-hover-more { display: block; margin: 7px 0 0 16px; }
 .session-nav-trigger:hover { color: var(--foreground); background: var(--accent); }
 .session-nav-trigger > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-nav-item.thread-list-item.active .session-nav-trigger { color: var(--foreground); background: var(--accent); }
