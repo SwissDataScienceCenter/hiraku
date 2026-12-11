@@ -249,8 +249,8 @@ class AgentSessions:
     async def recover(self) -> None:
         await asyncio.to_thread(self.manager.recover)
 
-    async def cancel(self, session_id: str) -> None:
-        def request_cancel() -> None:
+    async def cancel(self, session_id: str) -> str:
+        def request_cancel() -> str:
             with self.sessions.begin() as db:
                 session = db.get(AgentSession, session_id)
                 if session is None:
@@ -265,14 +265,22 @@ class AgentSessions:
                         )
                         .values(status="cancelled")
                     )
-                elif session.status in {"starting", "active"}:
+                    add_project_event(
+                        db,
+                        session.project_id,
+                        "session.updated",
+                        {"session_id": session.id, "status": "cancelled"},
+                    )
+                    return "cancelled"
+                elif session.status in {"starting", "active", "running"}:
                     add_session_event(db, session_id, "user", "cancel", {})
                     session.status = "cancel_requested"
                     session.updated_at = datetime.now(UTC)
+                    return "cancel_requested"
                 else:
                     raise ValueError("Session is not active")
 
-        await asyncio.to_thread(request_cancel)
+        return await asyncio.to_thread(request_cancel)
 
 
 if __name__ == "__main__":

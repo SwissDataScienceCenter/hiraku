@@ -75,6 +75,7 @@ import MarkdownContent from '@/components/MarkdownContent'
 import RecordDetailPage from '@/pages/RecordDetailPage'
 import ChatCreatePage from '@/pages/ChatCreatePage'
 import ChatSessionPage from '@/pages/ChatSessionPage'
+import WorkflowsPage from '@/pages/WorkflowsPage'
 import SessionInspectorContext from '@/pages/SessionInspectorContext'
 import {
   ModelSelectorContent, ModelSelectorEffortButton, ModelSelectorList, ModelSelectorRoot, ModelSelectorSearch,
@@ -241,10 +242,10 @@ function planText(payload: SessionEventPayload) {
     : []) ?? []
   return entries.length ? `**Plan**\n\n${entries.join('\n')}` : ''
 }
-type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Leaderboards' | 'Compute'
+type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Workflows' | 'Leaderboards' | 'Compute'
 
 function routeFrom(pathname: string) {
-  const match = pathname.match(/^\/projects\/([^/]+)(?:\/(overview|records|chats|jobs|leaderboards|compute|settings)(?:\/(.*))?)?\/?$/)
+  const match = pathname.match(/^\/projects\/([^/]+)(?:\/(overview|records|chats|jobs|workflows|leaderboards|compute|settings)(?:\/(.*))?)?\/?$/)
   const section = match?.[2]
   const tail = match?.[3]?.split('/').map(decodeURIComponent).join('/') ?? ''
   return {
@@ -254,6 +255,7 @@ function routeFrom(pathname: string) {
     recordId: section === 'records' ? tail : '',
     chatId: section === 'chats' && tail !== 'new' ? tail : '',
     isNewChat: section === 'chats' && tail === 'new',
+    workflowId: section === 'workflows' && tail ? tail : '',
   }
 }
 
@@ -295,6 +297,7 @@ const navGroups: { label: string; items: { section: Section; label: string; icon
     { section: 'Overview', label: 'Overview', icon: Layers3 },
     { section: 'Records', label: 'Records', icon: BookOpen },
     { section: 'Jobs', label: 'Jobs', icon: TerminalSquare },
+    { section: 'Workflows', label: 'Workflows', icon: Network },
     { section: 'Leaderboards', label: 'Leaderboards', icon: Activity, disabled: true },
   ] },
   { label: 'Chats', items: [] },
@@ -673,7 +676,7 @@ function App() {
         <motion.div key={`${location.pathname}${location.search}`} className="page-scroll" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.16 }}>
           {error && <div className="inline-error" role="alert"><span>{error}</span><button onClick={() => void loadProject()}><Activity size={14} /> Retry</button></div>}
           {!project ? <ProjectDirectory projects={projects} onOpen={changeProject} onCreate={() => setAddProjectOpen(true)} /> : <>
-            {route.isSettings ? <SettingsPage projectId={project.id} runners={runners} /> : route.section === 'records' && route.recordId ? <RecordDetailPage record={records.find((record) => record.id === route.recordId) ?? records[0]} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : route.section === 'records' ? <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : route.isNewChat ? <ChatCreatePage projectId={project.id} runners={runners} onBack={() => navigate(projectPath(project.id))} onPrepare={prepareChat} onDiscard={discardChatDraft} onCreate={createChat} /> : route.chatId && pageChat && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner="This computer" worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession?.parent_session_id ? pageSession : undefined} selectedAgentRunner="This computer" selectedAgentWorktree={pageSession?.worktree_path} selectedAgentContent={pageSession?.parent_session_id && pageSession ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onRetry={() => retryInterruptedChat(pageChat.id)} onRename={(title) => renameChat(pageChat.id, title)}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} onRetry={() => retryInterruptedChat(pageChat.id)} /></ChatSessionPage> : section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
+            {route.isSettings ? <SettingsPage projectId={project.id} runners={runners} /> : route.section === 'records' && route.recordId ? <RecordDetailPage record={records.find((record) => record.id === route.recordId) ?? records[0]} records={records} onBack={() => navigate(recordsPath(project.id))} onRecord={openRecord} /> : route.section === 'records' ? <RecordsPage records={visibleRecords} search={search} setSearch={setSearch} onRecord={openRecord} /> : route.section === 'workflows' ? <WorkflowsPage projectId={project.id} workflowId={route.workflowId || undefined} onOpenSession={(sessionId) => { const match = chats.flatMap((chat) => chat.sessions.map((session) => ({ chat, session }))).find(({ session }) => session.id === sessionId); if (match) openChat(match.chat, match.session); else navigate(`${chatsPath(project.id)}/${encodeURIComponent(sessionId)}?session=${encodeURIComponent(sessionId)}`) }} /> : route.isNewChat ? <ChatCreatePage projectId={project.id} runners={runners} onBack={() => navigate(projectPath(project.id))} onPrepare={prepareChat} onDiscard={discardChatDraft} onCreate={createChat} /> : route.chatId && pageChat && primarySession ? <ChatSessionPage primarySession={primarySession} title={pageChat.title} description={pageChat.objective} status={primarySession.status} runner="This computer" worktree={primarySession.worktree_path} delegatedAgents={pageChat.sessions.filter((session) => session.parent_session_id)} selectedAgent={pageSession?.parent_session_id ? pageSession : undefined} selectedAgentRunner="This computer" selectedAgentWorktree={pageSession?.worktree_path} selectedAgentContent={pageSession?.parent_session_id && pageSession ? <SessionChat key={pageSession.id} projectId={project.id} session={pageSession} chatId={pageChat.id} /> : undefined} onCloseAgent={() => openChat(pageChat, primarySession)} onOpenAgent={(session) => openChat(pageChat, session)} onStopAgent={async (session) => { await api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }); await loadProject() }} onRetry={() => retryInterruptedChat(pageChat.id)} onRename={(title) => renameChat(pageChat.id, title)}><SessionChat key={primarySession.id} projectId={project.id} session={primarySession} chatId={pageChat.id} onRetry={() => retryInterruptedChat(pageChat.id)} /></ChatSessionPage> : section === 'Overview' && <Overview project={project} records={records} jobs={jobs} chats={chats} runners={runners} setSection={goToSection} onRecord={openRecord} onRefresh={() => void loadProject()} />}
             {route.section === 'jobs' && <JobsPage jobs={jobs} runners={runners} projectId={project.id} records={records} refresh={() => void loadProject()} />}
             {route.section === 'leaderboards' && <LeaderboardsPage key={project.id} projectId={project.id} />}
             {route.section === 'compute' && <ComputePage runners={runners} />}

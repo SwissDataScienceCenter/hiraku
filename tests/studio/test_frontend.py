@@ -34,6 +34,10 @@ def test_router_modules_keep_public_paths_and_are_app_scoped(tmp_path) -> None:
         assert "/api/v1/projects/{project_id}/records/{record_id}" in schema["paths"]
         assert "/api/v1/projects/{project_id}/jobs" in schema["paths"]
         assert "/api/v1/projects/{project_id}/events/stream" in schema["paths"]
+        assert "/api/v1/projects/{project_id}/workflows" in schema["paths"]
+        assert (
+            "/api/v1/projects/{project_id}/workflows/{workflow_id}" in schema["paths"]
+        )
         assert "/api/v1/projects/{project_id}/sessions" in schema["paths"]
         assert "/api/v1/projects/{project_id}/chats" not in schema["paths"]
         assert len(schema["paths"]["/api/v1/projects"]["get"]["tags"]) == 1

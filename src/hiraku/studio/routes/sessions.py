@@ -49,7 +49,6 @@ from ..database import (
     JobRow,
     Message,
     ProjectRow,
-    SessionCommand,
     SessionEvent,
 )
 
@@ -1097,47 +1096,23 @@ def prompt_session(
     response_model=OperationResponse,
     response_model_exclude_none=True,
 )
-def cancel_session(
+async def cancel_session(
     project_id: str,
     session_id: str,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> OperationResponse:
     require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    _lock_session_events(db, session_id)
-    db.refresh(session)
-    if session.status == "queued":
-        cancelled = db.execute(
-            update(AgentSession)
-            .where(AgentSession.id == session_id, AgentSession.status == "queued")
-            .values(status="cancelled", updated_at=datetime.now(UTC))
-        ).rowcount
-        if cancelled:
-            db.execute(
-                update(SessionCommand)
-                .where(
-                    SessionCommand.session_id == session_id,
-                    SessionCommand.status == "pending",
-                )
-                .values(status="cancelled", updated_at=datetime.now(UTC))
-            )
-            _event(
-                db,
-                project_id,
-                "session.updated",
-                {"session_id": session.id, "status": "cancelled"},
-            )
-            db.commit()
-            return {"status": "cancelled"}
-        db.refresh(session)
-    if session.status in {"completed", "failed", "cancelled", "cancel_requested"}:
-        raise HTTPException(status_code=409, detail="Session is not active")
-    _session_event(db, session_id, "user", "cancel", {})
-    session.status = "cancel_requested"
-    db.commit()
-    return {"status": session.status}
+    try:
+        status = await request.app.state.agent_sessions.cancel(session_id)
+    except ValueError as exc:
+        if str(exc) == "Session not found":
+            raise HTTPException(status_code=404, detail="Session not found") from exc
+        raise HTTPException(status_code=409, detail="Session is not active") from exc
+    return {"status": status}
 
 
 @router.post(

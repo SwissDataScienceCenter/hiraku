@@ -60,7 +60,8 @@ def _run_agent_session(store, root: Path, task: dict) -> None:
         state = store.runtime_state(session_id)
         if state and (
             state.get("inflight_command_id")
-            or any((state.get("pending_interactions") or {}).values())
+            or state.get("pending_permissions")
+            or state.get("pending_elicitations")
         ):
             store.status(
                 session_id,

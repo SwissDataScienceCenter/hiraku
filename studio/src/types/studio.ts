@@ -22,3 +22,16 @@ export type ChatPromptAttachment = {
   id: string; name: string; type: 'image' | 'document' | 'file'; content_type?: string
   content: ({ type: 'text'; text: string } | { type: 'image' | 'file'; data: string; mime_type: string })[]
 }
+
+export type WorkflowExecution = {
+  id: string; project_id: string; name: string; objective: string; status: string
+  started_at: string; completed_at?: string | null; updated_at: string
+  process_id: number; host_id: string
+  participating_agents?: { id: string; title: string; agent: string }[]
+}
+export type WorkflowTask = {
+  id: number; task_id: string; namespace: string[]; node_name: string; status: string
+  input?: unknown; output?: unknown; error?: string | null
+  session_id?: string | null; turn_id?: string | null
+  started_at?: string | null; completed_at?: string | null
+}

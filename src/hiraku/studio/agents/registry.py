@@ -112,13 +112,6 @@ class AgentRegistry:
                     agents.setdefault(agent, self.inspect(agent))
         return agents
 
-    def installed(self) -> set[str]:
-        return {
-            agent
-            for agent, info in self.available().items()
-            if info.status is AgentStatus.INSTALLED
-        }
-
     def available_ids(self) -> set[str]:
         return {
             agent

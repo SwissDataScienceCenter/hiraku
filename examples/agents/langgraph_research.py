@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -12,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from hiraku.studio.agents.manager import AgentManager
 from hiraku.studio.agents.runtime import AgentSessions
 from hiraku.studio.database import ProjectRow, open_database
+from hiraku.studio.workflows import Workflows, associate_current_task
 
 
 class ResearchState(TypedDict, total=False):
@@ -28,21 +30,28 @@ class ResearchState(TypedDict, total=False):
     refined: str
 
 
-def build_graph(sessions: AgentSessions):
+def build_graph(
+    sessions: AgentSessions,
+    workflow_id: str,
+    *,
+    checkpointer: AsyncSqliteSaver | None = None,
+):
 
     async def ask(
         state: ResearchState,
         role: str,
         session_id: str,
+        turn_id: str,
         prompt: str,
     ) -> str:
         print(f"[{role}] Working...", flush=True)
+        associate_current_task(session_id=session_id, turn_id=turn_id)
 
         result = await asyncio.wait_for(
             sessions.ask(
                 session_id=session_id,
                 text=prompt,
-                client_id=f"{state['workflow_id']}:{role}",
+                client_id=turn_id,
             ),
             timeout=300,
         )
@@ -60,6 +69,7 @@ def build_graph(sessions: AgentSessions):
             state,
             "design",
             state["designer_id"],
+            f"{workflow_id}:turn:design",
             f"""
             You are a scientific hypothesis designer.
 
@@ -83,6 +93,7 @@ def build_graph(sessions: AgentSessions):
             state,
             "review",
             state["reviewer_id"],
+            f"{workflow_id}:turn:review",
             f"""
             You are an independent scientific reviewer.
 
@@ -104,6 +115,7 @@ def build_graph(sessions: AgentSessions):
             state,
             "methodology",
             state["methodologist_id"],
+            f"{workflow_id}:turn:methodology",
             f"""
             You are an experimental methodologist.
 
@@ -125,6 +137,7 @@ def build_graph(sessions: AgentSessions):
             state,
             "refine",
             state["designer_id"],
+            f"{workflow_id}:turn:refine",
             f"""
             Refine your original proposal using these
             independent evaluations.
@@ -169,7 +182,7 @@ def build_graph(sessions: AgentSessions):
 
     builder.add_edge("refine", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
 
 
 async def main():
@@ -183,8 +196,6 @@ async def main():
 
     sessions = AgentSessions(manager)
     workflow_id = str(uuid4())
-
-    created = []
 
     try:
         with factory() as db:
@@ -204,10 +215,9 @@ async def main():
                 project_id=project.id,
                 agent="codex",
                 title=role,
-                idempotency_key=f"{workflow_id}:{role}",
+                idempotency_key=f"{workflow_id}:agent:{role.lower()}",
             )
 
-            created.append(session)
             print(f"[{role}] Created: {session.id}")
 
             return session.id
@@ -215,8 +225,6 @@ async def main():
         designer_id = await create_agent("Designer")
         reviewer_id = await create_agent("Reviewer")
         methodologist_id = await create_agent("Methodologist")
-
-        graph = build_graph(sessions)
 
         initial_state: ResearchState = {
             "workflow_id": workflow_id,
@@ -226,26 +234,33 @@ async def main():
             "methodologist_id": methodologist_id,
         }
 
-        final_state = initial_state
+        project_root = Path(project.root_path)
+        checkpoint_path = project_root / ".hiraku" / "workflow-checkpoints.sqlite"
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        async with AsyncSqliteSaver.from_conn_string(
+            str(checkpoint_path)
+        ) as checkpointer:
+            graph = build_graph(sessions, workflow_id, checkpointer=checkpointer)
+            workflows = Workflows(factory)
+            final_state = initial_state
+            async for event in workflows.stream(
+                project_id=project.id,
+                name="Hypothesis refinement",
+                objective=objective,
+                graph=graph,
+                inputs=initial_state,
+                workflow_id=workflow_id,
+                config={"configurable": {"thread_id": workflow_id}},
+            ):
+                print(event, flush=True)
+                if event.get("kind") == "workflow.update":
+                    for update in event["payload"]["updates"].values():
+                        if isinstance(update, dict):
+                            final_state.update(update)
 
-        async for state in graph.astream(
-            initial_state,
-            stream_mode="values",
-        ):
-            final_state = state
-
-        print(final_state["refined"])
+        print(final_state.get("refined", ""))
 
     finally:
-        cleanup = await asyncio.gather(
-            *(sessions.cancel(s.id) for s in created),
-            return_exceptions=True,
-        )
-
-        for session, outcome in zip(created, cleanup, strict=False):
-            if isinstance(outcome, BaseException):
-                print(f"Cleanup failed for {session.id}: {outcome}")
-
         engine.dispose()
 
 

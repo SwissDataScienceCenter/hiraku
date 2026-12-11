@@ -115,6 +115,11 @@ def test_fresh_sqlite_app_starts_and_retries_with_history(
     tmp_path, monkeypatch
 ) -> None:
     app, project_id, session_id = _app(tmp_path)
+    # Startup recovery should not depend on an ACP harness installed locally.
+    monkeypatch.setattr(
+        "hiraku.studio.agents.registry.AgentRegistry.resolve",
+        lambda _registry, _agent: None,
+    )
     submitted = []
     monkeypatch.setattr(
         app.state.agent_manager,
