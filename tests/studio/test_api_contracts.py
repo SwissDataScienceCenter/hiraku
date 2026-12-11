@@ -25,6 +25,7 @@ from hiraku.studio.routes.sessions import (
     delete_agent_session,
     get_agent_session,
     list_agent_sessions,
+    list_session_messages,
     prompt_session,
     retry_agent_session,
 )
@@ -333,6 +334,21 @@ def test_prompt_delivery_is_idempotent_and_persisted(tmp_path) -> None:
     with app.state.sessions() as db:
         assert get_agent_session(project_id, session_id, db)["is_generating"] is False
         assert list_agent_sessions(project_id, db)[0]["is_generating"] is False
+        db.add(
+            Message(
+                id="assistant-retry-1",
+                session_id=session_id,
+                role="assistant",
+                content="Done",
+                delivery_id="assistant:retry-1",
+            )
+        )
+        db.commit()
+        messages = list_session_messages(project_id, session_id, db)
+        assert any(
+            message["role"] == "assistant" and message["client_id"] == "retry-1"
+            for message in messages
+        )
         assert (
             db.scalar(
                 select(func.count())

@@ -259,9 +259,13 @@ def session_response(
 
 
 def message_response(row: Message) -> dict[str, Any]:
+    client_id = row.delivery_id
+    if row.role == "assistant" and client_id and client_id.startswith("assistant:"):
+        client_id = client_id.removeprefix("assistant:")
     return {
         "id": row.id,
         "role": row.role,
         "content": row.content,
+        "client_id": client_id,
         "created_at": row.created_at.isoformat(),
     }

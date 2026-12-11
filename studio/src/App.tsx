@@ -66,6 +66,7 @@ import { ErrorState } from '../@/components/assistant-ui/elements/error-state'
 import { AgentPlan } from '../@/components/assistant-ui/elements/agent-plan'
 import { ToolTimeline } from '../@/components/assistant-ui/elements/tool-timeline'
 import { ToolGroup } from '../@/components/assistant-ui/elements/tool-group.aui'
+import { Image as AssistantImage } from '../@/components/assistant-ui/elements/image'
 import { ComposerBar, ComposerContext } from '../@/components/assistant-ui/elements/composer'
 import { ConversationMapAui } from '../@/components/assistant-ui/elements/conversation-map.aui'
 import { ApprovalCard } from '../@/components/assistant-ui/elements/approval-card'
@@ -92,12 +93,16 @@ type Job = {
   id: string; record_id?: string; executor: string
   command: string[]; state: string; result?: JobResult; updated_at: string
 }
-type StoredChatMessage = { id: string; role: 'user' | 'assistant'; content: string; session_id?: string | null; created_at: string }
+type StoredChatMessage = { id: string; role: 'user' | 'assistant'; content: string; client_id?: string | null; session_id?: string | null; created_at: string }
 type PromptAttachment = ChatPromptAttachment
 type SessionEvent = {
   id: number; source: string; kind: string; payload: SessionEventPayload; created_at?: string
 }
-type SessionContentPart = { type?: string; text?: string; content?: SessionContentPart[] }
+type SessionContentPart = {
+  type?: string; text?: string; content?: SessionContentPart | SessionContentPart[]
+  data?: string; mimeType?: string; mime_type?: string; uri?: string
+  resource?: { blob?: string; mimeType?: string; uri?: string }
+}
 type SessionEventPayload = {
   client_id?: string; message_id?: string; text?: string; messageId?: string; message?: string
   options?: unknown[]
@@ -107,7 +112,7 @@ type SessionEventPayload = {
   capabilities?: { cancel?: Record<string, unknown> | null } | null
   cwd?: string | null; toolCallId?: string; toolCall?: Record<string, unknown>; status?: string
   entries?: { content?: string; status?: string }[]
-  content?: string | { text?: string } | SessionContentPart[]
+  content?: string | SessionContentPart | SessionContentPart[]
   attachments?: PromptAttachment[]
   permission_id?: string; tool_call?: unknown; elicitation_id?: string; request_id?: string
   option_id?: string | null; cancel?: boolean
@@ -145,6 +150,7 @@ function isElicitationRequest(event: SessionEvent): event is SessionEvent & { pa
 function AgentToolCall(part: { toolName: string; argsText: string; args: unknown; result?: unknown; artifact?: unknown; isError?: boolean; status: { type: string } }) {
   const result = part.result && typeof part.result === 'object' ? part.result as { acpStatus?: string; value?: unknown } : undefined
   const output = result?.value ?? part.result ?? part.artifact
+  const outputImage = findImageSource(output)
   const args = part.args && typeof part.args === 'object' ? part.args as Record<string, unknown> : {}
   const command = args.command ?? args.cmd
   const path = args.path ?? args.file_path ?? args.filePath
@@ -162,9 +168,40 @@ function AgentToolCall(part: { toolName: string; argsText: string; args: unknown
     </summary>
     <div className="assistant-tool-call-content">
       <strong>Input</strong><pre>{part.argsText || JSON.stringify(part.args, null, 2)}</pre>
-      {output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
+      {outputImage
+        ? <><strong>Result</strong><AssistantImage type="image" image={outputImage} status={{ type: 'complete' }} /></>
+        : output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
     </div>
   </details>
+}
+
+function findImageSource(value: unknown, depth = 0): string | undefined {
+  if (depth > 5 || !value) return undefined
+  if (typeof value === 'string') {
+    if (/^(data:image\/|https?:\/\/)/i.test(value)) return value
+    const mimeType = value.startsWith('iVBORw0KGgo') ? 'image/png'
+      : value.startsWith('/9j/') ? 'image/jpeg'
+        : value.startsWith('R0lGOD') ? 'image/gif'
+          : value.startsWith('UklGR') ? 'image/webp'
+            : undefined
+    if (mimeType) return `data:${mimeType};base64,${value}`
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => findImageSource(item, depth + 1)).find(Boolean)
+  }
+  if (typeof value !== 'object') return undefined
+  const item = value as Record<string, unknown>
+  const mimeType = item.mimeType ?? item.mime_type
+  if (typeof item.data === 'string' && typeof mimeType === 'string' && mimeType.startsWith('image/')) {
+    return item.data.startsWith('data:image/') ? item.data : `data:${mimeType};base64,${item.data}`
+  }
+  if (typeof item.image === 'string' && /^(data:image\/|https?:\/\/)/i.test(item.image)) return item.image
+  if (typeof item.uri === 'string' && /^(data:image\/|https?:\/\/)/i.test(item.uri)) return item.uri
+  for (const key of ['content', 'resource', 'result', 'value', 'output']) {
+    const source = findImageSource(item[key], depth + 1)
+    if (source) return source
+  }
+  return undefined
 }
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 class PdfAttachmentAdapter implements AttachmentAdapter {
@@ -953,7 +990,40 @@ function ChatActions({ projectId, chat, onDeleted }: { projectId: string; chat: 
 
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
 type ACPToolPart = { type: 'tool-call'; toolCallId: string; toolName: string; args: ToolCallMessagePart['args']; argsText: string; result?: unknown; isError?: boolean; isPreliminary?: boolean }
-type ACPMessagePart = { type: 'text'; text: string; plan?: boolean } | ACPToolPart
+type ACPMessagePart = { type: 'text'; text: string; plan?: boolean } | { type: 'image'; id?: string; image: string; filename?: string } | ACPToolPart
+
+function appendACPContent(parts: ACPMessagePart[], content: SessionEventPayload['content']) {
+  const blocks = Array.isArray(content) ? content : [content]
+  for (const block of blocks) {
+    if (typeof block === 'string') {
+      appendTextPart(parts, block)
+      continue
+    }
+    if (!block || typeof block !== 'object') continue
+    const mimeType = block.mimeType ?? block.mime_type
+    const resource = block.type === 'resource' ? block.resource : undefined
+    const image = block.type === 'image'
+      ? typeof block.data === 'string' && mimeType?.startsWith('image/')
+        ? `data:${mimeType};base64,${block.data}`
+        : block.uri
+      : resource?.mimeType?.startsWith('image/') && resource.blob
+        ? `data:${resource.mimeType};base64,${resource.blob}`
+        : undefined
+    if (image) {
+      parts.push({ type: 'image', image })
+      continue
+    }
+    const text = typeof block.text === 'string' ? block.text : contentText(block.content)
+    appendTextPart(parts, text)
+  }
+}
+
+function appendTextPart(parts: ACPMessagePart[], text: string) {
+  if (!text) return
+  const last = parts.at(-1)
+  if (last?.type === 'text' && !last.plan) last.text += text
+  else parts.push({ type: 'text', text })
+}
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
@@ -981,7 +1051,7 @@ function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: 
   return <>
     {newDay && <div role="separator" className="my-2 flex items-center gap-3 px-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />{day}<span className="h-px flex-1 bg-border" /></div>}
     <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full px-2 text-sm leading-relaxed', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
-      <MessagePrimitive.Parts components={{ Text: ChatTextPart, ToolGroup, tools: { Fallback: AgentToolCall } }} />
+      <MessagePrimitive.Parts components={{ Text: ChatTextPart, Image: AssistantImage, ToolGroup, tools: { Fallback: AgentToolCall } }} />
       {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
       {failed && <MessageFailure detail={detail} onRetry={onRetry} />}
       {message.role === 'assistant' && message.status?.type !== 'running' && <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
@@ -1282,10 +1352,7 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
         continue
       }
       if (event.kind === 'agent_message_chunk') {
-        const chunk = contentText(payload.content)
-        const last = reply.parts.at(-1)
-        if (last?.type === 'text' && !last.plan) last.text += chunk
-        else if (chunk) reply.parts.push({ type: 'text', text: chunk })
+        appendACPContent(reply.parts, payload.content)
         continue
       }
       if (event.kind === 'plan' || event.kind === 'plan_update') {
@@ -1320,6 +1387,15 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
       } as ACPToolPart
       if (index === undefined) { reply.tools.set(id, reply.parts.length); reply.parts.push(call) }
       else reply.parts[index] = call
+      const image = findImageSource(output)
+      if (image) {
+        const imageId = `tool-image-${id}`
+        const imageIndex = reply.parts.findIndex((part) => part.type === 'image' && part.id === imageId)
+        const duplicateImageIndex = reply.parts.findIndex((part) => part.type === 'image' && part.image === image)
+        const imagePart: ACPMessagePart = { type: 'image', id: imageId, image }
+        if (imageIndex !== -1) reply.parts[imageIndex] = imagePart
+        else if (duplicateImageIndex === -1) reply.parts.push(imagePart)
+      }
     }
     return replies
   }, [events, nativeSessionId])
@@ -1340,10 +1416,10 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
       .map((event) => [event.payload.message_id!, fromPromptAttachments(event.payload.attachments)]))
     const persisted = storedMessages.map((message) => {
       if (message.role === 'user') {
-        currentClientId = clientByUserMessage.get(message.id)
+        currentClientId = message.client_id ?? clientByUserMessage.get(message.id)
         return { id: message.id, role: message.role, content: message.content, attachments: attachmentsByMessageId.get(message.id) ?? [], createdAt: new Date(message.created_at) }
       }
-      const clientId = currentClientId
+      const clientId = message.client_id ?? currentClientId
       currentClientId = undefined
       const reply = clientId ? acpReplies.get(clientId) : undefined
       if (!reply) return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
@@ -1371,11 +1447,11 @@ function SessionChat({ projectId, session, onRetry }: { projectId: string; sessi
       return { id: message.id, role: message.role, content: parts, status, createdAt: new Date(message.created_at) }
     })
     const storedIds = new Set(storedMessages.map((message) => message.id))
-    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && (reply.parts.length || (isRunning && !reply.done))).flatMap(([id, reply]) => {
+    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && isRunning && !reply.done).flatMap(([id, reply]) => {
       const content = reply.parts.filter((part) => part.type !== 'text' || part.plan || !storedMessages.some(
         (message) => message.role === 'assistant' && message.content.includes(part.text),
       ))
-      return content.length || (isRunning && !reply.done) || reply.failed ? [{
+      return content.length || !reply.done || reply.failed ? [{
         id: `stream-${id}`,
         role: 'assistant' as const,
         content,
