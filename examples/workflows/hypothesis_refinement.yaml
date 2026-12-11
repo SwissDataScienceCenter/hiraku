@@ -1,0 +1,76 @@
+version: 1
+id: hypothesis-refinement
+name: Hypothesis refinement
+inputs:
+  objective:
+    type: text
+    required: true
+agents:
+  designer:
+    agent: codex
+    title: Designer
+  reviewer:
+    agent: codex
+    title: Reviewer
+  methodologist:
+    agent: codex
+    title: Methodologist
+steps:
+  - id: design
+    type: agent.invoke
+    agent: designer
+    prompt: |
+      You are a scientific hypothesis designer.
+
+      Research objective:
+      {{ inputs.objective }}
+
+      Inspect existing project records, experiments, source code, and evidence.
+      Propose a novel, falsifiable hypothesis and a reproducible experiment.
+      Do not modify files or submit jobs.
+  - id: review
+    type: agent.invoke
+    agent: reviewer
+    prompt: |
+      You are an independent scientific reviewer. Critically evaluate:
+
+      {{ steps.design.output }}
+
+      Assess novelty, validity, assumptions, and potential confounders.
+      Do not modify files or submit jobs.
+  - id: methodology
+    type: agent.invoke
+    agent: methodologist
+    prompt: |
+      You are an experimental methodologist. Evaluate:
+
+      {{ steps.design.output }}
+
+      Assess experimental design, baselines, metrics, reproducibility,
+      and feasibility. Do not modify files or submit jobs.
+  - id: refine
+    type: agent.invoke
+    agent: designer
+    prompt: |
+      Refine your original proposal using these independent evaluations.
+
+      Scientific review:
+      {{ steps.review.output }}
+
+      Methodological review:
+      {{ steps.methodology.output }}
+
+      Return a final proposal containing hypothesis, motivation, experimental
+      design, baselines, metrics, success criteria, and limitations.
+      Do not execute the experiment.
+connections:
+  - from: design
+    to: review
+  - from: design
+    to: methodology
+  - from:
+      - review
+      - methodology
+    to: refine
+outputs:
+  refined: "{{ steps.refine.output }}"

@@ -26,7 +26,12 @@ from .agents.runtime import AgentSessions
 from .api_schemas import (
     StudioSettings,
 )
-from .database import Base, ProjectRow, open_database, validate_database_schema
+from .database import (
+    Base,
+    ProjectRow,
+    open_database,
+    validate_database_schema,
+)
 from .job_manager import JobManager
 from .routes.events import router as events_router
 from .routes.jobs import router as jobs_router
@@ -137,6 +142,7 @@ def create_app(
     app.state.agent_manager = AgentManager(sessions, db_path)
     app.state.agent_sessions = AgentSessions(app.state.agent_manager)
     app.state.job_manager = JobManager(sessions)
+    app.state.workflow_tasks = set()
 
     def start_saved_projects() -> None:
         if config.project_path:
@@ -176,7 +182,10 @@ def create_app(
             yield
         finally:
             recovery_task.cancel()
-            await asyncio.gather(recovery_task, return_exceptions=True)
+            workflow_tasks = list(app.state.workflow_tasks)
+            for task in workflow_tasks:
+                task.cancel()
+            await asyncio.gather(recovery_task, *workflow_tasks, return_exceptions=True)
 
     app.router.lifespan_context = lifespan
 

@@ -135,6 +135,7 @@ class WorkflowResponse(BaseModel):
     host_id: str
     participating_agents: list[WorkflowParticipantResponse] = []
     graph: dict[str, Any] | None = None
+    definition_snapshot: dict[str, Any] | None = None
     inputs: Any = None
     outputs: Any = None
     error: str | None = None

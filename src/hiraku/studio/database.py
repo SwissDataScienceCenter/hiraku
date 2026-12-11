@@ -305,7 +305,7 @@ class ProjectEvent(Base):
 
 
 class WorkflowExecution(Base):
-    """Durable metadata for a graph executing in an external Python process."""
+    """Durable metadata for one native graph execution."""
 
     __tablename__ = "studio_workflow_executions"
     __table_args__ = (
@@ -320,6 +320,7 @@ class WorkflowExecution(Base):
     objective: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(30), default="running")
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    definition_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     inputs: Mapped[Any] = mapped_column(JSON, default=dict)
     outputs: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text)
