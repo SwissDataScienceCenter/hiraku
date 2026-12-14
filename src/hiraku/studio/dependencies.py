@@ -7,7 +7,7 @@ from collections.abc import Generator
 from fastapi import HTTPException, Request
 from sqlalchemy.orm import Session
 
-from .database import ProjectRow
+from ..persistence.database import ProjectRow
 
 
 def get_db(request: Request) -> Generator[Session, None, None]:

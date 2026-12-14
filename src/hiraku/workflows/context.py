@@ -14,11 +14,11 @@ from langgraph.config import get_config
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from ..agents.manager import AgentManager
+from ..agents.runtime import AgentSessions, SessionHandle
+from ..persistence.database import ProjectRow, open_database
 from ..project import Project
-from .agents.manager import AgentManager
-from .agents.runtime import AgentSessions, SessionHandle
-from .database import ProjectRow, open_database
-from .workflows import Workflows, associate_current_task
+from .monitor import Workflows, associate_current_task
 
 
 class WorkflowContext(AbstractAsyncContextManager):

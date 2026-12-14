@@ -6,7 +6,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from hiraku.studio.workflow_context import WorkflowContext
+from hiraku.workflows import WorkflowContext
 
 
 class ResearchState(TypedDict, total=False):

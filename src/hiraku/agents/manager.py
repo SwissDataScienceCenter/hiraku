@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from ..database import AgentSession, ProjectRow
+from ..persistence.database import AgentSession, ProjectRow
 from .keeper import recover_keepers, start_keeper
 from .registry import AgentRegistry
 from .store import AgentStore

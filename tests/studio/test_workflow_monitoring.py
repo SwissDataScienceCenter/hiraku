@@ -16,16 +16,16 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from sqlalchemy import create_engine, select
 
-from hiraku.studio.agents.runtime import AgentSessions
-from hiraku.studio.api import create_app
-from hiraku.studio.database import (
+from hiraku.agents.runtime import AgentSessions
+from hiraku.persistence.database import (
     AgentSession,
     ProjectEvent,
     ProjectRow,
     WorkflowExecution,
     WorkflowTask,
 )
-from hiraku.studio.workflows import Workflows, associate_current_task
+from hiraku.studio.server import create_app
+from hiraku.workflows.monitor import Workflows, associate_current_task
 
 MOCK_AGENT = Path(__file__).parents[1] / "fixtures" / "acp" / "mock_agent.py"
 

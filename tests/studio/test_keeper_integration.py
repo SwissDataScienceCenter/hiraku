@@ -14,12 +14,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from hiraku.studio.agents.manager import AgentManager
-from hiraku.studio.agents.runtime import AgentSessions
-from hiraku.studio.agents.store import AgentStore
-from hiraku.studio.api import create_app
-from hiraku.studio.api_events import add_session_event
-from hiraku.studio.database import (
+from hiraku.agents.manager import AgentManager
+from hiraku.agents.runtime import AgentSessions
+from hiraku.agents.store import AgentStore
+from hiraku.persistence.database import (
     AgentSession,
     Base,
     JobRow,
@@ -28,6 +26,8 @@ from hiraku.studio.database import (
     SessionCommand,
     SessionEvent,
 )
+from hiraku.persistence.events import add_session_event
+from hiraku.studio.server import create_app
 
 MOCK_AGENT = Path(__file__).parents[1] / "fixtures" / "acp" / "mock_agent.py"
 

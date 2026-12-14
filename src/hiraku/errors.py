@@ -25,6 +25,10 @@ class ValidationError(HirakuError):
     """A Hiraku value or document is invalid."""
 
 
+class EventConflictError(HirakuError):
+    """A persisted event delivery ID was already used for different data."""
+
+
 class AmbiguousReferenceError(ValidationError):
     """A record reference cannot be resolved to one record."""
 

@@ -1,10 +1,10 @@
-from hiraku.studio.agents.registry import AgentRegistry, AgentStatus
+from hiraku.agents.registry import AgentRegistry, AgentStatus
 
 
 def test_npx_makes_codex_launchable(monkeypatch) -> None:
     monkeypatch.delenv("HIRAKU_STUDIO_CODEX_ACP_COMMAND", raising=False)
     monkeypatch.setattr(
-        "hiraku.studio.agents.registry.shutil.which",
+        "hiraku.agents.registry.shutil.which",
         lambda name: "/usr/bin/npx" if name == "npx" else None,
     )
 
@@ -25,9 +25,7 @@ def test_invalid_command_override_is_unavailable(monkeypatch) -> None:
 
 def test_agents_are_inspected_without_package_runner(monkeypatch) -> None:
     monkeypatch.delenv("HIRAKU_STUDIO_CODEX_ACP_COMMAND", raising=False)
-    monkeypatch.setattr(
-        "hiraku.studio.agents.registry.shutil.which", lambda _name: None
-    )
+    monkeypatch.setattr("hiraku.agents.registry.shutil.which", lambda _name: None)
 
     registry = AgentRegistry()
     info = registry.inspect("codex")

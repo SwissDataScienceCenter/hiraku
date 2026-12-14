@@ -18,6 +18,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...errors import ValidationError as HirakuValidationError
+from ...persistence.database import (
+    AgentSession,
+    ProjectEvent,
+    WorkflowExecution,
+    WorkflowTask,
+)
+from ...workflows.context import WorkflowContext
 from ...workflows.declarative import (
     WorkflowDefinition,
     compile_workflow,
@@ -26,14 +33,12 @@ from ...workflows.declarative import (
     validate_workflow_mapping,
     workflow_yaml,
 )
-from ..api_dependencies import get_db, require_project
-from ..api_responses import (
+from ..dependencies import get_db, require_project
+from ..responses import (
     WorkflowListResponse,
     WorkflowResponse,
     WorkflowTaskResponse,
 )
-from ..database import AgentSession, ProjectEvent, WorkflowExecution, WorkflowTask
-from ..workflow_context import WorkflowContext
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/workflows", tags=["workflows"])
 _STALE_AFTER = timedelta(seconds=45)
@@ -74,7 +79,7 @@ def list_definitions(
     project_id: str, db: Session = Depends(get_db)
 ) -> list[dict[str, Any]]:
     require_project(project_id, db)
-    from ..database import ProjectRow
+    from ...persistence.database import ProjectRow
 
     row = db.get(ProjectRow, project_id)
     if row is None:
@@ -128,7 +133,7 @@ def get_definition(
     project_id: str, definition_id: str, db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     require_project(project_id, db)
-    from ..database import ProjectRow
+    from ...persistence.database import ProjectRow
 
     project = db.get(ProjectRow, project_id)
     if project is None:
@@ -153,7 +158,7 @@ def save_definition(
     definition = validate_workflow_mapping(result["definition"])
     if definition.id != definition_id:
         raise HTTPException(status_code=422, detail="Definition ID does not match URL")
-    from ..database import ProjectRow
+    from ...persistence.database import ProjectRow
 
     project = db.get(ProjectRow, project_id)
     if project is None:
@@ -175,7 +180,7 @@ async def run_definition(
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     require_project(project_id, db)
-    from ..database import ProjectRow
+    from ...persistence.database import ProjectRow
 
     project = db.get(ProjectRow, project_id)
     if project is None:

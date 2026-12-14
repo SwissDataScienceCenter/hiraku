@@ -7,10 +7,10 @@ from pathlib import Path
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
-from hiraku.studio.agents.manager import AgentManager
-from hiraku.studio.agents.runtime import AgentSessions
-from hiraku.studio.database import ProjectRow, validate_database_schema
-from hiraku.studio.storage import studio_data_dir
+from hiraku.agents import AgentSessions
+from hiraku.agents.manager import AgentManager
+from hiraku.persistence.database import ProjectRow, validate_database_schema
+from hiraku.persistence.storage import studio_data_dir
 
 
 def open_project_sessions(project_path: str | Path):

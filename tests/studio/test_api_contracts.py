@@ -3,14 +3,7 @@ from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select
 
-from hiraku.studio.api import StudioSettings, create_app
-from hiraku.studio.api_schemas import (
-    ElicitationDecision,
-    PermissionDecision,
-    SessionCreate,
-    SessionPrompt,
-)
-from hiraku.studio.database import (
+from hiraku.persistence.database import (
     AgentSession,
     JobRow,
     Message,
@@ -29,6 +22,14 @@ from hiraku.studio.routes.sessions import (
     prompt_session,
     retry_agent_session,
 )
+from hiraku.studio.schemas import (
+    ElicitationDecision,
+    PermissionDecision,
+    SessionCreate,
+    SessionPrompt,
+    StudioSettings,
+)
+from hiraku.studio.server import create_app
 
 
 def _app(tmp_path):
@@ -88,7 +89,7 @@ def test_empty_sessions_are_the_persistent_resource(tmp_path, monkeypatch) -> No
     app, project_id, _ = _app(tmp_path)
     submitted = []
     monkeypatch.setattr(
-        "hiraku.studio.agents.registry.AgentRegistry.resolve",
+        "hiraku.agents.registry.AgentRegistry.resolve",
         lambda _registry, _agent: object(),
     )
     monkeypatch.setattr(
@@ -119,7 +120,7 @@ def test_fresh_sqlite_app_starts_and_retries_with_history(
     app, project_id, session_id = _app(tmp_path)
     # Startup recovery should not depend on an ACP harness installed locally.
     monkeypatch.setattr(
-        "hiraku.studio.agents.registry.AgentRegistry.resolve",
+        "hiraku.agents.registry.AgentRegistry.resolve",
         lambda _registry, _agent: None,
     )
     submitted = []

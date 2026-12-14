@@ -15,7 +15,12 @@ from langgraph.config import get_config, get_stream_writer
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from .database import AgentSession, ProjectEvent, WorkflowExecution, WorkflowTask
+from ..persistence.database import (
+    AgentSession,
+    ProjectEvent,
+    WorkflowExecution,
+    WorkflowTask,
+)
 
 _TERMINAL = {"completed", "failed", "interrupted"}
 

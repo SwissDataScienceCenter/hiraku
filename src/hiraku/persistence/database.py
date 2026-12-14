@@ -1,4 +1,4 @@
-"""SQLite persistence models for Hiraku Studio."""
+"""SQLite models and engine setup shared by Hiraku runtime capabilities."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class Base(DeclarativeBase):
 
 
 def open_database(database: Path | None = None) -> Engine:
-    """Initialize the local Studio database."""
+    """Initialize the local Hiraku runtime database."""
     if database is None:
         from .storage import studio_data_dir
 
@@ -105,7 +105,8 @@ def validate_database_schema(engine) -> None:
     if issues:
         details = "; ".join(issues)
         raise RuntimeError(
-            "The Studio database has an incompatible schema and was left unchanged: "
+            "The Hiraku runtime database has an incompatible schema and was left "
+            "unchanged: "
             f"{details}. Stop Studio, back up the database file, then move it aside "
             "and restart Studio to create a fresh database."
         )

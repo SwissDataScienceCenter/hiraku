@@ -8,12 +8,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from sqlalchemy.orm import Session
 
 from ...errors import HirakuError
+from ...persistence.database import ProjectRow
+from ...persistence.events import add_project_event
 from ...project import Project
 from ...record import Record, Vault
-from ..api_dependencies import get_db, require_project
-from ..api_events import add_project_event
-from ..api_responses import RecordResponse, local_record_response, record_revision
-from ..database import ProjectRow
+from ..dependencies import get_db, require_project
+from ..responses import RecordResponse, local_record_response, record_revision
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/records", tags=["records"])
 _EDITOR_ROLES = {"owner", "editor"}

@@ -12,8 +12,8 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from .api_events import add_project_event
-from .database import JobRow, ProjectRow
+from ..persistence.database import JobRow, ProjectRow
+from ..persistence.events import add_project_event
 
 logger = logging.getLogger(__name__)
 

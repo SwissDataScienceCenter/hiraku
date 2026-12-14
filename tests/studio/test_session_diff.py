@@ -3,7 +3,7 @@ import subprocess
 import pytest
 from fastapi import HTTPException
 
-from hiraku.studio.agents.session import _session_worktree
+from hiraku.agents.session import _session_worktree
 from hiraku.studio.routes.sessions import (
     _session_diff_base,
     _session_diff_lines,

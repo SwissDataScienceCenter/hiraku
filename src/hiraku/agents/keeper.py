@@ -19,7 +19,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 from sqlalchemy import select, update
 
-from ..database import AgentSession, ProjectRow, SessionCommand
+from ..persistence.database import AgentSession, ProjectRow, SessionCommand
 from .registry import AgentRegistry
 from .store import AgentStore
 
@@ -155,7 +155,7 @@ def _spawn_keeper(
             [
                 sys.executable,
                 "-m",
-                "hiraku.studio.agents.session",
+                "hiraku.agents.session",
                 "session-keeper",
             ],
             cwd=root,

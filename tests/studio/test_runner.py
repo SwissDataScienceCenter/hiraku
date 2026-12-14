@@ -2,8 +2,8 @@ import subprocess
 
 import pytest
 
-import hiraku.studio.agents.session as runner
-from hiraku.studio.agents.session import (
+import hiraku.agents.session as runner
+from hiraku.agents.session import (
     _session_worktree,
 )
 
@@ -111,7 +111,7 @@ def test_studio_data_dir_does_not_copy_legacy_database(tmp_path, monkeypatch) ->
     import sqlite3
     from pathlib import Path
 
-    from hiraku.studio.storage import studio_data_dir
+    from hiraku.persistence.storage import studio_data_dir
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     legacy = tmp_path / ".hiraku/studio/studio.sqlite"

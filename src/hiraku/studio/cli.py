@@ -27,7 +27,7 @@ def studio_command(port: int) -> None:
                 sys.executable,
                 "-m",
                 "uvicorn",
-                "hiraku.studio.api:create_app",
+                "hiraku.studio.server:create_app",
                 "--factory",
                 "--host",
                 "127.0.0.1",

@@ -3,7 +3,8 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
-from hiraku.studio.api import StudioSettings, create_app
+from hiraku.studio.schemas import StudioSettings
+from hiraku.studio.server import create_app
 
 
 def test_settings_reads_ssh_hosts_and_stores_global_wandb_key(

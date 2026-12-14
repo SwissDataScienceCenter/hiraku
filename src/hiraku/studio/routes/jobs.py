@@ -9,18 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...persistence.database import JobRow, ProjectRow
+from ...persistence.events import add_project_event
 from ...project import Project
 from ...tracking.base import Run
-from ..api_dependencies import get_db, require_project
-from ..api_events import add_project_event
-from ..api_responses import (
+from ..dependencies import get_db, require_project
+from ..responses import (
     JobResponse,
     LeaderboardResponse,
     OperationResponse,
     job_response,
 )
-from ..api_schemas import JobCreate
-from ..database import JobRow, ProjectRow
+from ..schemas import JobCreate
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}", tags=["jobs"])
 
@@ -41,7 +41,7 @@ def submit_job(
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    from ..runner import _executors
+    from ...compute.runner import _executors
 
     if body.executor not in _executors():
         raise HTTPException(status_code=409, detail="Compute executor is unavailable")

@@ -8,8 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ..persistence.database import AgentSession, JobRow, Message
 from ..record import Record, Vault
-from .database import AgentSession, JobRow, Message
 
 
 class OperationResponse(BaseModel):

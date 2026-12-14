@@ -9,13 +9,17 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
-from ..api_events import add_project_event, add_session_event, lock_session_events
-from ..database import (
+from ..persistence.database import (
     AgentSession,
     Message,
     ProjectRow,
     SessionCommand,
     SessionEvent,
+)
+from ..persistence.events import (
+    add_project_event,
+    add_session_event,
+    lock_session_events,
 )
 
 

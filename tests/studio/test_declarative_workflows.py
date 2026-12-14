@@ -11,13 +11,13 @@ from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import create_engine, select
 
 from hiraku.errors import ValidationError
-from hiraku.studio.api import create_app
-from hiraku.studio.database import (
+from hiraku.persistence.database import (
     ProjectRow,
     WorkflowExecution,
     WorkflowTask,
 )
-from hiraku.studio.workflow_context import WorkflowContext
+from hiraku.studio.server import create_app
+from hiraku.workflows import WorkflowContext
 from hiraku.workflows.declarative import (
     compile_workflow,
     merge_step_outputs,
@@ -118,11 +118,11 @@ def test_declarative_hypothesis_workflow_runs_through_mock_acp(
                     id="project",
                     name="Workflow monitor",
                     root_path=str(root),
-                    agent_settings={"mock": True},
+                    agent_settings={"codex": True},
                 )
             )
         monkeypatch.setenv(
-            "HIRAKU_STUDIO_MOCK_ACP_COMMAND",
+            "HIRAKU_STUDIO_CODEX_ACP_COMMAND",
             f"{shlex.quote(sys.executable)} {shlex.quote(str(_FIXTURE))}",
         )
         definition = parse_workflow_yaml(_DEFINITION.read_text(encoding="utf-8"))

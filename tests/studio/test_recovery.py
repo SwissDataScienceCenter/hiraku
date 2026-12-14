@@ -1,13 +1,19 @@
+import importlib.util
 import threading
 
 from filelock import FileLock
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from hiraku.studio.agents.keeper import _recover_keeper, session_directory, start_keeper
-from hiraku.studio.agents.registry import AgentRegistry
-from hiraku.studio.agents.store import AgentStore
-from hiraku.studio.database import AgentSession, Base, ProjectRow, SessionCommand
+from hiraku.agents.keeper import (
+    _recover_keeper,
+    _spawn_keeper,
+    session_directory,
+    start_keeper,
+)
+from hiraku.agents.registry import AgentRegistry
+from hiraku.agents.store import AgentStore
+from hiraku.persistence.database import AgentSession, Base, ProjectRow, SessionCommand
 
 
 def _store(tmp_path):
@@ -34,16 +40,12 @@ def test_idle_keeper_failure_claims_one_native_session_restore(
 ) -> None:
     sessions, store = _store(tmp_path)
     launched = []
+    monkeypatch.setattr("hiraku.agents.keeper.keeper_running", lambda _path: False)
     monkeypatch.setattr(
-        "hiraku.studio.agents.keeper.keeper_running", lambda _path: False
-    )
-    monkeypatch.setattr(
-        "hiraku.studio.agents.keeper._spawn_keeper",
+        "hiraku.agents.keeper._spawn_keeper",
         lambda **kwargs: launched.append(kwargs) or object(),
     )
-    monkeypatch.setattr(
-        "hiraku.studio.agents.keeper._wait_for_keeper", lambda *_args: None
-    )
+    monkeypatch.setattr("hiraku.agents.keeper._wait_for_keeper", lambda *_args: None)
     registry = AgentRegistry()
     monkeypatch.setattr(registry, "resolve", lambda _agent: ["mock-acp"])
 
@@ -81,11 +83,9 @@ def test_uncertain_running_command_is_interrupted_without_replay(
             )
         )
     launched = []
+    monkeypatch.setattr("hiraku.agents.keeper.keeper_running", lambda _path: False)
     monkeypatch.setattr(
-        "hiraku.studio.agents.keeper.keeper_running", lambda _path: False
-    )
-    monkeypatch.setattr(
-        "hiraku.studio.agents.keeper._spawn_keeper",
+        "hiraku.agents.keeper._spawn_keeper",
         lambda **kwargs: launched.append(kwargs),
     )
     registry = AgentRegistry()
@@ -123,7 +123,7 @@ def test_concurrent_keeper_start_claims_only_one_process(tmp_path, monkeypatch) 
         assert lock_held.wait(timeout=2)
         return Process()
 
-    monkeypatch.setattr("hiraku.studio.agents.keeper._spawn_keeper", spawn)
+    monkeypatch.setattr("hiraku.agents.keeper._spawn_keeper", spawn)
 
     try:
         assert start_keeper(
@@ -142,3 +142,32 @@ def test_concurrent_keeper_start_claims_only_one_process(tmp_path, monkeypatch) 
         )
     finally:
         release_keeper.set()
+
+
+def test_keeper_uses_capability_entrypoint_for_session_recovery(tmp_path, monkeypatch):
+    captured = {}
+
+    class Process:
+        pid = 123
+
+    def spawn(command, **kwargs):
+        captured["command"] = command
+        captured.update(kwargs)
+        return Process()
+
+    monkeypatch.setattr("hiraku.agents.keeper.subprocess.Popen", spawn)
+    _spawn_keeper(
+        database=tmp_path / "studio.sqlite",
+        root=tmp_path,
+        session_id="session",
+        agent="codex",
+        command=["codex-acp"],
+        resume=True,
+    )
+
+    assert captured["command"][1:4] == [
+        "-m",
+        "hiraku.agents.session",
+        "session-keeper",
+    ]
+    assert importlib.util.find_spec("hiraku.agents.session") is not None

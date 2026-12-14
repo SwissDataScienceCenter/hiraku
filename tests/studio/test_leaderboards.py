@@ -3,7 +3,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 
 from hiraku.project import Project
-from hiraku.studio.api import StudioSettings, create_app
+from hiraku.studio.schemas import StudioSettings
+from hiraku.studio.server import create_app
 from hiraku.tracking import Leaderboard
 
 

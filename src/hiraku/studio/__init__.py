@@ -1,1 +1,1 @@
-"""Local Studio API, agent sessions, and compute management."""
+"""Local HTTP application for Hiraku Studio."""

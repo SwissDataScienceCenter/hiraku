@@ -9,7 +9,7 @@ from uuid import uuid4
 from common import open_project_sessions
 from sqlalchemy import select
 
-from hiraku.studio.database import SessionEvent
+from hiraku.persistence.database import SessionEvent
 
 
 async def smoke(project_path, operation_id: str, timeout: float) -> None:

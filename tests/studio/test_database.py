@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from hiraku.studio.database import AgentSession, Base, Message, ProjectRow
+from hiraku.persistence.database import AgentSession, Base, Message, ProjectRow
 
 
 def test_local_database_persists_open_project_path(tmp_path) -> None:
@@ -45,7 +45,7 @@ def test_local_database_persists_open_project_path(tmp_path) -> None:
 
 
 def test_incompatible_studio_database_fails_without_resetting_data(tmp_path) -> None:
-    from hiraku.studio.api import create_app
+    from hiraku.studio.server import create_app
 
     database = tmp_path / "old-studio.sqlite"
     with sqlite3.connect(database) as connection:

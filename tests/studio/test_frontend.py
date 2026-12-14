@@ -2,7 +2,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
-from hiraku.studio.api import StudioSettings, _StudioFrontend, create_app
+from hiraku.studio.schemas import StudioSettings
+from hiraku.studio.server import _StudioFrontend, create_app
 
 
 def test_static_frontend_falls_back_to_spa_entrypoint(tmp_path) -> None:

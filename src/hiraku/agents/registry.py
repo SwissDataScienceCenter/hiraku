@@ -100,7 +100,7 @@ class AgentRegistry:
 
     def available(self) -> dict[str, AgentInfo]:
         agents = {agent: self.inspect(agent) for agent in AGENT_SPECS}
-        from ..storage import studio_preferences
+        from ..persistence.storage import studio_preferences
 
         if studio_preferences().get("auto_discover_agents", True) is False:
             return agents

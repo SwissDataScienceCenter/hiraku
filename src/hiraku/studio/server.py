@@ -14,25 +14,25 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Response
 from fastapi import Request as ApiRequest
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ..project import Project
-from .agents.manager import AgentManager
-from .agents.runtime import AgentSessions
-from .api_schemas import (
-    StudioSettings,
-)
-from .database import (
+from ..agents import AgentSessions
+from ..agents.manager import AgentManager
+from ..compute import JobManager
+from ..errors import EventConflictError
+from ..persistence.database import (
     Base,
     ProjectRow,
     open_database,
     validate_database_schema,
 )
-from .job_manager import JobManager
+from ..persistence.storage import studio_preferences, wandb_api_key_from_netrc
+from ..project import Project
 from .routes.events import router as events_router
 from .routes.jobs import router as jobs_router
 from .routes.projects import router as projects_router
@@ -41,7 +41,7 @@ from .routes.runtime import router as runtime_router
 from .routes.sessions import router as sessions_router
 from .routes.settings import router as settings_router
 from .routes.workflows import router as workflows_router
-from .storage import studio_preferences, wandb_api_key_from_netrc
+from .schemas import StudioSettings
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,10 @@ def create_app(
         expire_on_commit=False,
     )
     app = FastAPI(title="Hiraku Studio API", version="1")
+
+    @app.exception_handler(EventConflictError)
+    async def event_conflict_handler(_request: ApiRequest, exc: EventConflictError):
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     @app.middleware("http")
     async def protect_localhost(request: ApiRequest, call_next):

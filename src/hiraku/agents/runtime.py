@@ -11,14 +11,14 @@ from uuid import uuid4
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
-from ..api_events import add_project_event, add_session_event
-from ..database import (
+from ..persistence.database import (
     AgentSession,
     Message,
     ProjectRow,
     SessionCommand,
     SessionEvent,
 )
+from ..persistence.events import add_project_event, add_session_event
 from .manager import AgentManager
 
 
@@ -292,7 +292,7 @@ if __name__ == "__main__":
     from sqlalchemy import select
     from sqlalchemy.orm import sessionmaker
 
-    from ..database import ProjectRow, open_database
+    from ..persistence.database import ProjectRow, open_database
 
     async def main():
         engine = open_database()

@@ -9,14 +9,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ..api_responses import HealthResponse, SettingsResponse, SettingsUpdateResponse
-from ..storage import (
+from ...persistence.storage import (
     move_studio_data,
     save_studio_preferences,
     studio_data_dir,
     studio_preferences,
     wandb_api_key_from_netrc,
 )
+from ..responses import HealthResponse, SettingsResponse, SettingsUpdateResponse
 
 router = APIRouter(tags=["settings"])
 

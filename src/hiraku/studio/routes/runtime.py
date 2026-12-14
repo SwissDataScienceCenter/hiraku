@@ -5,10 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ..api_dependencies import get_db, require_project
-from ..api_responses import AgentSettingsResponse, RuntimeResponse
-from ..api_schemas import AgentSettingsUpdate
-from ..database import ProjectRow
+from ...persistence.database import ProjectRow
+from ..dependencies import get_db, require_project
+from ..responses import AgentSettingsResponse, RuntimeResponse
+from ..schemas import AgentSettingsUpdate
 
 router = APIRouter(prefix="/api/v1/projects/{project_id}/runtime", tags=["runtime"])
 
@@ -22,8 +22,8 @@ def local_runtime(
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    from ..agents.registry import AgentRegistry
-    from ..runner import _executors
+    from ...agents.registry import AgentRegistry
+    from ...compute.runner import _executors
 
     registry = AgentRegistry()
     agents = registry.statuses()
@@ -54,7 +54,7 @@ def update_local_agents(
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    from ..agents.registry import AgentRegistry
+    from ...agents.registry import AgentRegistry
 
     agents = body.agents
     available = AgentRegistry().available_ids()

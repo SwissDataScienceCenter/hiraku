@@ -33,7 +33,7 @@ project, persistent ACP sessions, checkpoints, and Studio monitoring. Define a
 named agent once and reuse it from multiple graph steps.
 
 ```python
-from hiraku.studio.workflow_context import WorkflowContext
+from hiraku.workflows import WorkflowContext
 
 async with WorkflowContext(
     project_root,

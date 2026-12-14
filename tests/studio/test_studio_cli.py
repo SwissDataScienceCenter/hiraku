@@ -41,6 +41,6 @@ def test_serve_starts_without_a_project(tmp_path, monkeypatch) -> None:
     result = CliRunner().invoke(main, ["studio"])
     assert result.exit_code == 0, result.output
     assert "HIRAKU_STUDIO_PROJECT_PATH" not in calls[0][1]["env"]
-    assert calls[0][0][3:5] == ["hiraku.studio.api:create_app", "--factory"]
+    assert calls[0][0][3:5] == ["hiraku.studio.server:create_app", "--factory"]
     assert "http://127.0.0.1:8000" in result.output
     assert calls[-1] == "terminated"

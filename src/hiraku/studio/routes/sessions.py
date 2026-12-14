@@ -19,12 +19,19 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
-from ..api_dependencies import get_db, require_project
-from ..api_events import add_project_event as _event
-from ..api_events import add_session_event as _session_event
-from ..api_events import lock_session_events as _lock_session_events
-from ..api_events import stream_events as _event_stream
-from ..api_responses import (
+from ...persistence.database import (
+    AgentSession,
+    JobRow,
+    Message,
+    ProjectRow,
+    SessionCommand,
+    SessionEvent,
+)
+from ...persistence.events import add_project_event as _event
+from ...persistence.events import add_session_event as _session_event
+from ...persistence.events import lock_session_events as _lock_session_events
+from ..dependencies import get_db, require_project
+from ..responses import (
     ChangedPathResponse,
     OperationResponse,
     SessionArtifactResponse,
@@ -34,8 +41,8 @@ from ..api_responses import (
     SessionTreeEntryResponse,
     TableArtifactResponse,
 )
-from ..api_responses import session_response as _session_response
-from ..api_schemas import (
+from ..responses import session_response as _session_response
+from ..schemas import (
     ElicitationDecision,
     PermissionDecision,
     PromptCancellation,
@@ -44,14 +51,7 @@ from ..api_schemas import (
     SessionPrompt,
     SessionTitleUpdate,
 )
-from ..database import (
-    AgentSession,
-    JobRow,
-    Message,
-    ProjectRow,
-    SessionCommand,
-    SessionEvent,
-)
+from .events import stream_events as _event_stream
 
 router = APIRouter(tags=["sessions"])
 
@@ -677,7 +677,7 @@ def list_session_messages(
         .where(Message.session_id == session_id)
         .order_by(Message.created_at, Message.id)
     )
-    from ..api_responses import message_response
+    from ..responses import message_response
 
     return [message_response(row) for row in rows]
 
@@ -948,7 +948,7 @@ def create_agent_session(
 ) -> OperationResponse:
     require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
-    from ..agents.registry import AgentRegistry
+    from ...agents.registry import AgentRegistry
 
     if project is None or AgentRegistry().resolve(body.agent) is None:
         raise HTTPException(status_code=409, detail="ACP agent is unavailable")

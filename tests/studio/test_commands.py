@@ -3,9 +3,8 @@ import asyncio
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from hiraku.studio.agents.store import AgentStore
-from hiraku.studio.api_events import add_session_event
-from hiraku.studio.database import (
+from hiraku.agents.store import AgentStore
+from hiraku.persistence.database import (
     AgentSession,
     Base,
     Message,
@@ -13,6 +12,7 @@ from hiraku.studio.database import (
     SessionCommand,
     SessionEvent,
 )
+from hiraku.persistence.events import add_session_event
 
 
 def test_commands_are_idempotent_and_independent_of_event_history(tmp_path) -> None:
@@ -45,8 +45,8 @@ def test_commands_are_idempotent_and_independent_of_event_history(tmp_path) -> N
 
 
 def test_programmatic_turn_wait_reads_without_consuming_events(tmp_path) -> None:
-    from hiraku.studio.agents.manager import AgentManager
-    from hiraku.studio.agents.runtime import AgentSessions
+    from hiraku.agents.manager import AgentManager
+    from hiraku.agents.runtime import AgentSessions
 
     engine = create_engine(f"sqlite:///{tmp_path / 'studio.sqlite'}")
     Base.metadata.create_all(engine)
@@ -100,8 +100,8 @@ def test_programmatic_turn_wait_reads_without_consuming_events(tmp_path) -> None
 
 
 def test_programmatic_create_and_submit_are_idempotent(tmp_path) -> None:
-    from hiraku.studio.agents.manager import AgentManager
-    from hiraku.studio.agents.runtime import AgentSessions
+    from hiraku.agents.manager import AgentManager
+    from hiraku.agents.runtime import AgentSessions
 
     engine = create_engine(f"sqlite:///{tmp_path / 'studio.sqlite'}")
     Base.metadata.create_all(engine)

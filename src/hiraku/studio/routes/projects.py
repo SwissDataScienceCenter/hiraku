@@ -10,11 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...errors import HirakuError
+from ...persistence.database import ProjectRow
 from ...project import Project
-from ..api_dependencies import get_db
-from ..api_responses import ProjectResponse
-from ..api_schemas import ProjectCreate
-from ..database import ProjectRow
+from ..dependencies import get_db
+from ..responses import ProjectResponse
+from ..schemas import ProjectCreate
 
 router = APIRouter(prefix="/api/v1/projects", tags=["projects"])
 
