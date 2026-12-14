@@ -18,7 +18,7 @@ from .integrations import install as install_integrations
 from .io import atomic_write, dump_yaml, load_yaml_mapping
 
 if TYPE_CHECKING:
-    from .storage import RecordStore
+    from .record import Vault
 
 
 def _resolve_managed_directory(root: Path, value: str) -> Path:
@@ -154,7 +154,7 @@ class Project(BaseModel):
         return self.hiraku_dir / "records"
 
     @property
-    def vault(self) -> RecordStore:
+    def vault(self) -> Vault:
         """Return the filesystem-backed record collection."""
         from .record import Vault
 
