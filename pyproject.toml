@@ -31,9 +31,7 @@ dependencies = [
     "psij-python>=0.9.11",
     "psutil>=7",
     "agent-client-protocol>=1.0",
-    "fastapi>=0.110",
     "sqlalchemy>=2.0",
-    "uvicorn[standard]>=0.27",
 ]
 
 [project.scripts]
@@ -52,8 +50,13 @@ dashboard = [
     "pandas>=2.2.2",
     "pyarrow>=21",
 ]
+studio = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+]
 [dependency-groups]
 test = [
+  "fastapi>=0.110",
   "mlflow==3.16.0",
   "tqdm>=4.70.0",
   "pytest>=8",
@@ -61,6 +64,7 @@ test = [
   "numpy==2.4.6",
   "pandas==2.3.3",
   "scikit-learn==1.9.0",
+  "uvicorn[standard]>=0.27",
 ]
 lint = ["ruff>=0.8"]
 docs = [

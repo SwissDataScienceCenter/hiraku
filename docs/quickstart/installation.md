@@ -17,17 +17,17 @@ To install Hiraku as a project dependency instead, see [Install inside a project
 
 ## Optional features
 
-Add `mlflow`, `wandb`, or `dashboard` as optional dependencies for the features you use.
+Add `studio`, `mlflow`, `wandb`, or `dashboard` as optional dependencies for the features you use. Studio's HTTP server dependencies are included by the `studio` extra.
 
 ```bash
-uv tool install 'hiraku[mlflow,dashboard]'
+uv tool install 'hiraku[studio,mlflow,dashboard]'
 ```
 
 When adding extras to an existing tool installation, use `--force` and include
 all the extras you want to keep, for example:
 
 ```bash
-uv tool install --force 'hiraku[mlflow,dashboard]'
+uv tool install --force 'hiraku[studio,mlflow,dashboard]'
 ```
 
 ## Install Hiraku inside a project environment
@@ -38,14 +38,14 @@ In some cases, you may want to install Hiraku inside a project environment. This
 With uv, prefix the documentation's `hiraku` commands with `uv run`. 
 
 ```bash
-uv add 'hiraku[mlflow,dashboard]'
+uv add 'hiraku[studio,mlflow,dashboard]'
 uv run hiraku --help
 ```
 
 ### Pip
 With pip, activate your project's virtual environment before installing and running Hiraku.
 ```bash
-python -m pip install 'hiraku[mlflow,dashboard]'
+python -m pip install 'hiraku[studio,mlflow,dashboard]'
 hiraku --help
 ```
 
@@ -56,8 +56,8 @@ Clone the repository and install the CLI from its root:
 ```bash
 git clone https://github.com/SwissDataScienceCenter/hiraku.git
 cd hiraku
-uv tool install .
+uv tool install '.[studio]'
 ```
 
-Use `uv tool install '.[mlflow,dashboard]'` to include optional features.
+Use `uv tool install '.[studio,mlflow,dashboard]'` to include optional features.
 Add `--force` when reinstalling after changing code without changing the version.

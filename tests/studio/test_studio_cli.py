@@ -44,3 +44,12 @@ def test_serve_starts_without_a_project(tmp_path, monkeypatch) -> None:
     assert calls[0][0][3:5] == ["hiraku.studio.server:create_app", "--factory"]
     assert "http://127.0.0.1:8000" in result.output
     assert calls[-1] == "terminated"
+
+
+def test_studio_reports_how_to_install_missing_dependencies(monkeypatch) -> None:
+    monkeypatch.setattr("hiraku.studio.cli.find_spec", lambda _: None)
+
+    result = CliRunner().invoke(main, ["studio"])
+
+    assert result.exit_code == 1
+    assert "uv tool install 'hiraku[studio]'" in result.output

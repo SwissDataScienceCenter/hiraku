@@ -1263,7 +1263,6 @@ source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "click" },
-    { name = "fastapi" },
     { name = "filelock" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
@@ -1278,7 +1277,6 @@ dependencies = [
     { name = "rich" },
     { name = "tomlkit" },
     { name = "sqlalchemy" },
-    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.optional-dependencies]
@@ -1292,12 +1290,17 @@ dashboard = [
 mlflow = [
     { name = "mlflow-skinny" },
 ]
+studio = [
+    { name = "fastapi" },
+    { name = "uvicorn", extra = ["standard"] },
+]
 wandb = [
     { name = "wandb" },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fastapi" },
     { name = "mkdocstrings", extra = ["python"] },
     { name = "mlflow" },
     { name = "numpy" },
@@ -1309,6 +1312,7 @@ dev = [
     { name = "scikit-learn" },
     { name = "tqdm" },
     { name = "ty" },
+    { name = "uvicorn", extra = ["standard"] },
     { name = "zensical" },
 ]
 docs = [
@@ -1319,6 +1323,7 @@ lint = [
     { name = "ruff" },
 ]
 test = [
+    { name = "fastapi" },
     { name = "mlflow" },
     { name = "numpy" },
     { name = "pandas" },
@@ -1326,6 +1331,7 @@ test = [
     { name = "pytest-xdist" },
     { name = "scikit-learn" },
     { name = "tqdm" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
@@ -1333,7 +1339,7 @@ requires-dist = [
     { name = "agent-client-protocol", specifier = ">=1.0" },
     { name = "altair", marker = "extra == 'dashboard'", specifier = ">=6.3.0" },
     { name = "click", specifier = ">=8.1" },
-    { name = "fastapi", specifier = ">=0.110" },
+    { name = "fastapi", marker = "extra == 'studio'", specifier = ">=0.110" },
     { name = "filelock", specifier = ">=3.16" },
     { name = "langgraph", specifier = ">=1.2.18" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.1.2" },
@@ -1353,13 +1359,14 @@ requires-dist = [
     { name = "rich", specifier = ">=15.0.0" },
     { name = "tomlkit", specifier = ">=0.13" },
     { name = "sqlalchemy", specifier = ">=2.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'studio'", specifier = ">=0.27" },
     { name = "wandb", marker = "extra == 'wandb'", specifier = ">=0.29.0" },
 ]
-provides-extras = ["mlflow", "wandb", "dashboard"]
+provides-extras = ["mlflow", "wandb", "dashboard", "studio"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fastapi", specifier = ">=0.110" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=1.0.6" },
     { name = "mlflow", specifier = "==3.16.0" },
     { name = "numpy", specifier = "==2.4.6" },
@@ -1371,6 +1378,7 @@ dev = [
     { name = "scikit-learn", specifier = "==1.9.0" },
     { name = "tqdm", specifier = ">=4.70.0" },
     { name = "ty", specifier = ">=0.0.79" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
     { name = "zensical", specifier = ">=0.0.59" },
 ]
 docs = [
@@ -1379,6 +1387,7 @@ docs = [
 ]
 lint = [{ name = "ruff", specifier = ">=0.8" }]
 test = [
+    { name = "fastapi", specifier = ">=0.110" },
     { name = "mlflow", specifier = "==3.16.0" },
     { name = "numpy", specifier = "==2.4.6" },
     { name = "pandas", specifier = "==2.3.3" },
@@ -1386,6 +1395,7 @@ test = [
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "scikit-learn", specifier = "==1.9.0" },
     { name = "tqdm", specifier = ">=4.70.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.27" },
 ]
 
 [[package]]

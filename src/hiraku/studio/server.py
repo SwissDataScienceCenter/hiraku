@@ -23,7 +23,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..agents import AgentSessions
 from ..agents.manager import AgentManager
-from ..compute import JobManager
 from ..errors import EventConflictError
 from ..persistence.database import (
     Base,
@@ -145,7 +144,6 @@ def create_app(
 
     app.state.agent_manager = AgentManager(sessions, db_path)
     app.state.agent_sessions = AgentSessions(app.state.agent_manager)
-    app.state.job_manager = JobManager(sessions)
     app.state.workflow_tasks = set()
 
     def start_saved_projects() -> None:
@@ -167,7 +165,6 @@ def create_app(
                     db.add(project)
                 db.commit()
         app.state.agent_manager.recover()
-        app.state.job_manager.recover()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

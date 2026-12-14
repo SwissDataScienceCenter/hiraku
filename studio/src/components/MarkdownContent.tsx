@@ -44,10 +44,13 @@ function HighlightedCode({ className, children }: { className?: string; children
     : <code className={className}>{children}</code>
 }
 
-export default function MarkdownContent({ children }: { children: string }) {
+export default function MarkdownContent({ children, researchDocument = false }: { children: string; researchDocument?: boolean }) {
+  const source = researchDocument
+    ? children.replace(/^(Background|Conclusion|Evaluation|Findings|Hypothesis|Limitations|Methods|Method|Objective|Protocol|Results|Setup)[ \t]*$/gm, '## $1')
+    : children
   return <ReactMarkdown
     remarkPlugins={[remarkGfm, remarkMath]}
     rehypePlugins={[rehypeKatex]}
     components={{ code: ({ className, children: code }) => <HighlightedCode className={className}>{String(code)}</HighlightedCode> }}
-  >{children}</ReactMarkdown>
+  >{source}</ReactMarkdown>
 }

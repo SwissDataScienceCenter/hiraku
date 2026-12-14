@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '@/lib/api'
 import { Activity, ArrowLeft, Clock3, ExternalLink, Network, Workflow } from 'lucide-react'
 import { Background, Controls, ReactFlow, type Edge, type Node } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -7,6 +9,7 @@ import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
 import WorkflowEditor from './WorkflowEditor'
 import type { WorkflowExecution, WorkflowTask } from '@/types/studio'
+import { useWorkflowDefinitionsQuery, useWorkflowsQuery, workflowKeys } from '@/features/workflows/queries'
 
 type WorkflowDetail = WorkflowExecution & {
   graph: { nodes: { id: string; name: string; metadata: Record<string, unknown> }[]; edges: { source: string; target: string; conditional: boolean; label: unknown }[] }
@@ -17,12 +20,6 @@ type WorkflowDetail = WorkflowExecution & {
   event_cursor: number
 }
 type ActivityEvent = { id: number; kind: string; payload: Record<string, unknown>; created_at?: string }
-
-async function request<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: 'include' })
-  if (!response.ok) throw new Error(`Studio API returned ${response.status}`)
-  return response.json() as Promise<T>
-}
 
 function useWorkflowEvents(
   projectId: string,
@@ -76,27 +73,23 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
   onOpenSession: (sessionId: string) => void
 }) {
   const navigate = useNavigate()
-  const [executions, setExecutions] = useState<WorkflowExecution[]>([])
-  const [eventCursor, setEventCursor] = useState<number>()
-  const [error, setError] = useState('')
+  const queryClient = useQueryClient()
   const [authoring, setAuthoring] = useState<string | null | undefined>(undefined)
-  const [definitions, setDefinitions] = useState<{ id: string; name: string; error?: string | null }[]>([])
-
+  const [localError, setLocalError] = useState('')
+  const activeList = !workflowId && authoring === undefined
+  const workflowsQuery = useWorkflowsQuery(projectId, activeList)
+  const definitionsQuery = useWorkflowDefinitionsQuery(projectId, activeList)
+  const executions = workflowsQuery.data?.items ?? []
+  const definitions = definitionsQuery.data ?? []
+  const eventCursor = workflowsQuery.data?.event_cursor
+  const error = localError || (workflowsQuery.error instanceof Error ? workflowsQuery.error.message : '') || (definitionsQuery.error instanceof Error ? definitionsQuery.error.message : '')
   const load = useCallback(async () => {
-    try {
-      const result = await request<{ items: WorkflowExecution[]; event_cursor: number }>(`/api/v1/projects/${projectId}/workflows`)
-      setExecutions(result.items)
-      setEventCursor(result.event_cursor)
-      setError('')
-    } catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not load workflows') }
-  }, [projectId])
-
-  useEffect(() => {
-    if (!workflowId && authoring === undefined) void Promise.resolve().then(load)
-  }, [authoring, load, workflowId])
-  useEffect(() => {
-    if (!workflowId && authoring === undefined) void request<{ id: string; name: string; error?: string | null }[]>(`/api/v1/projects/${projectId}/workflows/definitions`).then(setDefinitions).catch((issue) => setError(issue instanceof Error ? issue.message : 'Could not load definitions'))
-  }, [authoring, projectId, workflowId])
+    setLocalError('')
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: workflowKeys.executions(projectId) }),
+      queryClient.invalidateQueries({ queryKey: workflowKeys.definitions(projectId) }),
+    ])
+  }, [projectId, queryClient])
   useEffect(() => {
     if (eventCursor == null || workflowId) return
     const source = new EventSource(
@@ -105,18 +98,19 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
     )
     source.onmessage = (message) => {
       const event = JSON.parse(message.data) as ActivityEvent
-      if (event.kind === 'workflow.started' || event.kind === 'workflow.task.associated' || event.kind === 'workflow.completed' || event.kind === 'workflow.failed' || event.kind === 'workflow.interrupted') void load()
+      if (event.kind === 'workflow.started' || event.kind === 'workflow.task.associated' || event.kind === 'workflow.completed' || event.kind === 'workflow.failed' || event.kind === 'workflow.interrupted') {
+        void queryClient.invalidateQueries({ queryKey: workflowKeys.executions(projectId) })
+      }
     }
     return () => source.close()
-  }, [eventCursor, load, projectId, workflowId])
+  }, [eventCursor, projectId, queryClient, workflowId])
   useElapsedRefresh(!workflowId && executions.some((execution) => execution.status === 'running'))
-  useRefreshInterval(!workflowId && executions.some((execution) => execution.status === 'running'), load)
   if (workflowId) return <WorkflowDetailPage projectId={projectId} workflowId={workflowId} onOpenSession={onOpenSession} onBack={() => navigate(`/projects/${projectId}/workflows`)} />
   if (authoring !== undefined) return <WorkflowEditor projectId={projectId} definitionId={authoring ?? undefined} onBack={() => setAuthoring(undefined)} onRun={(id) => navigate(`/projects/${projectId}/workflows/${id}`)} />
 
   return <>
-    <PageHeading eyebrow="NATIVE LANGGRAPH RUNS" title="Workflows" description="Author local workflow definitions and inspect native LangGraph executions." action={<><Button onClick={() => setAuthoring(null)}>New workflow</Button> <Button variant="outline" onClick={() => void load()}><Activity size={15} /> Refresh</Button></>} />
-    {error && <div className="inline-error" role="alert">{error}</div>}
+    <PageHeading title="Workflows" description="Author local workflow definitions and inspect native LangGraph executions." action={<><Button onClick={() => setAuthoring(null)}>New workflow</Button> <Button variant="outline" onClick={() => void load()}><Activity size={15} /> Refresh</Button></>} />
+    {error && <div className="inline-error" role="alert">{error}<Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button></div>}
     <section className="workflow-definition-list"><h2>Definitions</h2>{definitions.length ? definitions.map((definition) => <button key={definition.id} onClick={() => setAuthoring(definition.id)}><Workflow size={15} /> <strong>{definition.name}</strong><span>{definition.id}</span>{definition.error && <em>{definition.error}</em>}</button>) : <span>No saved definitions.</span>}</section>
     {executions.length ? <div className="workflow-list">
       {executions.map((execution) => <a className="workflow-list-item" key={execution.id} href={`/projects/${projectId}/workflows/${execution.id}`}>
@@ -137,23 +131,26 @@ function WorkflowDetailPage({ projectId, workflowId, onOpenSession, onBack }: {
   onOpenSession: (sessionId: string) => void
   onBack: () => void
 }) {
-  const [detail, setDetail] = useState<WorkflowDetail | null>(null)
+  const queryClient = useQueryClient()
+  const base = `/api/v1/projects/${projectId}/workflows/${workflowId}`
+  const detailQuery = useQuery({
+    queryKey: workflowKeys.execution(projectId, workflowId),
+    queryFn: ({ signal }) => api<WorkflowDetail>(base, { signal }),
+    refetchInterval: (query) => query.state.data?.status === 'running' ? 15_000 : false,
+  })
+  const detail = detailQuery.data ?? null
   const [events, setEvents] = useState<ActivityEvent[]>([])
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null)
-  const [error, setError] = useState('')
+  const [eventError, setEventError] = useState('')
   const cursor = useRef(0)
-  const base = `/api/v1/projects/${projectId}/workflows/${workflowId}`
+  const error = eventError || (detailQuery.error instanceof Error ? detailQuery.error.message : '')
 
   const load = useCallback(async () => {
-    try {
-      const value = await request<WorkflowDetail>(base)
-      setDetail(value)
-      cursor.current = Math.max(cursor.current, value.event_cursor)
-      setError('')
-    } catch (issue) { setError(issue instanceof Error ? issue.message : 'Could not load workflow') }
-  }, [base])
+    setEventError('')
+    await queryClient.invalidateQueries({ queryKey: workflowKeys.execution(projectId, workflowId) })
+  }, [projectId, queryClient, workflowId])
 
-  useEffect(() => { void Promise.resolve().then(load) }, [load])
+  useEffect(() => { if (detail) cursor.current = Math.max(cursor.current, detail.event_cursor) }, [detail])
   useElapsedRefresh(detail?.status === 'running')
   useRefreshInterval(detail?.status === 'running', load)
   const handleEvent = useCallback((parsed: ActivityEvent) => {
@@ -162,7 +159,7 @@ function WorkflowDetailPage({ projectId, workflowId, onOpenSession, onBack }: {
     setEvents((current) => [...current.slice(-199), parsed])
     if (parsed.kind === 'workflow.task' || parsed.kind === 'workflow.task.associated') {
       const payload = parsed.payload as unknown as WorkflowTask
-      setDetail((current) => {
+      queryClient.setQueryData<WorkflowDetail>(workflowKeys.execution(projectId, workflowId), (current) => {
         if (!current) return current
         const index = current.tasks.findIndex((task) => task.task_id === payload.task_id && JSON.stringify(task.namespace) === JSON.stringify(payload.namespace))
         const tasks = [...current.tasks]
@@ -172,7 +169,7 @@ function WorkflowDetailPage({ projectId, workflowId, onOpenSession, onBack }: {
       })
     }
     if (parsed.kind === 'workflow.completed' || parsed.kind === 'workflow.failed' || parsed.kind === 'workflow.interrupted') void load()
-  }, [load])
+  }, [load, projectId, queryClient, workflowId])
   useWorkflowEvents(projectId, workflowId, detail?.event_cursor, handleEvent)
 
   const taskByNode = useMemo(() => {

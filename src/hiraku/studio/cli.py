@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from importlib.util import find_spec
 
 import click
 
@@ -17,6 +18,13 @@ import click
 @click.option("--port", type=click.IntRange(1, 65535), default=8000, show_default=True)
 def studio_command(port: int) -> None:
     """Start Studio to create or open local Hiraku projects."""
+    missing = [name for name in ("fastapi", "uvicorn") if find_spec(name) is None]
+    if missing:
+        raise click.ClickException(
+            "Hiraku Studio dependencies are missing. Install them with "
+            "`uv tool install 'hiraku[studio]'` (or `pip install 'hiraku[studio]'`)."
+        )
+
     env = os.environ.copy()
     env.pop("HIRAKU_STUDIO_PROJECT_PATH", None)
     url = f"http://127.0.0.1:{port}"

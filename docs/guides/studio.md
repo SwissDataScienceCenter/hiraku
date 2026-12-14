@@ -1,14 +1,16 @@
 # Hiraku Studio
 
 Hiraku Studio is a local web app for working with research projects. It lets you
-browse records, run jobs, chat with coding agents, and view workflow runs.
+browse records, monitor jobs, chat with coding agents, and view workflow runs. The
+project navigation provides Overview, Records, Jobs, Workflows, Leaderboards,
+Compute, and Chats; recent agent sessions remain available in the sidebar.
 
 ## Start Studio
 
-For a regular installation, install Hiraku and start Studio:
+Install Hiraku with the `studio` extra, then start Studio:
 
 ```bash
-uv tool install hiraku
+uv tool install 'hiraku[studio]'
 hiraku studio
 ```
 
@@ -23,7 +25,7 @@ the repository root, install Python dependencies, build the frontend, and start
 Studio:
 
 ```bash
-uv sync
+uv sync --extra studio
 cd studio
 npm install
 npm run build
@@ -42,10 +44,12 @@ requests to Studio on port 8000.
 
 ## Open a project
 
-Choose **New project** to open an existing Hiraku project or create one. Select a
-project in the sidebar to view its records, jobs, chats, and workflows. Records
-stay in the project's `hiraku/records/` folder. Studio keeps chat history on
-your computer.
+Choose **New project** to open an existing Hiraku project or create one. Use the
+project switcher in the top bar to move between projects. The sidebar links to
+records, jobs, chats, workflows, leaderboards, compute resources, and settings.
+Studio is read-only for computational jobs; submit them with the Hiraku CLI or
+MCP interface. Records stay in the project's `hiraku/records/` folder. Studio
+keeps chat history on your computer.
 
 Studio is for local projects and one local user. Keep it on your computer and
 do not expose its port to a network.
@@ -58,10 +62,10 @@ Codex, Claude Code, OpenCode, and Google Antigravity, and can connect to other
 compatible agents. If an agent connector is missing, Hiraku can download some
 connectors with `npx` (Node.js/npm) or `bunx` (Bun).
 
-Start a chat from **My agent sessions**. If the agent offers model or reasoning
-settings, Studio shows those choices before or during the conversation. Agent
-requests for permission or additional information appear in the chat for you to
-answer.
+Start a chat from **Chats** or **New session** in the sidebar. If the agent offers
+model or reasoning settings, Studio shows those choices before or during the
+conversation. Agent requests for permission or additional information appear in
+the chat for you to answer.
 
 Each chat works in its own copy of the project under
 `.hiraku/studio/worktrees/`. Use **Changes** to review files the agent changed;

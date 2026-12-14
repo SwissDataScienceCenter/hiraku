@@ -36,13 +36,6 @@ class ProjectCreate(BaseModel):
         return value.strip() if value else value
 
 
-class JobCreate(BaseModel):
-    command: list[str] = Field(min_length=1)
-    executor: str = "local-detached"
-    record_id: str | None = None
-    directory: str | None = None
-
-
 class JobUpdate(BaseModel):
     state: str
     result: dict[str, Any] = Field(default_factory=dict)
