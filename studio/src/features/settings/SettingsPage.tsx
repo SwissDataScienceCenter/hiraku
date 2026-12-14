@@ -1,6 +1,6 @@
 import { useState, type ReactNode, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Database, KeyRound, Plus, RefreshCw, Search, Server, Sparkles } from 'lucide-react'
+import { Bot, Database, KeyRound, Plus, RefreshCw, Search, Server } from 'lucide-react'
 import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,7 +23,7 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
   const runnerRows = runners
   const [runnerId, setRunnerId] = useState('')
   const runner = runnerRows.find((item) => item.id === runnerId) ?? runnerRows.find((item) => item.name === 'This computer') ?? runnerRows[0]
-  const agentSettings = runner?.enabled_agents ?? { opencode: true }
+  const agentSettings = runner?.enabled_agents ?? {}
   const [agentBusy, setAgentBusy] = useState(false)
   const [refreshingAgents, setRefreshingAgents] = useState(false)
   const [addAgentOpen, setAddAgentOpen] = useState(false)
@@ -32,9 +32,7 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
   const [key, setKey] = useState('')
   const [message, setMessage] = useState('')
 
-  const availableAgents = Object.entries(runner?.agents ?? {}).filter(
-    ([name, status]) => name !== 'opencode' && status !== 'unavailable',
-  )
+  const availableAgents = Object.entries(runner?.agent_details ?? {})
 
   async function saveAgentSettings(next: Record<string, boolean>) {
     if (!runner) return
@@ -63,7 +61,10 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
 
   async function refreshAgents() {
     setRefreshingAgents(true)
-    try { await queryClient.invalidateQueries({ queryKey: projectKeys.runtime(projectId) }) }
+    try {
+      const runtime = await api<LocalRuntime>(`/api/v1/projects/${projectId}/runtime/discovery/refresh`, { method: 'POST' })
+      queryClient.setQueryData(projectKeys.runtime(projectId), runtime)
+    }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not refresh agents') }
     finally { setRefreshingAgents(false) }
   }
@@ -122,12 +123,14 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
           <Button variant="outline" size="sm" disabled={!runner || refreshingAgents} onClick={() => void refreshAgents()}><RefreshCw size={14} className={refreshingAgents ? 'spin' : ''} /> Refresh</Button>
         </div>
         <div className="agent-settings-list">
-          <AgentSettingsRow icon={<Sparkles size={16} />} title="OpenCode" description="Model and mode options come from ACP when a session starts." enabled={agentSettings.opencode ?? runner?.enabled_agents?.opencode ?? true} disabled={agentBusy || !runner} onToggle={(enabled) => void saveAgentSettings({ ...agentSettings, opencode: enabled })} />
           {availableAgents.map(([name]) => {
             const enabled = agentSettings[name] ?? false
-            const label = name === 'codex' ? 'OpenAI Codex' : agentName(name)
-            const launchable = runner?.agents[name] === 'launchable'
-            return <AgentSettingsRow key={name} icon={modelIcon(name, label)} title={label} description={launchable ? 'Downloads and runs the ACP adapter when started' : enabled ? 'Enabled for new chats' : 'Off'} enabled={enabled} disabled={agentBusy || !runner} onToggle={(next) => {
+            const detail = runner?.agent_details[name]
+            const label = detail?.name ?? (name === 'codex' ? 'OpenAI Codex' : agentName(name))
+            const launchable = detail?.status === 'launchable'
+            const description = detail?.reason
+              ?? (detail?.status === 'configured' ? 'Using your configured ACP command.' : enabled ? 'Installed and enabled for new chats.' : 'Installed; disabled for new chats.')
+            return <AgentSettingsRow key={name} icon={modelIcon(name, label)} title={label} description={description} enabled={enabled} disabled={agentBusy || !runner || detail?.status === 'unavailable'} onToggle={(next) => {
               if (next && launchable && !window.confirm(`Enable ${label}? Hiraku will download and run its ACP adapter when you start a session.`)) return
               void saveAgentSettings({ ...agentSettings, [name]: next })
             }} />

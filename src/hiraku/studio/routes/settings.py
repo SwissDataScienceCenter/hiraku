@@ -77,6 +77,7 @@ def update_settings(
         if not isinstance(enabled, bool):
             raise HTTPException(status_code=422, detail="Expected a boolean value")
         save_studio_preferences(auto_discover_agents=enabled)
+        request.app.state.agent_registry.refresh()
         return {"status": "saved"}
     if "check_data_dir" in payload:
         value = payload["check_data_dir"]

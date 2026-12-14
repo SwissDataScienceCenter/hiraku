@@ -11,6 +11,15 @@ export type WorkflowDefinition = {
 
 export type WorkflowEdge = { id: string; source: string; target: string }
 
+export function missingWorkflowInputs(
+  inputs: WorkflowDefinition['inputs'],
+  values: Record<string, string>,
+) {
+  return Object.entries(inputs)
+    .filter(([name, input]) => input.required && !values[name]?.trim())
+    .map(([name]) => name)
+}
+
 export function nextWorkflowId(prefix: string, used: string[]) {
   let index = used.length + 1
   while (used.includes(`${prefix}-${index}`)) index += 1

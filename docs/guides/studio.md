@@ -57,10 +57,22 @@ do not expose its port to a network.
 ## Chat with an agent
 
 Install and sign in to an agent before using it. In **Settings → Agents**,
-enable the agents you want to use for the selected project. Studio supports
-Codex, Claude Code, OpenCode, and Google Antigravity, and can connect to other
-compatible agents. If an agent connector is missing, Hiraku can download some
-connectors with `npx` (Node.js/npm) or `bunx` (Bun).
+enable the agents you want to use for the selected project. Studio discovers
+the local commands `codex-acp`, `claude-agent-acp`, `opencode acp`, and
+`agy acp`; custom commands can be configured with
+`HIRAKU_STUDIO_<NAME>_ACP_COMMAND`. Discovery checks executables without
+starting agents or installing packages. Some harnesses can instead be launched
+through npm or Bun package runners. Those entries are labeled as launchable;
+enabling one confirms that its package may be fetched when a session starts.
+For example, the official Codex adapter supports `npx -y
+@agentclientprotocol/codex-acp`, and Claude's adapter supports `npx
+@agentclientprotocol/claude-agent-acp`. OpenCode documents `opencode acp`, and
+Google Antigravity documents `agy acp`.
+
+Use **Refresh** in Agent settings after installing a harness or changing its
+custom command. A newly opened chat selects an available enabled harness. It
+does not initialize an agent until you choose **Prepare agent**; ACP then
+provides the model and reasoning options before you send the first prompt.
 
 Start a chat from **Chats** or **New session** in the sidebar. If the agent offers
 model or reasoning settings, Studio shows those choices before or during the

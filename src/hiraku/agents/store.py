@@ -21,13 +21,17 @@ from ..persistence.events import (
     add_session_event,
     lock_session_events,
 )
+from .registry import AgentRegistry
 
 
 class AgentStore:
     """Small database interface used directly by detached keeper processes."""
 
-    def __init__(self, sessions: sessionmaker) -> None:
+    def __init__(
+        self, sessions: sessionmaker, *, registry: AgentRegistry | None = None
+    ) -> None:
         self.sessions = sessions
+        self.registry = registry or AgentRegistry()
 
     def inbox(self, session_id: str, after: int) -> list[dict[str, Any]]:
         with self.sessions() as db:
@@ -287,18 +291,14 @@ class AgentStore:
                 raise ValueError("Parent session was not found")
             if parent.status not in {"starting", "active"}:
                 raise ValueError("Parent session is not active")
-            from .registry import AgentRegistry
-
-            if AgentRegistry().resolve(agent) is None:
+            if self.registry.resolve(agent) is None:
                 raise ValueError(f"ACP agent {agent!r} is not available")
             project = db.get(ProjectRow, parent.project_id)
             if project is None:
                 raise ValueError("Parent project was not found")
-            enabled_agents = {
-                "opencode": True,
-                **project.agent_settings,
-            }
-            if not enabled_agents.get(agent, False):
+            if not project.agent_settings.get(
+                agent, self.registry.enabled_by_default(agent)
+            ):
                 raise ValueError(f"ACP agent {agent!r} is disabled for this project")
             child = AgentSession(
                 id=str(uuid4()),

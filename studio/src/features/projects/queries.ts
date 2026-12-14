@@ -29,12 +29,13 @@ export function useProjectQueries(projectId: string, enabled: boolean) {
     queryKey: projectKeys.records(projectId),
     queryFn: ({ signal }) => api<RecordItem[]>(`/api/v1/projects/${projectId}/records`, { signal }),
     enabled,
+    refetchInterval: 30_000,
   })
   const jobs = useQuery({
     queryKey: projectKeys.jobs(projectId),
     queryFn: ({ signal }) => api<Job[]>(`/api/v1/projects/${projectId}/jobs`, { signal }),
     enabled,
-    refetchInterval: (query) => hasActiveJobs(query.state.data) ? 10_000 : false,
+    refetchInterval: (query) => hasActiveJobs(query.state.data) ? 10_000 : 30_000,
   })
   const runtime = useQuery({
     queryKey: projectKeys.runtime(projectId),
@@ -46,7 +47,7 @@ export function useProjectQueries(projectId: string, enabled: boolean) {
     queryKey: projectKeys.sessions(projectId),
     queryFn: ({ signal }) => api<Session[]>(`/api/v1/projects/${projectId}/sessions`, { signal }),
     enabled,
-    refetchInterval: (query) => hasActiveSessions(query.state.data) ? 5_000 : false,
+    refetchInterval: (query) => hasActiveSessions(query.state.data) ? 5_000 : 30_000,
   })
 
   return {

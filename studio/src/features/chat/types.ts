@@ -21,6 +21,8 @@ export type SessionContentPart = {
 }
 export type SessionEventPayload = {
   client_id?: string
+  stop_reason?: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | string
+  outcome?: 'completed' | 'cancelled' | 'refused' | 'limit_exceeded' | 'unknown' | string
   message_id?: string
   text?: string
   messageId?: string

@@ -5,7 +5,7 @@ import { ArrowLeft, Check, Play, Plus, Save } from 'lucide-react'
 import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
-import { applyStepPositions, connectWorkflowEdge, edgeId, nextWorkflowId, reconnectWorkflowEdge, removeWorkflowEdges, removeWorkflowNodes, renameAgent, renameStep, type WorkflowDefinition as Definition } from '@/features/workflows/definition'
+import { applyStepPositions, connectWorkflowEdge, edgeId, missingWorkflowInputs, nextWorkflowId, reconnectWorkflowEdge, removeWorkflowEdges, removeWorkflowNodes, renameAgent, renameStep, type WorkflowDefinition as Definition } from '@/features/workflows/definition'
 import { projectKeys } from '@/features/projects/queries'
 import type { LocalRuntime } from '@/types/studio'
 
@@ -40,6 +40,7 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
   const [mode, setMode] = useState<'visual' | 'yaml'>('visual')
   const [message, setMessage] = useState('')
   const [inputValues, setInputValues] = useState<Record<string, string>>({})
+  const [runInputDefinitions, setRunInputDefinitions] = useState<Definition['inputs']>(blank.inputs)
   const [busy, setBusy] = useState(false)
   const [selectedStepId, setSelectedStepId] = useState<string>()
   const runtimeQuery = useQuery({
@@ -47,8 +48,8 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
     queryFn: ({ signal }) => api<LocalRuntime>(`/api/v1/projects/${projectId}/runtime`, { signal }),
     staleTime: 60_000,
   })
-  const availableHarnesses = Object.entries(runtimeQuery.data?.agents ?? {})
-    .filter(([, state]) => state === 'installed' || state === 'launchable')
+  const availableHarnesses = Object.entries(runtimeQuery.data?.agent_details ?? {})
+    .filter(([name, info]) => info.status !== 'unavailable' && runtimeQuery.data?.enabled_agents[name])
     .map(([name]) => name)
   useEffect(() => {
     const applyLoaded = (value: Validated) => {
@@ -56,6 +57,7 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
       setYaml(value.yaml)
       setInputsDraft(JSON.stringify(value.definition.inputs, null, 2))
       setOutputsDraft(JSON.stringify(value.definition.outputs, null, 2))
+      setRunInputDefinitions(value.definition.inputs)
     }
     if (!definitionId) { void api<Validated>(`${base}/validate`, { method: 'POST', body: JSON.stringify({ definition: blank }) }).then(applyLoaded).catch((e: Error) => setMessage(e.message)); return }
     void api<Validated>(`${base}/${definitionId}`).then(applyLoaded).catch((e: Error) => setMessage(e.message))
@@ -107,11 +109,15 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
     } catch (e) { setMessage(e instanceof Error ? e.message : 'Could not save workflow') } finally { setBusy(false) }
   }
   const run = async () => {
-    const missing = Object.entries(definition.inputs).filter(([name, input]) => input.required && !inputValues[name]?.trim()).map(([name]) => name)
-    if (missing.length) { setMessage(`Provide required run input${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}.`); return }
     setBusy(true); setMessage('')
     try {
       const result = mode === 'yaml' ? await api<Validated>(`${base}/validate`, { method: 'POST', body: JSON.stringify({ yaml }) }) : await validate()
+      setRunInputDefinitions(result.definition.inputs)
+      const missing = missingWorkflowInputs(result.definition.inputs, inputValues)
+      if (missing.length) {
+        setMessage(`Provide required run input${missing.length > 1 ? 's' : ''}: ${missing.join(', ')}.`)
+        return
+      }
       const saved = await api<Validated>(`${base}/${result.definition.id}`, { method: 'PUT', body: JSON.stringify({ definition: result.definition }) })
       setDefinition(saved.definition); setYaml(saved.yaml); setInputsDraft(JSON.stringify(saved.definition.inputs, null, 2)); setOutputsDraft(JSON.stringify(saved.definition.outputs, null, 2))
       const execution = await api<{ workflow_id: string }>(`${base}/${saved.definition.id}/run`, { method: 'POST', body: JSON.stringify({ inputs: inputValues }) })
@@ -164,7 +170,10 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
             return <div className="workflow-author-agent" key={name}>
               <label>Name<input value={name} onChange={(event) => setAgentName(name, event.target.value)} /></label>
               <label>ACP harness<select value={agent.agent} onChange={(event) => setDefinition((current) => ({ ...current, agents: { ...current.agents, [name]: { ...current.agents[name], agent: event.target.value } } }))}>
-                {harnesses.map((harness) => <option key={harness} value={harness}>{harness}{runtimeQuery.data?.agents[harness] ? '' : ' (not detected)'}</option>)}
+                {harnesses.map((harness) => {
+                  const info = runtimeQuery.data?.agent_details[harness]
+                  return <option key={harness} value={harness}>{harness}{info?.status === 'launchable' ? ' (package manager)' : info?.status === 'configured' ? ' (configured)' : info?.status === 'installed' ? '' : ` (unavailable${info?.reason ? `: ${info.reason}` : ''})`}</option>
+                })}
               </select></label>
               <label>Title<input value={agent.title} onChange={(event) => setDefinition((current) => ({ ...current, agents: { ...current.agents, [name]: { ...current.agents[name], title: event.target.value } } }))} /></label>
             </div>
@@ -180,11 +189,13 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
           <h2>Inputs and outputs</h2>
           <label>Inputs (JSON)<textarea aria-label="Workflow inputs JSON" value={inputsDraft} onChange={(event) => writeInputs(event.target.value)} /></label>
           <label>Outputs (JSON)<textarea aria-label="Workflow outputs JSON" value={outputsDraft} onChange={(event) => writeOutputs(event.target.value)} /></label>
-          <h2>Run inputs</h2>
-          {Object.entries(definition.inputs).map(([name, input]) => <label key={name}>{name}{input.required && ' *'}<textarea value={inputValues[name] ?? ''} onChange={(event) => setInputValues((current) => ({ ...current, [name]: event.target.value }))} /></label>)}
           <Button variant="outline" disabled={invalidJsonDraft} onClick={() => void validate().then((value) => { setDefinition(value.definition); setYaml(value.yaml); setMessage('Workflow definition is valid.') }).catch((error: Error) => setMessage(error.message))}><Check size={14} /> Validate</Button>
         </aside>
       </div>
     </>}
+    <section className="workflow-run-inputs" aria-label="Workflow run inputs">
+      <h2>Run inputs</h2>
+      {Object.entries(runInputDefinitions).map(([name, input]) => <label key={name}>{name}{input.required && ' *'}<textarea value={inputValues[name] ?? ''} onChange={(event) => setInputValues((current) => ({ ...current, [name]: event.target.value }))} /></label>)}
+    </section>
   </flowHandlersContext.Provider>
 }

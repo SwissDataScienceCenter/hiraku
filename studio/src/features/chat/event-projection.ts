@@ -9,6 +9,51 @@ export function permissionOptions(payload: SessionEventPayload): ACPPermissionOp
   })
 }
 
+export type PermissionResolution = 'pending' | 'allowed' | 'denied' | 'cancelled'
+export type ToolExecutionState = 'unknown' | 'running' | 'completed' | 'failed'
+
+export function permissionResolution(
+  events: SessionEvent[],
+  permissionId: string,
+  optimisticOptionId?: string,
+): PermissionResolution {
+  const response = events.find((event) =>
+    event.kind === 'permission_response' && event.payload.permission_id === permissionId,
+  )?.payload
+  if (!response && optimisticOptionId === undefined) return 'pending'
+  if (response?.cancel === true || optimisticOptionId === 'cancelled') return 'cancelled'
+  const request = events.find((event) =>
+    isPermissionRequest(event) && event.payload.permission_id === permissionId,
+  )
+  const selected = request && permissionOptions(request.payload).find((option) =>
+    option.optionId === (optimisticOptionId ?? response?.option_id),
+  )
+  if (selected?.kind.startsWith('allow')) return 'allowed'
+  if (selected?.kind.startsWith('reject')) return 'denied'
+  return 'pending'
+}
+
+export function toolExecutionState(
+  events: SessionEvent[],
+  toolCallId?: string,
+): ToolExecutionState {
+  if (!toolCallId) return 'unknown'
+  const latest = [...events].reverse().find((event) => {
+    if (!['tool_call', 'tool_call_update'].includes(event.kind)) return false
+    const call = event.payload.toolCall && typeof event.payload.toolCall === 'object'
+      ? event.payload.toolCall as Record<string, unknown>
+      : event.payload
+    return call.toolCallId === toolCallId && typeof call.status === 'string'
+  })
+  if (!latest) return 'unknown'
+  const call = latest.payload.toolCall && typeof latest.payload.toolCall === 'object'
+    ? latest.payload.toolCall as Record<string, unknown>
+    : latest.payload
+  if (call.status === 'completed') return 'completed'
+  if (call.status === 'failed') return 'failed'
+  return 'running'
+}
+
 export function isPermissionRequest(event: SessionEvent): event is SessionEvent & { payload: SessionEventPayload & { permission_id: string } } {
   return event.kind === 'permission_request' && typeof event.payload.permission_id === 'string'
 }

@@ -15,9 +15,12 @@ import {
 } from 'lucide-react'
 import SessionStatus from '@/components/SessionStatus'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { projectKeys } from '@/features/projects/queries'
-import { appendSessionEvent, isElicitationRequest, isPermissionRequest, permissionOptions, replaySessionEvents } from './event-projection'
+import { appendSessionEvent, isElicitationRequest, isPermissionRequest, permissionOptions, permissionResolution, replaySessionEvents, toolExecutionState } from './event-projection'
+import { isModeConfigOption, readSessionConfigOptions } from './config-options'
+import { PermissionRequestCard } from './PermissionRequestCard'
 import type { PromptAttachment, SessionConfigOption, SessionEvent, SessionEventPayload, StoredChatMessage } from './types'
 import { chatSuggestions } from '@/lib/chat-suggestions'
 import modelIcon from '@/lib/model-icon'
@@ -34,7 +37,6 @@ import { ToolGroup } from '../../../@/components/assistant-ui/elements/tool-grou
 import { Image as AssistantImage } from '../../../@/components/assistant-ui/elements/image'
 import { ComposerBar, ComposerContext } from '../../../@/components/assistant-ui/elements/composer'
 import { ConversationMapAui } from '../../../@/components/assistant-ui/elements/conversation-map.aui'
-import { ApprovalCard } from '../../../@/components/assistant-ui/elements/approval-card'
 import { ElicitationForm, type ElicitationField } from '../../../@/components/assistant-ui/elements/elicitation-form'
 import {
   ModelSelectorContent, ModelSelectorEffortButton, ModelSelectorList, ModelSelectorRoot, ModelSelectorSearch,
@@ -428,8 +430,11 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
           setIsRunning(true)
           void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
         }
-        if (event.kind === 'session_config_options' && Array.isArray(event.payload.options)) {
-          setConfigOptions(event.payload.options as SessionConfigOption[])
+        const updatedConfigOptions = ['session_config_options', 'config_option_update'].includes(event.kind)
+          ? readSessionConfigOptions(event.payload)
+          : undefined
+        if (updatedConfigOptions !== undefined) {
+          setConfigOptions(updatedConfigOptions)
           if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
         }
         if (event.kind === 'config_option_error') {
@@ -468,9 +473,9 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
       pendingPromptIds.current = replayed.isGenerating ? replayed.pendingPromptIds : new Set()
       setEvents(replayed.events)
       setIsRunning(replayed.isGenerating)
-      const configEvent = [...history].reverse().find((event) => event.kind === 'session_config_options')
-      if (configEvent && Array.isArray(configEvent.payload.options)) {
-        setConfigOptions(configEvent.payload.options as SessionConfigOption[])
+      const configEvent = [...history].reverse().find((event) => ['session_config_options', 'config_option_update'].includes(event.kind) && readSessionConfigOptions(event.payload) !== undefined)
+      if (configEvent) {
+        setConfigOptions(readSessionConfigOptions(configEvent.payload) ?? [])
         if (configEvent.payload.acp_session_id) setNativeSessionId(configEvent.payload.acp_session_id)
       }
       connect(lastEventId.current)
@@ -518,6 +523,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
 
   const modelOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'model' || (/model/i.test(option.id) && !/effort|reasoning|thought/i.test(option.id))))
   const effortOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'thought_level' || /effort|reasoning|thought/i.test(option.id)))
+  const modeOption = configOptions.find((option) => option.type !== 'boolean' && isModeConfigOption(option))
   const contextUsage = useMemo(() => {
     if (!nativeSessionId) return undefined
     const update = [...events].reverse().find(({ kind, payload }) =>
@@ -549,8 +555,13 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
       replies.set(payload.client_id, reply)
       if (event.kind === 'prompt_complete' || event.kind === 'error') {
         reply.done = true
-        reply.failed = event.kind === 'error'
-        if (reply.failed) reply.error = payload.message ?? 'The agent could not complete this response'
+        const outcome = payload.outcome ?? (event.kind === 'error' ? 'failed' : 'completed')
+        reply.failed = outcome !== 'completed'
+        if (event.kind === 'error') reply.error = payload.message ?? 'The agent could not complete this response'
+        else if (outcome === 'cancelled') reply.error = 'The agent turn was cancelled; this response may be partial.'
+        else if (outcome === 'refused') reply.error = 'The agent declined this request.'
+        else if (outcome === 'limit_exceeded') reply.error = `The agent stopped at an execution limit (${payload.stop_reason ?? 'unknown'}). This response may be partial.`
+        else if (reply.failed) reply.error = 'The agent did not complete this turn.'
         continue
       }
       if (event.kind === 'agent_message_chunk') {
@@ -827,47 +838,29 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
               </div>
             </div>
           </AuiIf>
-          <div className="mb-14 flex flex-col gap-y-6 empty:hidden">
+          <div className="mb-14 flex flex-col gap-y-4 empty:hidden">
             <ThreadPrimitive.Messages>
               {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} />}
             </ThreadPrimitive.Messages>
+            <div className="permission-request-list" aria-label="Permission requests">
             {permissionRequests.map((event) => {
-              const response = events.find((reply) => reply.kind === 'permission_response' && reply.payload.permission_id === event.payload.permission_id)?.payload
-              const selectedOptionId = permissionDecisions[event.payload.permission_id] ?? response?.option_id ?? undefined
-              const cancelDecision = selectedOptionId === 'cancelled' || response?.cancel === true
-              const options = permissionOptions(event.payload)
-              const selectedOption = options.find((option) => option.optionId === selectedOptionId)
-              const permissionPending = pendingPermissionDecisions.has(event.payload.permission_id)
+              const id = event.payload.permission_id
               const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
                 ? event.payload.tool_call as Record<string, unknown>
                 : {}
               const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
-              const toolFinished = toolCallId !== undefined && events.some((update) => {
-                if (!['tool_call', 'tool_call_update'].includes(update.kind)) return false
-                const call = update.payload.toolCall && typeof update.payload.toolCall === 'object'
-                  ? update.payload.toolCall as Record<string, unknown>
-                  : update.payload
-                return call.toolCallId === toolCallId && call.status === 'completed'
-              })
-              const input = toolCall.rawInput ?? toolCall.arguments ?? toolCall
-              return <ApprovalCard
-                key={event.payload.permission_id}
-                title={String(toolCall.title ?? toolCall.name ?? 'Agent action')}
-                subtitle="Permission required to continue"
-                description="Review the requested action before allowing it."
-                command={typeof input === 'string' ? input : JSON.stringify(input, null, 2)}
-                state={toolFinished ? 'done' : permissionPending || selectedOption?.kind.startsWith('allow') ? 'running' : selectedOption || cancelDecision ? 'denied' : 'request'}
-                statusLabel={permissionPending ? 'Sending decision…' : undefined}
-                options={selectedOptionId || permissionPending ? undefined : options.map((option) => ({
-                  id: option.optionId,
-                  name: option.name,
-                  kind: option.kind,
-                  onSelect: () => void decide(event.payload.permission_id, option.optionId),
-                }))}
-                onCancel={selectedOptionId || permissionPending ? undefined : () => void cancelPermission(event.payload.permission_id)}
-                className="max-w-lg rounded-xl"
+              return <PermissionRequestCard
+                key={id}
+                request={event}
+                options={permissionOptions(event.payload)}
+                resolution={permissionResolution(events, id, permissionDecisions[id])}
+                execution={toolExecutionState(events, toolCallId)}
+                submitting={pendingPermissionDecisions.has(id)}
+                onSelect={(optionId) => void decide(id, optionId)}
+                onCancel={() => void cancelPermission(id)}
               />
             })}
+            </div>
             {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}
           </div>
           <ThreadPrimitive.ScrollToBottom className="sticky bottom-24 ml-auto grid size-8 place-items-center rounded-full border bg-background text-muted-foreground shadow-sm disabled:opacity-0" aria-label="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom>
@@ -891,7 +884,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
                     </ComposerPrimitive.TriggerPopoverItems>
                   </ComposerPrimitive.TriggerPopover>
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex flex-wrap items-center gap-2">{(modelOption || effortOption) && <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">{(modelOption || effortOption || modeOption) && <div className="flex flex-wrap items-center gap-2">
                       {modelOption && <ModelSelectorRoot
                         models={sessionModels}
                         value={modelOption.currentValue}
@@ -916,6 +909,12 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
                         </ModelSelectorContent>
                       </ModelSelectorRoot>}
                       {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void changeConfigOption(effortOption.id, value)} disabled={configPending} iconOnly />}
+                      {modeOption && <Select value={modeOption.currentValue} onValueChange={(value) => void changeConfigOption(modeOption.id, value)}>
+                        <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
+                          <SelectValue placeholder="Mode" />
+                        </SelectTrigger>
+                        <SelectContent>{configChoices(modeOption).map(({ value, name }) => <SelectItem key={value} value={value}>{name}</SelectItem>)}</SelectContent>
+                      </Select>}
                     </div>}</div>
                     <div className="flex items-center gap-1.5">
                       <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>

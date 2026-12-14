@@ -56,6 +56,42 @@ from .events import stream_events as _event_stream
 router = APIRouter(tags=["sessions"])
 
 
+def _remove_empty_draft_worktree(
+    root: Path, worktree_path: str, session_id: str
+) -> bool:
+    """Remove only a clean worktree at the path owned by a draft session."""
+    root = root.resolve()
+    worktree = Path(worktree_path).resolve()
+    expected = (root / ".hiraku" / "studio" / "worktrees" / session_id).resolve()
+    if worktree != expected or not worktree.is_dir():
+        return False
+
+    status = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(worktree),
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if status.returncode != 0 or status.stdout.strip():
+        return False
+
+    removed = subprocess.run(
+        ["git", "-C", str(root), "worktree", "remove", str(worktree)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return removed.returncode == 0
+
+
 def _session_artifact_root(project_root: str, worktree_path: str | None) -> Path | None:
     if not worktree_path:
         return None
@@ -493,7 +529,7 @@ def delete_agent_session(
     session_id: str,
     db: Session = Depends(get_db),
 ) -> Response:
-    require_project(project_id, db)
+    project = require_project(project_id, db)
     session = db.get(AgentSession, session_id)
     if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -547,6 +583,11 @@ def delete_agent_session(
         db.commit()
         return JSONResponse(status_code=202, content={"status": "stopping"})
 
+    empty_worktrees = [
+        (Path(project.root_path), item.worktree_path, item.id)
+        for item in sessions_to_delete
+        if not item.objective and item.worktree_path
+    ]
     session_ids = [item.id for item in sessions_to_delete]
     db.execute(delete(SessionEvent).where(SessionEvent.session_id.in_(session_ids)))
     db.execute(delete(Message).where(Message.session_id.in_(session_ids)))
@@ -555,6 +596,8 @@ def delete_agent_session(
     )
     db.execute(delete(AgentSession).where(AgentSession.id.in_(session_ids)))
     db.commit()
+    for root, worktree_path, session_id in empty_worktrees:
+        _remove_empty_draft_worktree(root, worktree_path, session_id)
     return Response(status_code=204)
 
 
@@ -948,11 +991,12 @@ def create_agent_session(
 ) -> OperationResponse:
     require_project(project_id, db)
     project = db.get(ProjectRow, project_id)
-    from ...agents.registry import AgentRegistry
-
-    if project is None or AgentRegistry().resolve(body.agent) is None:
+    registry = request.app.state.agent_registry
+    if project is None or registry.resolve(body.agent) is None:
         raise HTTPException(status_code=409, detail="ACP agent is unavailable")
-    if body.agent != "opencode" and not project.agent_settings.get(body.agent, False):
+    if not project.agent_settings.get(
+        body.agent, registry.enabled_by_default(body.agent)
+    ):
         raise HTTPException(status_code=409, detail="ACP agent is disabled")
     session = AgentSession(
         id=str(uuid4()),

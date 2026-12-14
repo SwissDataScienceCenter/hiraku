@@ -13,6 +13,7 @@ import ApplicationDialogs from './ApplicationDialogs'
 import CommandPalette from './CommandPalette'
 import Sidebar from './Sidebar'
 import Topbar from './Topbar'
+import { useProjectEventInvalidation } from '@/features/projects/events'
 
 const EMPTY_PROJECTS: Project[] = []
 
@@ -32,6 +33,7 @@ export default function ProjectLayout() {
   const routeMeta = matches.reduce<Record<string, unknown>>((result, match) =>
     match.handle && typeof match.handle === 'object' ? { ...result, ...match.handle } : result, {})
   const projectId = params.projectId ?? ''
+  useProjectEventInvalidation(projectId)
   const [theme, setTheme] = useTheme()
   const projectsQuery = useProjectsQuery()
   const projects = projectsQuery.data ?? EMPTY_PROJECTS

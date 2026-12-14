@@ -35,6 +35,19 @@ class TurnResult:
     status: str
     stop_reason: str | None
 
+    @property
+    def outcome(self) -> str:
+        """Agent turn outcome, separate from command delivery status."""
+        if self.status in {"failed", "interrupted", "cancelled"}:
+            return self.status
+        return {
+            "end_turn": "completed",
+            "cancelled": "cancelled",
+            "refusal": "refused",
+            "max_tokens": "limit_exceeded",
+            "max_turn_requests": "limit_exceeded",
+        }.get(self.stop_reason, "unknown")
+
 
 class AgentSessions:
     """Async session operations shared by Studio, CLI, and application code."""
@@ -60,6 +73,27 @@ class AgentSessions:
     def _create(
         self, project_id: str, agent: str, title: str, idempotency_key: str
     ) -> SessionHandle:
+        with self.sessions() as db:
+            existing = db.scalar(
+                select(AgentSession).where(
+                    AgentSession.project_id == project_id,
+                    AgentSession.idempotency_key == idempotency_key,
+                )
+            )
+            if existing is not None:
+                return SessionHandle(existing.id)
+            project = db.get(ProjectRow, project_id)
+            if project is None:
+                raise ValueError("Project not found")
+            enabled = project.agent_settings.get(agent)
+
+        if self.manager.registry.resolve(agent) is None:
+            raise ValueError(f"ACP agent {agent!r} is unavailable")
+        if enabled is False or (
+            enabled is None and not self.manager.registry.enabled_by_default(agent)
+        ):
+            raise ValueError(f"ACP agent {agent!r} is disabled")
+
         try:
             with self.sessions.begin() as db:
                 existing = db.scalar(
@@ -73,9 +107,11 @@ class AgentSessions:
                 project = db.get(ProjectRow, project_id)
                 if project is None:
                     raise ValueError("Project not found")
-                if self.manager.registry.resolve(agent) is None:
-                    raise ValueError(f"ACP agent {agent!r} is unavailable")
-                if agent != "opencode" and not project.agent_settings.get(agent, False):
+                enabled = project.agent_settings.get(agent)
+                if enabled is False or (
+                    enabled is None
+                    and not self.manager.registry.enabled_by_default(agent)
+                ):
                     raise ValueError(f"ACP agent {agent!r} is disabled")
                 session_id = str(uuid4())
                 db.add(

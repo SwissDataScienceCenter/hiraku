@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   connectWorkflowEdge,
   edgeId,
+  missingWorkflowInputs,
   nextWorkflowId,
   reconnectWorkflowEdge,
   removeWorkflowEdges,
@@ -29,6 +30,16 @@ const definition: WorkflowDefinition = {
 
 test('allocates a workflow step id that is not already in use', () => {
   assert.equal(nextWorkflowId('step', ['step-1', 'step-3']), 'step-4')
+})
+
+test('checks required run inputs against the validated definition', () => {
+  const inputs: WorkflowDefinition['inputs'] = {
+    objective: { type: 'text', required: true, description: '' },
+    context: { type: 'text', required: false, description: '' },
+  }
+  assert.deepEqual(missingWorkflowInputs(inputs, {}), ['objective'])
+  assert.deepEqual(missingWorkflowInputs(inputs, { objective: '  ' }), ['objective'])
+  assert.deepEqual(missingWorkflowInputs(inputs, { objective: 'study' }), [])
 })
 
 test('renames a step in connections, prompts, and outputs', () => {

@@ -21,11 +21,12 @@ class AgentManager:
         self,
         sessions: sessionmaker,
         database: Path,
+        registry: AgentRegistry | None = None,
     ) -> None:
         self.sessions = sessions
         self.database = database
-        self.store = AgentStore(sessions)
-        self.registry = AgentRegistry()
+        self.registry = registry or AgentRegistry()
+        self.store = AgentStore(sessions, registry=self.registry)
 
     def submit(self, session_id: str) -> None:
         with self.sessions() as db:
@@ -38,8 +39,8 @@ class AgentManager:
             root = Path(project.root_path)
             agent = session.agent
 
-        info = self.registry.inspect(agent)
-        if info.command is None:
+        command = self.registry.resolve(agent)
+        if command is None:
             raise RuntimeError(f"Agent {agent} is unavailable")
 
         if not self.store.claim_session(session_id):
@@ -51,7 +52,7 @@ class AgentManager:
                 root=root,
                 session_id=session_id,
                 agent=agent,
-                command=list(info.command),
+                command=command,
             )
 
         except Exception as exc:

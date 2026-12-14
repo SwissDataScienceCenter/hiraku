@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router'
 import { CircleStop, LoaderCircle } from 'lucide-react'
@@ -112,8 +112,8 @@ function NewChat({ context }: { context: ProjectRouteContext }) {
   const client = useQueryClient()
   const project = context.project!
   const runners = context.runtime ? [context.runtime] : []
-  const prepare = (input: { agent: string }) => api<Session>(`/api/v1/projects/${project.id}/sessions`, { method: 'POST', body: JSON.stringify(input) })
-  const discard = async (id: string) => { try { await api(`/api/v1/projects/${project.id}/sessions/${id}`, { method: 'DELETE' }) } catch { /* Draft may already be removed. */ } }
+  const prepare = useCallback((input: { agent: string }) => api<Session>(`/api/v1/projects/${project.id}/sessions`, { method: 'POST', body: JSON.stringify(input) }), [project.id])
+  const discard = useCallback(async (id: string) => { try { await api(`/api/v1/projects/${project.id}/sessions/${id}`, { method: 'DELETE' }) } catch { /* Draft may already be removed. */ } }, [project.id])
   const create = async (input: { session_id: string; objective: string; config_options: { config_id: string; value: string }[]; attachments: import('@/types/studio').ChatPromptAttachment[] }) => {
     for (const option of input.config_options) await api(`/api/v1/projects/${project.id}/sessions/${input.session_id}/config-option`, { method: 'POST', body: JSON.stringify(option) })
     await api(`/api/v1/projects/${project.id}/sessions/${input.session_id}/prompt`, { method: 'POST', body: JSON.stringify({ text: input.objective, client_id: crypto.randomUUID(), attachments: input.attachments }) })

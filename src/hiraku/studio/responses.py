@@ -81,12 +81,21 @@ class LeaderboardResponse(BaseModel):
     metrics: list[MetricResponse] | None = None
 
 
+class AgentAvailabilityResponse(BaseModel):
+    name: str
+    registered: bool
+    status: Literal["installed", "configured", "launchable", "unavailable"]
+    source: str | None = None
+    reason: str | None = None
+
+
 class RuntimeResponse(BaseModel):
     id: str
     name: str
     online: bool
     capabilities: list[str]
-    agents: dict[str, Literal["installed", "launchable", "unavailable"]]
+    agents: dict[str, Literal["installed", "configured", "launchable", "unavailable"]]
+    agent_details: dict[str, AgentAvailabilityResponse]
     enabled_agents: dict[str, bool]
     executors: list[str]
 

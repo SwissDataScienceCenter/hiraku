@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from .client import HirakuClient
@@ -18,6 +19,13 @@ from .keeper import agent_process as _agent_process
 from .keeper import session_directory as _session_directory
 
 logger = logging.getLogger(__name__)
+
+
+def _serialize_config_options(options: list[Any]) -> list[dict[str, Any]]:
+    """Serialize SDK config options using ACP's wire field names."""
+    return [option.model_dump(mode="json", by_alias=True) for option in options]
+
+
 _ACP_SETUP_TIMEOUT = 60
 _ACP_CONTROL_TIMEOUT = 10
 
@@ -138,7 +146,7 @@ async def _run_acp(
     root_session_id: str | None = None
     active_prompt_id: str | None = None
     session_config_options = []
-    session_options_supported = False
+    config_options_by_session: dict[str, list] = {}
 
     async def emit(kind: str, payload: dict, delivery_id: str | None = None) -> None:
         await asyncio.to_thread(
@@ -156,12 +164,14 @@ async def _run_acp(
                 else:
                     active_reply.append((message_id, text))
         nonlocal session_config_options
-        if (
-            session_id == root_session_id
-            and getattr(update, "session_update", None) == "config_option_update"
-            and session_options_supported
-        ):
-            session_config_options = update.config_options or []
+        config_option_update = (
+            getattr(update, "session_update", None) == "config_option_update"
+        )
+        updated_options = getattr(update, "config_options", None)
+        if config_option_update and updated_options is not None:
+            config_options_by_session[session_id] = updated_options
+            if session_id == root_session_id:
+                session_config_options = updated_options
         payload = update.model_dump(mode="json", by_alias=True)
         payload["acp_session_id"] = session_id
         if active_prompt_id:
@@ -170,6 +180,19 @@ async def _run_acp(
             await emit(
                 getattr(update, "session_update", "update"), payload, str(uuid4())
             )
+            if (
+                config_option_update
+                and updated_options is not None
+                and (root_session_id is None or session_id == root_session_id)
+            ):
+                await emit(
+                    "session_config_options",
+                    {
+                        "acp_session_id": session_id,
+                        "options": _serialize_config_options(updated_options),
+                    },
+                    str(uuid4()),
+                )
 
     async def on_permission(
         session_id: str, tool_call: object, options: list, **kwargs
@@ -288,10 +311,6 @@ async def _run_acp(
                     ),
                 )
                 capabilities = initialized.agent_capabilities
-                session_options_supported = bool(
-                    capabilities.session_capabilities
-                    and capabilities.session_capabilities.options
-                )
                 if state.get("native_session_id"):
                     if not capabilities.load_session:
                         raise RuntimeError(
@@ -312,8 +331,9 @@ async def _run_acp(
                 f"ACP setup did not finish within {_ACP_SETUP_TIMEOUT} seconds"
             ) from exc
         root_session_id = native_id
-        session_config_options = (
-            getattr(response, "config_options", None) or session_config_options
+        session_config_options = config_options_by_session.get(
+            native_id,
+            getattr(response, "config_options", None) or session_config_options,
         )
         state.update(status="active", native_session_id=native_id)
         store.update_runtime(studio_session_id, state)
@@ -321,12 +341,7 @@ async def _run_acp(
             "session_config_options",
             {
                 "acp_session_id": native_id,
-                "options": [
-                    option.model_dump(mode="json", by_alias=True)
-                    for option in session_config_options
-                ]
-                if session_options_supported
-                else [],
+                "options": _serialize_config_options(session_config_options),
             },
         )
         await asyncio.to_thread(
@@ -404,18 +419,35 @@ async def _run_acp(
                     kind = "error"
                     payload = {"message": str(exc), "client_id": client_id}
                     if client_id:
-                        with contextlib.suppress(Exception):
-                            await asyncio.to_thread(
-                                store.message,
-                                studio_session_id,
-                                f"Error: {exc}",
-                                f"assistant:{delivery_id}",
-                            )
+                        if active_reply:
+                            with contextlib.suppress(Exception):
+                                await asyncio.to_thread(
+                                    store.message,
+                                    studio_session_id,
+                                    "\n\n".join(text for _, text in active_reply),
+                                    f"assistant:{delivery_id}",
+                                )
+                        elif not active_reply:
+                            with contextlib.suppress(Exception):
+                                await asyncio.to_thread(
+                                    store.message,
+                                    studio_session_id,
+                                    f"Error: {exc}",
+                                    f"assistant:{delivery_id}",
+                                )
                 else:
                     command_status = "completed"
                     kind = "prompt_complete"
+                    outcome = {
+                        "end_turn": "completed",
+                        "cancelled": "cancelled",
+                        "refusal": "refused",
+                        "max_tokens": "limit_exceeded",
+                        "max_turn_requests": "limit_exceeded",
+                    }.get(response.stop_reason, "unknown")
                     payload = {
                         "stop_reason": response.stop_reason,
+                        "outcome": outcome,
                         "client_id": client_id,
                     }
                     if active_reply:
@@ -444,12 +476,6 @@ async def _run_acp(
             nonlocal session_config_options
             command_status = "failed"
             try:
-                if not session_options_supported:
-                    logger.debug(
-                        "Ignoring config option for ACP agent without session options"
-                    )
-                    command_status = "cancelled"
-                    return
                 selected = next(
                     (
                         option
@@ -494,16 +520,16 @@ async def _run_acp(
                         },
                     )
                     return
-                session_config_options = (
-                    updated.config_options or session_config_options
-                )
+                if updated.config_options is not None:
+                    session_config_options = updated.config_options
                 await emit(
                     "session_config_options",
                     {
                         "options": [
                             option.model_dump(mode="json", by_alias=True)
-                            for option in (updated.config_options or [])
-                        ]
+                            for option in session_config_options
+                        ],
+                        "acp_session_id": native_id,
                     },
                 )
                 command_status = "completed"

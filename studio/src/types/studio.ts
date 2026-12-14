@@ -3,7 +3,8 @@ export type RecordItem = {
   tags?: string[]; markdown: string; revision: number; updated_at: string
   parent_id?: string | null; related_to?: string[]
 }
-export type LocalRuntime = { id: string; name: string; capabilities: string[]; online: boolean; agents: Record<string, 'installed' | 'launchable' | 'unavailable'>; enabled_agents: Record<string, boolean> }
+export type AgentAvailability = { name: string; registered: boolean; status: 'installed' | 'configured' | 'launchable' | 'unavailable'; source: string | null; reason: string | null }
+export type LocalRuntime = { id: string; name: string; capabilities: string[]; online: boolean; agents: Record<string, AgentAvailability['status']>; agent_details: Record<string, AgentAvailability>; enabled_agents: Record<string, boolean> }
 export type Session = {
   id: string; project_id: string; agent: string; title: string; objective: string; status: string; created_at: string; updated_at: string
   waiting_for_input?: boolean; is_generating?: boolean

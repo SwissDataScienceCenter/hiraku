@@ -165,9 +165,10 @@ class WorkflowContext(AbstractAsyncContextManager):
             client_id=turn_id,
             timeout=timeout,
         )
-        if result.status != "completed":
+        if result.outcome != "completed":
             raise RuntimeError(
-                f"Agent {agent_name!r} failed during {step_id!r}: {result.status}"
+                f"Agent {agent_name!r} did not complete during {step_id!r}: "
+                f"{result.outcome} (stop reason: {result.stop_reason or 'unknown'})"
             )
         return result.response
 

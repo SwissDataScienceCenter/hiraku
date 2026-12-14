@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ..agents import AgentSessions
 from ..agents.manager import AgentManager
+from ..agents.registry import AgentRegistry
 from ..errors import EventConflictError
 from ..persistence.database import (
     Base,
@@ -142,11 +143,15 @@ def create_app(
     app.state.studio_settings = config
     app.state.wandb_api_key_source = wandb_key_source
 
-    app.state.agent_manager = AgentManager(sessions, db_path)
+    app.state.agent_registry = AgentRegistry()
+    app.state.agent_manager = AgentManager(
+        sessions, db_path, registry=app.state.agent_registry
+    )
     app.state.agent_sessions = AgentSessions(app.state.agent_manager)
     app.state.workflow_tasks = set()
 
     def start_saved_projects() -> None:
+        app.state.agent_registry.refresh()
         if config.project_path:
             root = Path(config.project_path).expanduser().resolve()
             local = Project.discover(root)

@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -20,7 +21,13 @@ def test_commands_are_idempotent_and_independent_of_event_history(tmp_path) -> N
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     with sessions.begin() as db:
-        db.add(ProjectRow(id="project", name="Study", root_path=str(tmp_path)))
+        db.add(
+            ProjectRow(
+                id="project",
+                name="Study",
+                root_path=str(tmp_path),
+            )
+        )
         db.add(
             AgentSession(
                 id="session", project_id="project", agent="codex", status="active"
@@ -86,17 +93,48 @@ def test_programmatic_turn_wait_reads_without_consuming_events(tmp_path) -> None
         )
     manager = AgentManager(sessions, tmp_path / "studio.sqlite")
     runtime = AgentSessions(manager)
-
     result = asyncio.run(
         runtime.wait_for_turn(session_id="session", client_id="turn-1", timeout=1)
     )
 
     assert result.response == "Evidence reviewed."
     assert result.stop_reason == "end_turn"
+    assert result.status == "completed"
+    assert result.outcome == "completed"
     with sessions() as db:
         assert db.scalar(
             select(SessionEvent).where(SessionEvent.kind == "prompt_complete")
         )
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "outcome"),
+    [
+        ("end_turn", "completed"),
+        ("cancelled", "cancelled"),
+        ("refusal", "refused"),
+        ("max_tokens", "limit_exceeded"),
+        ("max_turn_requests", "limit_exceeded"),
+        (None, "unknown"),
+    ],
+)
+def test_turn_result_separates_delivery_from_agent_outcome(stop_reason, outcome):
+    from hiraku.agents.runtime import TurnResult
+
+    result = TurnResult("session", "turn", "partial reply", "completed", stop_reason)
+
+    assert result.status == "completed"
+    assert result.outcome == outcome
+    assert result.response == "partial reply"
+
+
+@pytest.mark.parametrize("status", ["failed", "interrupted", "cancelled"])
+def test_turn_result_preserves_terminal_delivery_failures(status):
+    from hiraku.agents.runtime import TurnResult
+
+    result = TurnResult("session", "turn", "partial reply", status, "end_turn")
+
+    assert result.outcome == status
 
 
 def test_programmatic_create_and_submit_are_idempotent(tmp_path) -> None:
@@ -107,7 +145,14 @@ def test_programmatic_create_and_submit_are_idempotent(tmp_path) -> None:
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     with sessions.begin() as db:
-        db.add(ProjectRow(id="project", name="Study", root_path=str(tmp_path)))
+        db.add(
+            ProjectRow(
+                id="project",
+                name="Study",
+                root_path=str(tmp_path),
+                agent_settings={"opencode": True},
+            )
+        )
     manager = AgentManager(sessions, tmp_path / "studio.sqlite")
     manager.registry.resolve = lambda _agent: ["acp-agent"]
     submitted = []
