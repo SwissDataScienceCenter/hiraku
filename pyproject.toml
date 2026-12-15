@@ -85,15 +85,9 @@ exclude = [".artifacts", ".locks", ".owners", "__marimo__", "__pycache__"]
 [tool.hatch.build.targets.sdist]
 only-include = ["src", "examples"]
 
-[tool.hatch.build.targets.sdist.force-include]
-"src/hiraku/studio/static" = "src/hiraku/studio/static"
-
 [tool.hatch.build.targets.wheel]
 only-include = ["src/hiraku", "src/psij-descriptors", "examples"]
 dev-mode-dirs = ["src"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"src/hiraku/studio/static" = "hiraku/studio/static"
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
