@@ -30,6 +30,7 @@ from hiraku.persistence.events import add_session_event
 from hiraku.studio.server import create_app
 
 MOCK_AGENT = Path(__file__).parents[1] / "fixtures" / "acp" / "mock_agent.py"
+MOCK_AGENT_V2 = Path(__file__).parents[1] / "fixtures" / "acp" / "mock_agent_v2.py"
 
 
 def _runtime(tmp_path, monkeypatch, *, restore_fail=False):
@@ -121,6 +122,16 @@ def test_detached_keeper_prompt_interactions_and_configuration(tmp_path, monkeyp
                 first.status == "completed" and "mock[careful]: hello" in first.response
             )
             with sessions() as db:
+                capabilities = db.scalar(
+                    select(SessionEvent).where(
+                        SessionEvent.session_id == session.id,
+                        SessionEvent.kind == "agent_capabilities",
+                    )
+                )
+                assert capabilities is not None
+                assert capabilities.payload["acp_session_id"] == "mock-native-session"
+                assert capabilities.payload["protocol_version"] == 1
+                assert capabilities.payload["capabilities"]["loadSession"] is True
                 original_user_message = db.scalar(
                     select(Message).where(Message.delivery_id == "turn-1")
                 )
@@ -297,6 +308,60 @@ def test_detached_keeper_prompt_interactions_and_configuration(tmp_path, monkeyp
             with sessions() as db:
                 row = db.get(AgentSession, session.id)
                 active = row.status in {"starting", "active", "cancel_requested"}
+            if active:
+                await runtime.cancel(session.id)
+            engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_native_v2_detached_keeper_tracks_multiple_foreground_turns(
+    tmp_path, monkeypatch
+):
+    async def run():
+        runtime, sessions, engine, _root = _runtime(tmp_path, monkeypatch)
+        monkeypatch.setenv(
+            "HIRAKU_STUDIO_MOCK_ACP_COMMAND",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(MOCK_AGENT_V2))}",
+        )
+        session = await _create(runtime)
+        try:
+            first = await runtime.ask(
+                session_id=session.id, text="first", client_id="v2-first", timeout=10
+            )
+            second = await runtime.ask(
+                session_id=session.id, text="second", client_id="v2-second", timeout=10
+            )
+            assert first.status == second.status == "completed"
+            assert first.response == "mock-v2: first"
+            assert second.response == "mock-v2: second"
+            with sessions() as db:
+                row = db.get(AgentSession, session.id)
+                assert row.native_session_id == "mock-v2-session"
+                protocol_event = db.scalar(
+                    select(SessionEvent).where(
+                        SessionEvent.session_id == session.id,
+                        SessionEvent.kind == "agent_capabilities",
+                    )
+                )
+                assert protocol_event.payload["protocol_version"] == 2
+                completions = list(
+                    db.scalars(
+                        select(SessionEvent).where(
+                            SessionEvent.session_id == session.id,
+                            SessionEvent.kind == "prompt_complete",
+                        )
+                    )
+                )
+                assert len(completions) == 2
+                assert all(event.payload["native_message_id"] for event in completions)
+        finally:
+            with sessions() as db:
+                active = db.get(AgentSession, session.id).status in {
+                    "starting",
+                    "active",
+                    "cancel_requested",
+                }
             if active:
                 await runtime.cancel(session.id)
             engine.dispose()

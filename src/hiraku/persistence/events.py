@@ -50,6 +50,18 @@ def add_session_event(
             existing_comparable = dict(existing_payload)
             comparable_payload.pop("message_id", None)
             existing_comparable.pop("message_id", None)
+            if delivery_id.startswith("acp:v2:"):
+                # Replay carries the same native notification but Hiraku's
+                # correlation metadata can differ after a keeper restart.
+                for field in (
+                    "_hiraku",
+                    "acp_session_id",
+                    "hiraku_session_id",
+                    "protocol_version",
+                    "client_id",
+                ):
+                    comparable_payload.pop(field, None)
+                    existing_comparable.pop(field, None)
             if (
                 existing.source != source
                 or existing.kind != kind

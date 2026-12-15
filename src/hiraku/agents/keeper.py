@@ -73,6 +73,53 @@ async def agent_process(
             await asyncio.gather(reader, return_exceptions=True)
 
 
+@contextlib.asynccontextmanager
+async def agent_process_v2(client, command, worktree, env):
+    """Spawn an ACP v2 agent using the SDK's stdio transport and connection."""
+    from acp import spawn_stdio_transport
+    from acp.experimental import v2
+
+    stderr = bytearray()
+    reader_task = None
+    setsid = shutil.which("setsid") if os.name != "nt" else None
+    if setsid:
+        command = [setsid, *command]
+
+    async def drain(stream):
+        while chunk := await stream.read(4096):
+            stderr.extend(chunk)
+            del stderr[:-8192]
+
+    try:
+        async with spawn_stdio_transport(
+            command[0], *command[1:], cwd=worktree, env=env
+        ) as (reader, writer, process):
+            reader_task = asyncio.create_task(drain(process.stderr))
+            conn = v2.connect_to_agent(client, writer, reader)
+            try:
+                yield conn, process
+            finally:
+                await conn.close()
+                if setsid:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        await asyncio.wait_for(process.wait(), 0.5)
+                    except TimeoutError:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+    except Exception as exc:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"ACP v2 agent {Path(command[0]).name} failed: {exc}"
+            + (f"\nAgent stderr:\n{detail}" if detail else "")
+        ) from exc
+    finally:
+        if reader_task:
+            reader_task.cancel()
+            await asyncio.gather(reader_task, return_exceptions=True)
+
+
 RECOVERABLE_STATES = {
     "starting",
     "active",

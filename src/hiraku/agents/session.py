@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -14,9 +15,12 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from acp.experimental import v2
+
 from .client import HirakuClient
-from .keeper import agent_process as _agent_process
+from .client_v2 import HirakuClientV2
 from .keeper import session_directory as _session_directory
+from .protocol import negotiated_agent, session_protocol_version
 
 logger = logging.getLogger(__name__)
 
@@ -123,19 +127,14 @@ async def _run_acp(
     studio_session_id: str,
     state: dict,
 ) -> None:
-    from acp import PROTOCOL_VERSION
     from acp.schema import (
         AllowedOutcome,
         BlobResourceContents,
-        ClientCapabilities,
         DeniedOutcome,
-        ElicitationCapabilities,
-        ElicitationFormCapabilities,
         EmbeddedResourceContentBlock,
         EnvVariable,
         ImageContentBlock,
         McpServerStdio,
-        SubagentCapabilities,
         TextContentBlock,
     )
 
@@ -145,6 +144,7 @@ async def _run_acp(
     active_reply: list[tuple[str | None, str]] = []
     root_session_id: str | None = None
     active_prompt_id: str | None = None
+    active_v2_tracker: dict | None = None
     session_config_options = []
     config_options_by_session: dict[str, list] = {}
 
@@ -154,6 +154,31 @@ async def _run_acp(
         )
 
     async def on_update(session_id: str, update: object) -> None:
+        nonlocal active_v2_tracker
+        update_kind = getattr(update, "session_update", None)
+        if (
+            protocol_version == 2
+            and session_id == root_session_id
+            and active_v2_tracker
+        ):
+            message_id = getattr(update, "message_id", None)
+            if update_kind == "user_message_chunk":
+                active_v2_tracker["message_id"] = message_id
+            if message_id:
+                message_commands = state.setdefault("native_message_commands", {})
+                message_commands[message_id] = active_v2_tracker["command_id"]
+                state["last_native_message_command"] = active_v2_tracker["command_id"]
+                store.update_runtime(studio_session_id, state)
+            if update_kind == "state_update":
+                current_state = getattr(update, "state", "unknown")
+                if current_state == "running":
+                    active_v2_tracker["running"] = True
+                elif current_state == "idle" and active_v2_tracker["running"]:
+                    active_v2_tracker["stop_reason"] = getattr(
+                        update, "stop_reason", None
+                    )
+                    if not active_v2_tracker["done"].done():
+                        active_v2_tracker["done"].set_result(None)
         if getattr(update, "session_update", None) == "agent_message_chunk":
             content = getattr(update, "content", None)
             if session_id == root_session_id:
@@ -172,13 +197,46 @@ async def _run_acp(
             config_options_by_session[session_id] = updated_options
             if session_id == root_session_id:
                 session_config_options = updated_options
-        payload = update.model_dump(mode="json", by_alias=True)
+        native_payload = update.model_dump(
+            mode="json",
+            by_alias=True,
+            **({"exclude_unset": True} if protocol_version == 2 else {}),
+        )
+        payload = dict(native_payload)
         payload["acp_session_id"] = session_id
+        payload["protocol_version"] = protocol_version
+        payload["hiraku_session_id"] = studio_session_id
+        payload["_hiraku"] = {
+            "protocol_version": protocol_version,
+            "session_id": studio_session_id,
+            "native_session_id": session_id,
+            "command_id": (
+                active_v2_tracker.get("command_id")
+                if active_v2_tracker
+                else state.get("native_message_commands", {}).get(
+                    getattr(update, "message_id", None),
+                    state.get("last_native_message_command", active_prompt_id),
+                )
+            ),
+            "native_message_id": (
+                getattr(update, "message_id", None)
+                if update_kind == "user_message_chunk"
+                else None
+            ),
+        }
         if active_prompt_id:
             payload["client_id"] = active_prompt_id
         async with update_lock:
+            update_delivery = str(uuid4())
+            if protocol_version == 2:
+                canonical = json.dumps(
+                    native_payload, sort_keys=True, separators=(",", ":")
+                )
+                update_delivery = (
+                    "acp:v2:" + hashlib.sha256(canonical.encode()).hexdigest()
+                )
             await emit(
-                getattr(update, "session_update", "update"), payload, str(uuid4())
+                getattr(update, "session_update", "update"), payload, update_delivery
             )
             if (
                 config_option_update
@@ -233,6 +291,84 @@ async def _run_acp(
     async def on_auth_status(state: str, **kwargs) -> None:
         await emit("auth_status", {"state": state}, str(uuid4()))
 
+    async def on_permission_v2(
+        session_id, title, options, description=None, subject=None
+    ):
+        permission_id = str(uuid4())
+        future = asyncio.get_running_loop().create_future()
+        pending[permission_id] = future
+        state.setdefault("pending_permissions", []).append(permission_id)
+        store.update_runtime(studio_session_id, state)
+        await emit(
+            "permission_request",
+            {
+                "permission_id": permission_id,
+                "acp_session_id": session_id,
+                "title": title,
+                "description": description,
+                "subject": subject.model_dump(
+                    mode="json", by_alias=True, exclude_unset=True
+                )
+                if subject
+                else None,
+                "options": [
+                    option.model_dump(mode="json", by_alias=True, exclude_unset=True)
+                    for option in options
+                ],
+            },
+            permission_id,
+        )
+        try:
+            decision = await future
+            outcome = (
+                v2.schema.SelectedPermissionOutcome(option_id=decision["option_id"])
+                if decision.get("option_id")
+                else v2.schema.CancelledPermissionOutcome()
+            )
+            return v2.schema.RequestPermissionResponse(outcome=outcome)
+        finally:
+            pending.pop(permission_id, None)
+            state["pending_permissions"].remove(permission_id)
+            store.update_runtime(studio_session_id, state)
+
+    async def on_elicitation_v2(message, mode, **kwargs):
+        elicitation_id = str(uuid4())
+        request_id = (
+            kwargs.get("request_id") or f"session:{kwargs.get('session_id', '')}"
+        )
+        future = asyncio.get_running_loop().create_future()
+        pending_elicitations[elicitation_id] = future
+        state.setdefault("pending_elicitations", []).append(elicitation_id)
+        store.update_runtime(studio_session_id, state)
+        await emit(
+            "elicitation_request",
+            {
+                "elicitation_id": elicitation_id,
+                "request_id": str(request_id),
+                "message": message,
+                "mode": mode,
+                "session_id": kwargs.get("session_id"),
+                "tool_call_id": kwargs.get("tool_call_id"),
+                "requested_schema": kwargs.get("requested_schema").model_dump(
+                    mode="json", by_alias=True, exclude_unset=True
+                )
+                if kwargs.get("requested_schema")
+                else None,
+            },
+            elicitation_id,
+        )
+        try:
+            response = await future
+        finally:
+            pending_elicitations.pop(elicitation_id, None)
+            state["pending_elicitations"].remove(elicitation_id)
+            store.update_runtime(studio_session_id, state)
+        if response["action"] == "cancel":
+            return v2.schema.CancelElicitationResponse()
+        if response["action"] == "decline":
+            return v2.schema.DeclineElicitationResponse()
+        return v2.schema.AcceptElicitationResponse(content=response.get("content"))
+
     async def on_elicitation(message: str, mode: object, **kwargs):
         from acp.schema import (
             AcceptElicitationResponse,
@@ -270,24 +406,42 @@ async def _run_acp(
             return DeclineElicitationResponse()
         return AcceptElicitationResponse(content=response.get("content"))
 
-    agent_client = HirakuClient(
+    protocol_version = session_protocol_version(
+        state.get("protocol_version"),
+        has_native_session=bool(state.get("native_session_id")),
+        enable_v2=bool(os.environ.get("HIRAKU_STUDIO_ACP_V2")),
+    )
+    agent_client_v2 = HirakuClientV2(
+        on_update, on_permission_v2, on_auth_status, on_elicitation_v2
+    )
+    agent_client_v1 = HirakuClient(
         on_update, on_permission, on_auth_status, on_elicitation
     )
+
     uv = sys.executable
-    mcp = McpServerStdio(
+    mcp_env = [
+        EnvVariable(
+            name="HIRAKU_STUDIO_DATABASE",
+            value=os.environ["HIRAKU_STUDIO_DATABASE"],
+        ),
+        EnvVariable(name="HIRAKU_STUDIO_SESSION_ID", value=studio_session_id),
+        EnvVariable(
+            name="HIRAKU_STUDIO_SESSION_ROOT",
+            value=str(worktree.parent.parent.parent.parent),
+        ),
+    ]
+    mcp_v1 = McpServerStdio(
+        name="hiraku",
+        command=uv,
+        args=["-m", "hiraku.cli", "mcp", "serve"],
+        env=mcp_env,
+    )
+    mcp_v2 = v2.schema.StdioMcpServer(
         name="hiraku",
         command=uv,
         args=["-m", "hiraku.cli", "mcp", "serve"],
         env=[
-            EnvVariable(
-                name="HIRAKU_STUDIO_DATABASE",
-                value=os.environ["HIRAKU_STUDIO_DATABASE"],
-            ),
-            EnvVariable(name="HIRAKU_STUDIO_SESSION_ID", value=studio_session_id),
-            EnvVariable(
-                name="HIRAKU_STUDIO_SESSION_ROOT",
-                value=str(worktree.parent.parent.parent.parent),
-            ),
+            v2.schema.EnvVariable(name=item.name, value=item.value) for item in mcp_env
         ],
     )
     agent_env = {
@@ -295,48 +449,135 @@ async def _run_acp(
         for key, value in os.environ.items()
         if not key.startswith("HIRAKU_STUDIO_")
     }
-    async with _agent_process(agent_client, command, worktree, agent_env) as (
-        conn,
-        process,
-    ):
+
+    async with negotiated_agent(
+        agent_client_v2,
+        agent_client_v1,
+        command,
+        worktree,
+        agent_env,
+        protocol_version=protocol_version,
+    ) as (conn, process, protocol_version, initialized):
         try:
             async with asyncio.timeout(_ACP_SETUP_TIMEOUT):
-                initialized = await conn.initialize(
-                    protocol_version=PROTOCOL_VERSION,
-                    client_capabilities=ClientCapabilities(
-                        subagents=SubagentCapabilities(),
-                        elicitation=ElicitationCapabilities(
-                            form=ElicitationFormCapabilities()
-                        ),
-                    ),
-                )
-                capabilities = initialized.agent_capabilities
-                if state.get("native_session_id"):
-                    if not capabilities.load_session:
-                        raise RuntimeError(
-                            "This ACP agent cannot restore its saved session"
+                if protocol_version == 2:
+                    capabilities = (
+                        initialized.capabilities or v2.schema.AgentCapabilities()
+                    )
+
+                    state["protocol_version"] = protocol_version
+                    state["protocol_capabilities"] = capabilities.model_dump(
+                        mode="json", by_alias=True, exclude_unset=True
+                    )
+                    store.update_runtime(studio_session_id, state)
+
+                    if capabilities.session is None:
+                        raise RuntimeError("ACP agent does not support sessions")
+
+                    session_mcp = capabilities.session.mcp
+                    mcp_servers = (
+                        [mcp_v2]
+                        if session_mcp is not None and session_mcp.stdio is not None
+                        else []
+                    )
+                    if not mcp_servers:
+                        await emit(
+                            "agent_notice",
+                            {
+                                "message": (
+                                    "ACP v2 agent did not advertise stdio MCP "
+                                    "support; Hiraku MCP tools are unavailable."
+                                ),
+                                "protocol_version": 2,
+                            },
                         )
-                    native_id = state["native_session_id"]
-                    root_session_id = native_id
-                    response = await conn.load_session(
-                        cwd=str(worktree), session_id=native_id, mcp_servers=[mcp]
-                    )
+
+                    if state.get("native_session_id"):
+                        native_id = state["native_session_id"]
+                        root_session_id = native_id
+
+                        response = await conn.resume_session(
+                            cwd=str(worktree),
+                            session_id=native_id,
+                            mcp_servers=mcp_servers,
+                            replay_from=v2.schema.ReplayFromStart(),
+                        )
+                    else:
+                        response = await conn.new_session(
+                            cwd=str(worktree),
+                            mcp_servers=mcp_servers,
+                        )
+                        native_id = response.session_id
+
                 else:
-                    response = await conn.new_session(
-                        cwd=str(worktree), mcp_servers=[mcp]
+                    capabilities = initialized.agent_capabilities
+                    state["protocol_version"] = protocol_version
+                    state["protocol_capabilities"] = capabilities.model_dump(
+                        mode="json", by_alias=True, exclude_unset=True
                     )
-                    native_id = response.session_id
+                    store.update_runtime(studio_session_id, state)
+
+                    if state.get("native_session_id"):
+                        if not capabilities.load_session:
+                            raise RuntimeError(
+                                "This ACP agent cannot restore its saved session"
+                            )
+
+                        native_id = state["native_session_id"]
+                        root_session_id = native_id
+
+                        response = await conn.load_session(
+                            cwd=str(worktree),
+                            session_id=native_id,
+                            mcp_servers=[mcp_v1],
+                        )
+                    else:
+                        response = await conn.new_session(
+                            cwd=str(worktree),
+                            mcp_servers=[mcp_v1],
+                        )
+                        native_id = response.session_id
         except TimeoutError as exc:
             raise RuntimeError(
                 f"ACP setup did not finish within {_ACP_SETUP_TIMEOUT} seconds"
             ) from exc
         root_session_id = native_id
+        capability_model = capabilities
+        capabilities_payload = (
+            capability_model.model_dump(mode="json", by_alias=True)
+            if hasattr(capability_model, "model_dump")
+            else {}
+        )
+        await emit(
+            "agent_capabilities",
+            {
+                "acp_session_id": native_id,
+                "protocol_version": initialized.protocol_version,
+                "capabilities": capabilities_payload,
+                "auth_methods": [
+                    method.model_dump(mode="json", by_alias=True, exclude_unset=True)
+                    for method in (initialized.auth_methods or [])
+                ],
+                "_hiraku": {
+                    "protocol_version": protocol_version,
+                    "session_id": studio_session_id,
+                    "native_session_id": native_id,
+                },
+            },
+        )
+        logger.debug("ACP initialized event stored")
         session_config_options = config_options_by_session.get(
             native_id,
             getattr(response, "config_options", None) or session_config_options,
         )
-        state.update(status="active", native_session_id=native_id)
+        state.update(
+            status="active",
+            native_session_id=native_id,
+            protocol_version=initialized.protocol_version,
+        )
+        logger.debug("ACP runtime state updating")
         store.update_runtime(studio_session_id, state)
+        logger.debug("ACP runtime state updated")
         await emit(
             "session_config_options",
             {
@@ -369,10 +610,14 @@ async def _run_acp(
             event_id: int,
             attachments: list[dict] | None = None,
         ) -> None:
-            nonlocal active_prompt_id
+            nonlocal active_prompt_id, active_v2_tracker
             delivery_id = client_id or f"event:{event_id}"
             command_status = "failed"
-            prompt_capabilities = capabilities.prompt_capabilities
+            prompt_capabilities = (
+                capabilities.session.prompt
+                if protocol_version == 2 and capabilities.session
+                else capabilities.prompt_capabilities
+            )
             supports_images = bool(prompt_capabilities and prompt_capabilities.image)
             supports_embedded = bool(
                 prompt_capabilities and prompt_capabilities.embedded_context
@@ -381,22 +626,42 @@ async def _run_acp(
                 active_reply.clear()
                 active_prompt_id = client_id
                 try:
-                    prompt = [TextContentBlock(text=text)] if text else []
+                    text_type = (
+                        v2.schema.TextContentBlock
+                        if protocol_version == 2
+                        else TextContentBlock
+                    )
+                    image_type = (
+                        v2.schema.ImageContentBlock
+                        if protocol_version == 2
+                        else ImageContentBlock
+                    )
+                    resource_type = (
+                        v2.schema.EmbeddedResourceContentBlock
+                        if protocol_version == 2
+                        else EmbeddedResourceContentBlock
+                    )
+                    blob_type = (
+                        v2.schema.BlobResourceContents
+                        if protocol_version == 2
+                        else BlobResourceContents
+                    )
+                    prompt = [text_type(text=text)] if text else []
                     for attachment in attachments or []:
                         attachment_name = attachment["name"]
                         prompt.append(
-                            TextContentBlock(text=f"Attached file: {attachment_name}")
+                            text_type(text=f"Attached file: {attachment_name}")
                         )
                         for part in attachment["content"]:
                             if part["type"] == "text":
-                                prompt.append(TextContentBlock(text=part["text"]))
+                                prompt.append(text_type(text=part["text"]))
                             elif part["type"] == "image":
                                 if not supports_images:
                                     raise RuntimeError(
                                         "This ACP agent does not support image input"
                                     )
                                 prompt.append(
-                                    ImageContentBlock(
+                                    image_type(
                                         data=part["data"], mime_type=part["mime_type"]
                                     )
                                 )
@@ -406,15 +671,34 @@ async def _run_acp(
                                         "This ACP agent does not support embedded files"
                                     )
                                 prompt.append(
-                                    EmbeddedResourceContentBlock(
-                                        resource=BlobResourceContents(
+                                    resource_type(
+                                        resource=blob_type(
                                             blob=part["data"],
                                             mime_type=part["mime_type"],
                                             uri=f"hiraku://attachment/{attachment['id']}",
                                         )
                                     )
                                 )
-                    response = await conn.prompt(native_id, prompt)
+                    if protocol_version == 2:
+                        tracker = {
+                            "done": asyncio.get_running_loop().create_future(),
+                            "running": False,
+                            "message_id": None,
+                            "stop_reason": None,
+                            "command_id": delivery_id,
+                        }
+                        active_v2_tracker = tracker
+                        response = await conn.prompt(
+                            native_id,
+                            prompt,
+                            field_meta={"hiraku": {"command_id": delivery_id}},
+                        )
+                        tracker["message_id"] = response.message_id
+                        await tracker["done"]
+                        stop_reason = tracker["stop_reason"]
+                    else:
+                        response = await conn.prompt(native_id, prompt)
+                        stop_reason = response.stop_reason
                 except Exception as exc:
                     kind = "error"
                     payload = {"message": str(exc), "client_id": client_id}
@@ -435,6 +719,16 @@ async def _run_acp(
                                     f"Error: {exc}",
                                     f"assistant:{delivery_id}",
                                 )
+                except asyncio.CancelledError:
+                    if active_reply:
+                        with contextlib.suppress(Exception):
+                            await asyncio.to_thread(
+                                store.message,
+                                studio_session_id,
+                                "\n\n".join(text for _, text in active_reply),
+                                f"assistant:{delivery_id}",
+                            )
+                    raise
                 else:
                     command_status = "completed"
                     kind = "prompt_complete"
@@ -444,11 +738,19 @@ async def _run_acp(
                         "refusal": "refused",
                         "max_tokens": "limit_exceeded",
                         "max_turn_requests": "limit_exceeded",
-                    }.get(response.stop_reason, "unknown")
+                    }.get(stop_reason, "unknown")
                     payload = {
-                        "stop_reason": response.stop_reason,
+                        "stop_reason": stop_reason,
                         "outcome": outcome,
                         "client_id": client_id,
+                        **(
+                            {
+                                "native_message_id": tracker["message_id"],
+                                "protocol_version": 2,
+                            }
+                            if protocol_version == 2
+                            else {}
+                        ),
                     }
                     if active_reply:
                         await asyncio.to_thread(
@@ -458,6 +760,7 @@ async def _run_acp(
                             f"assistant:{delivery_id}",
                         )
                 finally:
+                    active_v2_tracker = None
                     active_prompt_id = None
                 await emit(
                     kind,
@@ -485,7 +788,7 @@ async def _run_acp(
                     None,
                 )
                 choices = []
-                if selected is not None and selected.type == "select":
+                if selected is not None and getattr(selected, "type", None) == "select":
                     for choice in selected.options:
                         choices.extend(getattr(choice, "options", [choice]))
                 if selected is None or not any(
@@ -544,7 +847,10 @@ async def _run_acp(
 
         async def cancel_native(target: str) -> None:
             async with asyncio.timeout(_ACP_CONTROL_TIMEOUT):
-                await conn.cancel(target)
+                if protocol_version == 2:
+                    await conn.cancel_session(target)
+                else:
+                    await conn.cancel(target)
 
         try:
             while process.returncode is None:
@@ -614,11 +920,11 @@ async def _run_acp(
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if (
-                cancelled
-                and capabilities.session_capabilities
+            can_close = protocol_version == 2 or (
+                capabilities.session_capabilities
                 and capabilities.session_capabilities.close
-            ):
+            )
+            if cancelled and can_close:
                 with contextlib.suppress(Exception):
                     async with asyncio.timeout(_ACP_CONTROL_TIMEOUT):
                         await conn.close_session(native_id)

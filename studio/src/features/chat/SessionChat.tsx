@@ -1,27 +1,32 @@
-import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
 import {
   ActionBarMorePrimitive, AuiIf, AssistantRuntimeProvider, AttachmentPrimitive, ComposerPrimitive,
-  ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState, useExternalStoreRuntime,
+  ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState,
   CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
-  type AppendMessage, type ThreadMessageLike, type TextMessagePartComponent, type ToolCallMessagePart,
+  type ThreadMessageLike, type TextMessagePartComponent,
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
 import {
-  Activity, ArrowDown, ChevronDown, CircleCheck, CircleStop, Copy, FileText, FlaskConical,
-  LoaderCircle, MoreHorizontal, Network, Paperclip, Send, TerminalSquare, Wrench, X,
+  Activity, ArrowDown, Brain, ChevronDown, CircleCheck, CircleStop, Copy, FileText, FlaskConical,
+  Globe, LoaderCircle, MoreHorizontal, Network, Paperclip, Pencil, Search, Send, Settings,
+  TerminalSquare, Trash2, Wrench, X,
 } from 'lucide-react'
 import SessionStatus from '@/components/SessionStatus'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
+import { useAcpConfigOptions, useAcpPermissions, useAcpRuntime, useAcpRuntimeExtras, useAcpSession, useAcpUsage } from '@hafbit/react-acp'
 import { projectKeys } from '@/features/projects/queries'
-import { appendSessionEvent, isElicitationRequest, isPermissionRequest, permissionOptions, permissionResolution, replaySessionEvents, toolExecutionState } from './event-projection'
+import { useProjectsQuery } from '@/features/projects/queries'
+import { isElicitationRequest, isPermissionRequest, permissionOptions, permissionResolution } from './event-projection'
+import { HirakuAcpAdapter } from './hiraku-acp-adapter'
+import { describeToolCall } from './tool-display'
 import { isModeConfigOption, readSessionConfigOptions } from './config-options'
 import { PermissionRequestCard } from './PermissionRequestCard'
-import type { PromptAttachment, SessionConfigOption, SessionEvent, SessionEventPayload, StoredChatMessage } from './types'
+import type { SessionConfigOption, SessionEvent, SessionEventPayload } from './types'
 import { chatSuggestions } from '@/lib/chat-suggestions'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
@@ -70,26 +75,41 @@ type NativeSubagent = {
   capabilities?: SessionEventPayload['capabilities']; cwd?: string | null
 }
 function AgentToolCall(part: { toolName: string; argsText: string; args: unknown; result?: unknown; artifact?: unknown; isError?: boolean; status: { type: string } }) {
-  const result = part.result && typeof part.result === 'object' ? part.result as { acpStatus?: string; value?: unknown } : undefined
-  const output = result?.value ?? part.result ?? part.artifact
+  const details = describeToolCall(part)
+  const output = details.output !== undefined ? details.output : details.content
   const outputImage = findImageSource(output)
-  const args = part.args && typeof part.args === 'object' ? part.args as Record<string, unknown> : {}
+  const input = details.input
+  const args = input && typeof input === 'object' ? input as Record<string, unknown> : {}
   const command = args.command ?? args.cmd
   const path = args.path ?? args.file_path ?? args.filePath
   const preview = [command, path, args.query, args.pattern, args.url].find((value) => typeof value === 'string')
-  const status = result?.acpStatus ?? (part.isError ? 'failed' : part.status.type)
-  const normalized = String(status).toLowerCase()
-  const Icon = typeof command === 'string' ? TerminalSquare : typeof path === 'string' ? FileText : /job|submit|scientific/i.test(part.toolName) ? FlaskConical : /mcp__/i.test(part.toolName) ? Network : Wrench
+  const normalized = String(details.status ?? (part.isError ? 'failed' : part.status.type)).toLowerCase()
+  const failed = normalized.includes('fail') || part.isError === true
+  const cancelled = normalized.includes('cancel')
+  const complete = normalized.includes('complete') || normalized === 'idle'
+  const Icon = typeof command === 'string' || details.kind === 'execute' ? TerminalSquare
+    : details.kind === 'read' ? FileText
+      : details.kind === 'edit' ? Pencil
+        : details.kind === 'delete' ? Trash2
+          : details.kind === 'search' ? Search
+            : details.kind === 'fetch' ? Globe
+              : details.kind === 'think' ? Brain
+                : details.kind === 'switch_mode' ? Settings
+                  : typeof path === 'string' ? FileText
+                    : /job|submit|scientific/i.test(details.name) ? FlaskConical
+                      : /mcp__/i.test(details.name) ? Network : Wrench
   return <details className="assistant-tool-call">
     <summary>
       <span className="assistant-tool-call-icon"><Icon size={14} /></span>
-      <span className="assistant-tool-call-name">{typeof command === 'string' ? 'Run command' : typeof path === 'string' ? /read|list|get/i.test(part.toolName) ? 'Read file' : 'Update file' : part.toolName.replaceAll('_', ' ')}</span>
+      <span className="assistant-tool-call-name">{details.name.replaceAll('_', ' ')}</span>
+      {details.title && <span className="assistant-tool-call-preview">{details.title}</span>}
       {typeof preview === 'string' && <span className="assistant-tool-call-preview">{preview}</span>}
-      <span className={`assistant-tool-call-status ${normalized.includes('fail') || part.isError ? 'failed' : normalized.includes('complete') || normalized === 'complete' ? 'complete' : 'running'}`} aria-label={normalized.includes('fail') || part.isError ? 'Failed' : normalized.includes('complete') || normalized === 'complete' ? 'Completed' : 'Running'}>{normalized.includes('fail') || part.isError ? <X size={13} /> : normalized.includes('complete') || normalized === 'complete' ? <CircleCheck size={13} /> : <LoaderCircle size={13} className="spin" />}</span>
+      <span className={`assistant-tool-call-status ${failed ? 'failed' : complete ? 'complete' : 'running'}`} aria-label={failed ? 'Failed' : cancelled ? 'Cancelled' : complete ? 'Completed' : normalized === 'requires_action' ? 'Requires action' : 'Running'}>{failed || cancelled ? <X size={13} /> : complete ? <CircleCheck size={13} /> : <LoaderCircle size={13} className="spin" />}</span>
       <ChevronDown className="assistant-tool-call-chevron" size={14} />
     </summary>
     <div className="assistant-tool-call-content">
-      <strong>Input</strong><pre>{part.argsText || JSON.stringify(part.args, null, 2)}</pre>
+      <strong>Kind: {details.kind.replaceAll('_', ' ')}</strong>
+      <strong>Input</strong><pre>{input === part.args ? part.argsText || JSON.stringify(input, null, 2) : JSON.stringify(input, null, 2)}</pre>
       {outputImage
         ? <><strong>Result</strong><AssistantImage type="image" image={outputImage} status={{ type: 'complete' }} /></>
         : output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
@@ -158,35 +178,6 @@ function createStudioAttachmentAdapter() {
   }))
   return new CompositeAttachmentAdapter(limitedAdapters)
 }
-function toPromptAttachments(attachments: readonly CompleteAttachment[]): PromptAttachment[] {
-  return attachments.map((attachment) => ({
-    id: attachment.id,
-    name: attachment.name,
-    type: attachment.type as PromptAttachment['type'],
-    content_type: attachment.contentType,
-    content: (attachment.content ?? []).flatMap((part): PromptAttachment['content'] => {
-      if (part.type === 'text') return [{ type: 'text', text: part.text }]
-      if (part.type === 'image') {
-        const match = /^data:([^;,]+);base64,(.+)$/.exec(part.image)
-        if (!match) throw new Error(`Could not read image attachment ${attachment.name}`)
-        return [{ type: 'image', mime_type: match[1], data: match[2] }]
-      }
-      if (part.type === 'file' && part.mimeType === 'application/pdf') return [{ type: 'file', mime_type: part.mimeType, data: part.data }]
-      throw new Error(`Unsupported attachment: ${attachment.name}`)
-    }),
-  }))
-}
-function fromPromptAttachments(attachments: PromptAttachment[] = []) {
-  return attachments.map((attachment) => ({
-    id: attachment.id, name: attachment.name, type: attachment.type, contentType: attachment.content_type,
-    status: { type: 'complete' as const },
-    content: attachment.content.map((part) => part.type === 'text'
-      ? part
-      : part.type === 'image'
-        ? { type: 'image' as const, image: `data:${part.mime_type};base64,${part.data}`, filename: attachment.name }
-        : { type: 'file' as const, data: part.data, mimeType: part.mime_type, filename: attachment.name }),
-  }))
-}
 function nativeSessionIsActive(state?: string | null) {
   return ['queued', 'starting', 'active', 'running', 'working'].includes((state ?? 'working').toLowerCase())
 }
@@ -203,40 +194,144 @@ function planText(payload: SessionEventPayload) {
 }
 
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
-type ACPToolPart = { type: 'tool-call'; toolCallId: string; toolName: string; args: ToolCallMessagePart['args']; argsText: string; result?: unknown; isError?: boolean; isPreliminary?: boolean }
-type ACPMessagePart = { type: 'text'; text: string; plan?: boolean } | { type: 'image'; id?: string; image: string; filename?: string } | ACPToolPart
 
-function appendACPContent(parts: ACPMessagePart[], content: SessionEventPayload['content']) {
-  const blocks = Array.isArray(content) ? content : [content]
-  for (const block of blocks) {
-    if (typeof block === 'string') {
-      appendTextPart(parts, block)
-      continue
-    }
-    if (!block || typeof block !== 'object') continue
-    const mimeType = block.mimeType ?? block.mime_type
-    const resource = block.type === 'resource' ? block.resource : undefined
-    const image = block.type === 'image'
-      ? typeof block.data === 'string' && mimeType?.startsWith('image/')
-        ? `data:${mimeType};base64,${block.data}`
-        : block.uri
-      : resource?.mimeType?.startsWith('image/') && resource.blob
-        ? `data:${resource.mimeType};base64,${resource.blob}`
+function AcpPermissionQueue({ events, onError }: { events: SessionEvent[]; onError: (message: string) => void }) {
+  const runtimeSession = useAcpSession()
+  const { pending, reply } = useAcpPermissions()
+  const [submitting, setSubmitting] = useState<Set<string>>(() => new Set())
+  const requests = events.filter(isPermissionRequest)
+  return <div className="permission-request-list" aria-label="Permission requests">
+    {requests.map((event) => {
+      const permissionId = event.payload.permission_id
+      const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
+        ? event.payload.tool_call as Record<string, unknown>
+        : {}
+      const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
+      const record = toolCallId ? runtimeSession?.permissions[toolCallId] : undefined
+      const isPending = record?.status === 'pending' || pending.some((item) => item.request.toolCall.toolCallId === toolCallId)
+      const recordOptions = record?.request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind }))
+      const options = recordOptions ?? permissionOptions(event.payload)
+      const selectedId = record?.response?.outcome.outcome === 'selected'
+        ? record.response.outcome.optionId
         : undefined
-    if (image) {
-      parts.push({ type: 'image', image })
-      continue
-    }
-    const text = typeof block.text === 'string' ? block.text : contentText(block.content)
-    appendTextPart(parts, text)
-  }
+      const selectedOption = options.find((option) => option.optionId === selectedId)
+      const resolution = record?.status === 'pending' || isPending
+        ? 'pending'
+        : record?.status === 'cancelled'
+          ? 'cancelled'
+          : selectedOption?.kind.startsWith('allow')
+            ? 'allowed'
+            : selectedOption?.kind.startsWith('reject')
+              ? 'denied'
+              : permissionResolution(events, permissionId)
+      const select = async (optionId?: string) => {
+        if (!toolCallId) return
+        setSubmitting((current) => new Set(current).add(permissionId))
+        try {
+          await reply(toolCallId, optionId)
+        } catch (problem) {
+          onError(problem instanceof Error ? problem.message : 'Could not send permission decision')
+        } finally {
+          setSubmitting((current) => {
+            const next = new Set(current)
+            next.delete(permissionId)
+            return next
+          })
+        }
+      }
+      return <PermissionRequestCard
+        key={permissionId}
+        request={event}
+        options={options}
+        resolution={resolution}
+        execution={(() => {
+          const status = toolCallId ? runtimeSession?.tools[toolCallId]?.value.status : undefined
+          return status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : status ? 'running' : 'unknown'
+        })()}
+        submitting={submitting.has(permissionId)}
+        onSelect={(optionId) => void select(optionId)}
+        onCancel={() => void select()}
+      />
+    })}
+  </div>
 }
 
-function appendTextPart(parts: ACPMessagePart[], text: string) {
-  if (!text) return
-  const last = parts.at(-1)
-  if (last?.type === 'text' && !last.plan) last.text += text
-  else parts.push({ type: 'text', text })
+function RuntimeAgentControls({
+  session,
+  pending,
+  onPendingChange,
+  onError,
+}: {
+  session: Session
+  pending: boolean
+  onPendingChange: (pending: boolean) => void
+  onError: (message: string) => void
+}) {
+  const nativeOptions = useAcpConfigOptions()
+  const { setConfigOption } = useAcpRuntimeExtras()
+  const options = readSessionConfigOptions({ options: nativeOptions }) ?? []
+  const modelOption = options.find((option) => option.type !== 'boolean' && (option.category === 'model' || (/model/i.test(option.id) && !/effort|reasoning|thought/i.test(option.id))))
+  const effortOption = options.find((option) => option.type !== 'boolean' && (option.category === 'thought_level' || /effort|reasoning|thought/i.test(option.id)))
+  const modeOption = options.find((option) => option.type !== 'boolean' && isModeConfigOption(option))
+  const sessionModels = modelOption ? configChoices(modelOption).map(({ value, name: label }) => {
+    const [, ...modelParts] = label.split(' / ')
+    const name = modelParts.length ? modelParts.join(' / ') : label
+    return { id: value, name, icon: modelIcon(value, name) }
+  }) : []
+
+  const change = async (configId: string, value: string) => {
+    onPendingChange(true)
+    try {
+      await setConfigOption(configId, value)
+    } catch (problem) {
+      onError(problem instanceof Error ? problem.message : 'Could not update agent settings')
+    } finally {
+      onPendingChange(false)
+    }
+  }
+
+  return <>
+    {(modelOption || effortOption || modeOption) && <div className="flex flex-wrap items-center gap-2">
+      {modelOption && <ModelSelectorRoot
+        models={sessionModels}
+        value={modelOption.currentValue}
+        onValueChange={(value) => void change(modelOption.id, value)}
+      >
+        <ModelSelectorTrigger aria-label="Model and agent" size="sm" disabled={pending} className="h-8 max-w-full rounded-md border-0 bg-transparent px-2 text-xs">
+          <ModelSelectorValue truncate={false} showEffort={false} />
+        </ModelSelectorTrigger>
+        <ModelSelectorContent searchable className="chat-model-popover" style={{ width: 'min(420px, calc(100vw - 24px))', minWidth: 'min(360px, calc(100vw - 24px))' }}>
+          <ModelSelectorSearch placeholder="Search models…" />
+          <ModelSelectorList
+            railLabel="Agent harnesses"
+            railItems={[{
+              id: session.agent,
+              label: agentName(session.agent),
+              icon: modelIcon(session.agent, agentName(session.agent)),
+              selected: true,
+              disabled: pending,
+              onSelect: () => {},
+            }]}
+          />
+        </ModelSelectorContent>
+      </ModelSelectorRoot>}
+      {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void change(effortOption.id, value)} disabled={pending} iconOnly />}
+      {modeOption && <Select value={modeOption.currentValue} onValueChange={(value) => void change(modeOption.id, value)}>
+        <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
+          <SelectValue placeholder="Mode" />
+        </SelectTrigger>
+        <SelectContent>{configChoices(modeOption).map(({ value, name }) => <SelectItem key={value} value={value}>{name}</SelectItem>)}</SelectContent>
+      </Select>}
+    </div>}
+  </>
+}
+
+function RuntimeContextUsage() {
+  const usage = useAcpUsage()
+  const context = usage && Number.isFinite(usage.used) && Number.isFinite(usage.size) && usage.used >= 0 && usage.size > 0
+    ? { used: Math.round(usage.used / 1000), total: Math.round(usage.size / 1000) }
+    : undefined
+  return <ComposerContext usage={context} />
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
@@ -375,308 +470,84 @@ function ElicitationCard({ event, base, onError, response }: {
   />
 }
 
-export function SessionChat({ projectId, session, onRetry }: { projectId: string; session: Session; chatId?: string; onRetry?: () => Promise<void> }) {
+export function SessionChat(props: { projectId: string; session: Session; chatId?: string; onRetry?: () => Promise<void> }) {
+  const projects = useProjectsQuery()
+  const projectPath = projects.data?.find((project) => project.id === props.projectId)?.path
+  if (!projectPath) return <p className="p-6 text-sm text-muted-foreground">{projects.isLoading ? 'Loading project…' : 'Could not load the project workspace.'}</p>
+  return <SessionChatBody key={`${props.session.id}:${projectPath}`} {...props} projectPath={projectPath} />
+}
+
+function SessionChatBody({ projectId, session, projectPath, onRetry }: { projectId: string; session: Session; projectPath: string; chatId?: string; onRetry?: () => Promise<void> }) {
   const nativeInspectorTarget = useContext(SessionInspectorContext)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [events, setEvents] = useState<SessionEvent[]>([])
-  const [storedMessages, setStoredMessages] = useState<StoredChatMessage[]>([])
-  const [optimistic, setOptimistic] = useState<ChatMessage[]>([])
   const [isRunning, setIsRunning] = useState(() => session.is_generating ?? false)
   const [error, setError] = useState('')
-  const [configOptions, setConfigOptions] = useState<SessionConfigOption[]>([])
   const [configPending, setConfigPending] = useState(false)
   const [selectedNativeId, setSelectedNativeId] = useState<string | null>(null)
   const [timelineOpen, setTimelineOpen] = useState(false)
   const [stoppingNativeIds, setStoppingNativeIds] = useState<Set<string>>(() => new Set())
-  const [permissionDecisions, setPermissionDecisions] = useState<Record<string, string>>({})
-  const [pendingPermissionDecisions, setPendingPermissionDecisions] = useState<Set<string>>(() => new Set())
   const [observedNativeSessionId, setNativeSessionId] = useState(session.native_session_id)
   const nativeSessionId = session.native_session_id ?? observedNativeSessionId
   const attachmentAdapter = useMemo(() => createStudioAttachmentAdapter(), [])
-  const lastEventId = useRef(0)
-  const initialGenerating = useRef(session.is_generating)
-  const pendingPromptIds = useRef(new Set<string>())
-  const [replyStartedAt, setReplyStartedAt] = useState<Map<string, Date>>(() => new Map())
+  const [pendingPromptIds, setPendingPromptIds] = useState<string[]>([])
   const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
 
-  useEffect(() => {
-    let active = true
-    let polling = false
-    let stream: EventSource | undefined
-    const poll = async () => {
-      if (!active || polling) return
-      polling = true
-      try {
-        const messages = await api<StoredChatMessage[]>(`${base}/messages`)
-        if (!active) return
-        setStoredMessages(messages)
-      } catch (problem) { if (active) setError(problem instanceof Error ? problem.message : 'Could not load chat messages') }
-      finally { polling = false }
+  const receiveEvent = useCallback((event: SessionEvent, replay = false) => {
+    // The adapter deduplicates durable event IDs and delivers replay before live SSE.
+    setEvents((current) => [...current, event])
+    if (event.kind === 'prompt' && event.payload.client_id) {
+      setPendingPromptIds((current) => current.includes(event.payload.client_id!) ? current : [...current, event.payload.client_id!])
+      setIsRunning(true)
+      if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
-    const connect = (after: number) => {
-      stream = new EventSource(`${base}/events/stream?after=${after}`, { withCredentials: true })
-      stream.onmessage = (message) => {
-        const id = Number(message.lastEventId)
-        if (!id || id <= lastEventId.current) return
-        const event = { id, ...JSON.parse(message.data) } as SessionEvent
-        lastEventId.current = id
-        if (event.payload.client_id && event.kind !== 'prompt') {
-          setReplyStartedAt((current) => current.has(event.payload.client_id!) ? current : new Map(current).set(event.payload.client_id!, new Date()))
-        }
-        setEvents((current) => appendSessionEvent(current, event))
-        if (event.kind === 'prompt' && event.payload.client_id) {
-          pendingPromptIds.current.add(event.payload.client_id)
-          setIsRunning(true)
-          void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
-        }
-        const updatedConfigOptions = ['session_config_options', 'config_option_update'].includes(event.kind)
-          ? readSessionConfigOptions(event.payload)
-          : undefined
-        if (updatedConfigOptions !== undefined) {
-          setConfigOptions(updatedConfigOptions)
-          if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
-        }
-        if (event.kind === 'config_option_error') {
-          if (event.payload.message === 'This ACP agent does not support session options') {
-            setConfigOptions([])
-            setError('')
-            return
-          }
-          if (Array.isArray(event.payload.options)) setConfigOptions(event.payload.options as SessionConfigOption[])
-          setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
-        }
-        if (event.kind === 'error' && !event.payload.client_id) {
-          setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
-        }
-        if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
-          pendingPromptIds.current.delete(event.payload.client_id)
-          setIsRunning(pendingPromptIds.current.size > 0)
-          void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
-        }
+    if (event.kind === 'session_config_options') {
+      if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
+    }
+    if (event.kind === 'agent_capabilities' && event.payload.acp_session_id) {
+      setNativeSessionId(event.payload.acp_session_id)
+    }
+    if (event.kind === 'config_option_error') {
+      if (event.payload.message === 'This ACP agent does not support session options') {
+        setError('')
+      } else {
+        setError(typeof event.payload.message === 'string' ? event.payload.message : 'Could not update agent settings')
       }
     }
-
-    const loadHistory = async () => {
-      const history: SessionEvent[] = []
-      let cursor = 0
-      while (active) {
-        const batch = await api<SessionEvent[]>(`${base}/events?after=${cursor}`)
-        history.push(...batch)
-        if (batch.length < 500) break
-        cursor = batch[batch.length - 1].id
-      }
-      if (!active) return
-      const replayed = replaySessionEvents(history, initialGenerating.current)
-      lastEventId.current = replayed.cursor
-      setReplyStartedAt(replayed.promptStartedAt)
-      pendingPromptIds.current = replayed.isGenerating ? replayed.pendingPromptIds : new Set()
-      setEvents(replayed.events)
-      setIsRunning(replayed.isGenerating)
-      const configEvent = [...history].reverse().find((event) => ['session_config_options', 'config_option_update'].includes(event.kind) && readSessionConfigOptions(event.payload) !== undefined)
-      if (configEvent) {
-        setConfigOptions(readSessionConfigOptions(configEvent.payload) ?? [])
-        if (configEvent.payload.acp_session_id) setNativeSessionId(configEvent.payload.acp_session_id)
-      }
-      connect(lastEventId.current)
+    if (event.kind === 'error' && !event.payload.client_id) {
+      setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
     }
-    void poll()
-    void loadHistory().catch((problem) => {
-      if (active) setError(problem instanceof Error ? problem.message : 'Could not load session events')
-    })
-    const timer = window.setInterval(() => { void poll() }, 1000)
-    return () => { active = false; stream?.close(); window.clearInterval(timer) }
-  }, [base, projectId, queryClient])
-
-  const onNew = useCallback(async (message: AppendMessage) => {
-    const text = message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n').trim()
-    const attachments = message.attachments ?? []
-    if (!text && !attachments.length) return
-    const promptAttachments = toPromptAttachments(attachments)
-    const clientId = crypto.randomUUID()
-    setError('')
-    pendingPromptIds.current.add(clientId)
-    setIsRunning(true)
-    setOptimistic((current) => [...current, { id: clientId, role: 'user', content: text, attachments, createdAt: new Date() }])
-    try {
-      const saved = await api<{ id: string }>(`${base}/prompt`, { method: 'POST', body: JSON.stringify({ text, attachments: promptAttachments, client_id: clientId }) })
-      setOptimistic((current) => current.map((item) => item.id === clientId ? { ...item, id: saved.id } : item))
-    } catch (problem) {
-      pendingPromptIds.current.delete(clientId)
-      setIsRunning(pendingPromptIds.current.size > 0)
-      setError(problem instanceof Error ? problem.message : 'Could not send prompt')
+    if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
+      setPendingPromptIds((current) => current.filter((id) => id !== event.payload.client_id))
+      setIsRunning(false)
+      if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
-  }, [base])
-
-  const changeConfigOption = useCallback(async (configId: string, value: string) => {
-    setConfigOptions((options) => options.map((option) => option.id === configId ? { ...option, currentValue: value } : option))
-    setConfigPending(true)
-    try {
-      await api(`${base}/config-option`, { method: 'POST', body: JSON.stringify({ config_id: configId, value }) })
-      setError('')
-    } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Could not update agent settings')
-    } finally {
-      setConfigPending(false)
-    }
-  }, [base])
-
-  const modelOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'model' || (/model/i.test(option.id) && !/effort|reasoning|thought/i.test(option.id))))
-  const effortOption = configOptions.find((option) => option.type !== 'boolean' && (option.category === 'thought_level' || /effort|reasoning|thought/i.test(option.id)))
-  const modeOption = configOptions.find((option) => option.type !== 'boolean' && isModeConfigOption(option))
-  const contextUsage = useMemo(() => {
-    if (!nativeSessionId) return undefined
-    const update = [...events].reverse().find(({ kind, payload }) =>
-      kind === 'usage_update' && payload.acp_session_id === nativeSessionId &&
-      Number.isFinite(payload.used) && Number.isFinite(payload.size) &&
-      (payload.used ?? -1) >= 0 && (payload.size ?? 0) > 0,
-    )?.payload
-    return update ? { used: Math.round(update.used! / 1000), total: Math.round(update.size! / 1000) } : undefined
-  }, [events, nativeSessionId])
-  const sessionModels = modelOption ? configChoices(modelOption).map(({ value, name: label }) => {
-    const [, ...modelParts] = label.split(' / ')
-    const name = modelParts.length ? modelParts.join(' / ') : label
-    return { id: value, name, icon: modelIcon(value, name) }
-  }) : []
+  }, [projectId, queryClient])
 
   const onCancel = useCallback(async () => {
-    const clientId = [...pendingPromptIds.current].at(-1)
+    const clientId = pendingPromptIds.at(-1)
     if (!clientId) return
     try { await api(`${base}/prompt/cancel`, { method: 'POST', body: JSON.stringify({ client_id: clientId }) }) }
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not stop generation') }
-  }, [base])
+  }, [base, pendingPromptIds])
 
-  const acpReplies = useMemo(() => {
-    const replies = new Map<string, { parts: ACPMessagePart[]; tools: Map<string, number>; planIndex?: number; done: boolean; failed: boolean; error?: string }>()
-    for (const event of events) {
-      const payload = event.payload
-      if (!payload.client_id || (payload.acp_session_id && payload.acp_session_id !== nativeSessionId)) continue
-      const reply = replies.get(payload.client_id) ?? { parts: [], tools: new Map<string, number>(), done: false, failed: false }
-      replies.set(payload.client_id, reply)
-      if (event.kind === 'prompt_complete' || event.kind === 'error') {
-        reply.done = true
-        const outcome = payload.outcome ?? (event.kind === 'error' ? 'failed' : 'completed')
-        reply.failed = outcome !== 'completed'
-        if (event.kind === 'error') reply.error = payload.message ?? 'The agent could not complete this response'
-        else if (outcome === 'cancelled') reply.error = 'The agent turn was cancelled; this response may be partial.'
-        else if (outcome === 'refused') reply.error = 'The agent declined this request.'
-        else if (outcome === 'limit_exceeded') reply.error = `The agent stopped at an execution limit (${payload.stop_reason ?? 'unknown'}). This response may be partial.`
-        else if (reply.failed) reply.error = 'The agent did not complete this turn.'
-        continue
-      }
-      if (event.kind === 'agent_message_chunk') {
-        appendACPContent(reply.parts, payload.content)
-        continue
-      }
-      if (event.kind === 'plan' || event.kind === 'plan_update') {
-        const text = planText(payload)
-        if (text) {
-          const part = { type: 'text' as const, text, plan: true }
-          if (reply.planIndex === undefined) {
-            reply.planIndex = reply.parts.length
-            reply.parts.push(part)
-          } else reply.parts[reply.planIndex] = part
-        }
-        continue
-      }
-      if (!['tool_call', 'tool_call_update'].includes(event.kind)) continue
-      const tool = (payload.toolCall ?? payload) as Record<string, unknown>
-      const id = String(tool.toolCallId ?? payload.toolCallId ?? event.id)
-      const index = reply.tools.get(id)
-      const previous = index === undefined ? {} : reply.parts[index] as Record<string, unknown>
-      const input = tool.rawInput ?? previous.args ?? {}
-      const status = String(tool.status ?? (previous.result as { acpStatus?: string } | undefined)?.acpStatus ?? 'running')
-      const output = tool.rawOutput ?? tool.content ?? (previous.result as { value?: unknown } | undefined)?.value ?? previous.artifact
-      const call = {
-        type: 'tool-call' as const, toolCallId: id,
-        toolName: String(tool.title ?? tool.name ?? previous.toolName ?? 'Tool call'),
-        argsText: typeof input === 'string' ? input : JSON.stringify(input, null, 2),
-        args: typeof input === 'object' && input !== null ? input as ACPToolPart['args'] : {},
-        ...(['completed', 'failed'].includes(status)
-          ? { result: { acpStatus: status, value: output } }
-          : output == null ? {} : { artifact: output }),
-        isError: status === 'failed',
-        isPreliminary: !['completed', 'failed'].includes(status),
-      } as ACPToolPart
-      if (index === undefined) { reply.tools.set(id, reply.parts.length); reply.parts.push(call) }
-      else reply.parts[index] = call
-      const image = findImageSource(output)
-      if (image) {
-        const imageId = `tool-image-${id}`
-        const imageIndex = reply.parts.findIndex((part) => part.type === 'image' && part.id === imageId)
-        const duplicateImageIndex = reply.parts.findIndex((part) => part.type === 'image' && part.image === image)
-        const imagePart: ACPMessagePart = { type: 'image', id: imageId, image }
-        if (imageIndex !== -1) reply.parts[imageIndex] = imagePart
-        else if (duplicateImageIndex === -1) reply.parts.push(imagePart)
-      }
-    }
-    return replies
-  }, [events, nativeSessionId])
-  const messages = useMemo(() => {
-    const clientByUserMessage = new Map(events
-      .filter((event) => event.kind === 'prompt' && event.payload.client_id && event.payload.message_id)
-      .map((event) => [event.payload.message_id!, event.payload.client_id!]))
-    const createdAtByClientId = new Map<string, Date>()
-    for (const message of storedMessages) {
-      const clientId = message.role === 'user' ? clientByUserMessage.get(message.id) : undefined
-      if (clientId) createdAtByClientId.set(clientId, new Date(message.created_at))
-    }
-    for (const message of optimistic) createdAtByClientId.set(message.id, message.createdAt)
-    const renderedReplies = new Set<string>()
-    const attachmentsByMessageId = new Map(events
-      .filter((event) => event.kind === 'prompt' && event.payload.message_id)
-      .map((event) => [event.payload.message_id!, fromPromptAttachments(event.payload.attachments)]))
-    const persisted = storedMessages.map((message, index) => {
-      if (message.role === 'user') {
-        return { id: message.id, role: message.role, content: message.content, attachments: attachmentsByMessageId.get(message.id) ?? [], createdAt: new Date(message.created_at) }
-      }
-      const previousUserMessage = storedMessages.slice(0, index).findLast((item) => item.role === 'user')
-      const clientId = message.client_id ?? (previousUserMessage
-        ? clientByUserMessage.get(previousUserMessage.id) : undefined)
-      const reply = clientId ? acpReplies.get(clientId) : undefined
-      if (!reply) return { id: message.id, role: message.role, content: message.content, createdAt: new Date(message.created_at) }
-      renderedReplies.add(clientId!)
-      // Assistant messages reach storage only after their prompt completes.
-      // The terminal event may be missing on resume, so persisted replies are
-      // settled even when the reconstructed event stream has no completion.
-      const status = reply.failed
-        ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error }
-        : { type: 'complete' as const, reason: 'stop' as const }
-      if (!reply.parts.length) return { id: message.id, role: message.role, content: message.content, status, createdAt: new Date(message.created_at) }
-      const parts = [...reply.parts]
-      const streamedText = parts.flatMap((part) => part.type === 'text' && !part.plan ? [part.text] : []).join('')
-      if (streamedText !== message.content) {
-        let textAdded = false
-        const rest = parts.flatMap((part): ACPMessagePart[] => {
-          if (part.type !== 'text' || part.plan) return [part]
-          if (textAdded) return []
-          textAdded = true
-          return [{ type: 'text', text: message.content }]
-        })
-        if (!textAdded) rest.unshift({ type: 'text', text: message.content })
-        return { id: message.id, role: message.role, content: rest, status, createdAt: new Date(message.created_at) }
-      }
-      return { id: message.id, role: message.role, content: parts, status, createdAt: new Date(message.created_at) }
-    })
-    const storedIds = new Set(storedMessages.map((message) => message.id))
-    const pending = [...acpReplies].filter(([id, reply]) => !renderedReplies.has(id) && isRunning && !reply.done).flatMap(([id, reply]) => {
-      const content = reply.parts.filter((part) => part.type !== 'text' || part.plan || !storedMessages.some(
-        (message) => message.role === 'assistant' && message.content.includes(part.text),
-      ))
-      return content.length || !reply.done || reply.failed ? [{
-        id: `stream-${id}`,
-        role: 'assistant' as const,
-        content,
-        status: reply.done
-          ? reply.failed ? { type: 'incomplete' as const, reason: 'error' as const, error: reply.error } : { type: 'complete' as const, reason: 'stop' as const }
-          : isRunning ? { type: 'running' as const } : { type: 'complete' as const, reason: 'stop' as const },
-        createdAt: replyStartedAt.get(id) ?? createdAtByClientId.get(id) ?? new Date(),
-      }] : []
-    })
-    return [...persisted, ...optimistic.filter((message) => !storedIds.has(message.id)), ...pending]
-  }, [acpReplies, events, isRunning, optimistic, replyStartedAt, storedMessages])
-  const runtime = useExternalStoreRuntime<ThreadMessageLike>({ messages, isRunning, convertMessage: (message) => message, onNew, onCancel, isSendDisabled: configPending, adapters: { attachments: attachmentAdapter } })
-  const permissionRequests = events.filter(isPermissionRequest)
+  const adapter = useMemo(() => new HirakuAcpAdapter({
+    projectId,
+    agent: session.agent,
+    workspace: session.worktree_path ?? projectPath,
+    session,
+    onEvent: receiveEvent,
+    onRunState: setIsRunning,
+    onError: (problem) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
+  }), [projectId, projectPath, receiveEvent, session])
+  const runtime = useAcpRuntime({
+    connection: { type: 'adapter', adapter },
+    workspace: { cwd: session.worktree_path ?? projectPath },
+    threadId: session.id,
+    adapters: { attachments: attachmentAdapter },
+    onError: (problem: unknown) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
+  })
   const elicitationRequests = events.filter(isElicitationRequest)
   const nativeSubagents = useMemo(() => {
     const sessions = new Map<string, NativeSubagent>()
@@ -765,33 +636,6 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
       : child.state?.state ?? 'working'
   }
 
-  async function decide(id: string, optionId: string) {
-    setPendingPermissionDecisions((current) => new Set(current).add(id))
-    try {
-      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ option_id: optionId }) })
-      setPermissionDecisions((current) => ({ ...current, [id]: optionId }))
-    }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not send permission decision') }
-    finally {
-      setPendingPermissionDecisions((current) => {
-        const next = new Set(current)
-        next.delete(id)
-        return next
-      })
-    }
-  }
-
-  async function cancelPermission(id: string) {
-    setPendingPermissionDecisions((current) => new Set(current).add(id))
-    try {
-      await api(`${base}/permissions/${id}`, { method: 'POST', body: JSON.stringify({ cancel: true }) })
-      setPermissionDecisions((current) => ({ ...current, [id]: 'cancelled' }))
-    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not cancel permission request') }
-    finally {
-      setPendingPermissionDecisions((current) => { const next = new Set(current); next.delete(id); return next })
-    }
-  }
-
   const slashItems: TriggerItem[] = [
     ...(isRunning ? [{ id: 'stop', type: 'command', label: '/stop', description: 'Stop the current response' }] : []),
     { id: 'new', type: 'command', label: '/new', description: 'Start a new research session' },
@@ -842,25 +686,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
             <ThreadPrimitive.Messages>
               {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} />}
             </ThreadPrimitive.Messages>
-            <div className="permission-request-list" aria-label="Permission requests">
-            {permissionRequests.map((event) => {
-              const id = event.payload.permission_id
-              const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
-                ? event.payload.tool_call as Record<string, unknown>
-                : {}
-              const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
-              return <PermissionRequestCard
-                key={id}
-                request={event}
-                options={permissionOptions(event.payload)}
-                resolution={permissionResolution(events, id, permissionDecisions[id])}
-                execution={toolExecutionState(events, toolCallId)}
-                submitting={pendingPermissionDecisions.has(id)}
-                onSelect={(optionId) => void decide(id, optionId)}
-                onCancel={() => void cancelPermission(id)}
-              />
-            })}
-            </div>
+            <AcpPermissionQueue events={events} onError={setError} />
             {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}
           </div>
           <ThreadPrimitive.ScrollToBottom className="sticky bottom-24 ml-auto grid size-8 place-items-center rounded-full border bg-background text-muted-foreground shadow-sm disabled:opacity-0" aria-label="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom>
@@ -870,7 +696,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
               <ComposerPrimitive.Root className="relative flex w-full flex-col">
                 <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
                   <ComposerPrimitive.Attachments>{({ attachment }) => <div className="flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name /><AttachmentPrimitive.Remove className="ml-auto rounded p-1 hover:bg-muted" aria-label={`Remove ${attachment.name}`}><X size={13} /></AttachmentPrimitive.Remove></div>}</ComposerPrimitive.Attachments>
-                  <ComposerPrimitive.Input placeholder="Send a message…" rows={1} className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60" />
+                  <ComposerPrimitive.Input disabled={isRunning || configPending} placeholder="Send a message…" rows={1} className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-60" />
                   <ComposerPrimitive.TriggerPopover char="/" adapter={slashAdapter} className="absolute bottom-full left-2 z-50 mb-2 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-lg">
                     <ComposerPrimitive.TriggerPopover.Action removeOnExecute onExecute={(item) => {
                       if (item.id === 'stop') void onCancel()
@@ -884,42 +710,11 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
                     </ComposerPrimitive.TriggerPopoverItems>
                   </ComposerPrimitive.TriggerPopover>
                   <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex flex-wrap items-center gap-2">{(modelOption || effortOption || modeOption) && <div className="flex flex-wrap items-center gap-2">
-                      {modelOption && <ModelSelectorRoot
-                        models={sessionModels}
-                        value={modelOption.currentValue}
-                        onValueChange={(value) => void changeConfigOption(modelOption.id, value)}
-                      >
-                        <ModelSelectorTrigger aria-label="Model and agent" size="sm" disabled={configPending} className="h-8 max-w-full rounded-md border-0 bg-transparent px-2 text-xs">
-                          <ModelSelectorValue truncate={false} showEffort={false} />
-                        </ModelSelectorTrigger>
-                        <ModelSelectorContent searchable className="chat-model-popover" style={{ width: 'min(420px, calc(100vw - 24px))', minWidth: 'min(360px, calc(100vw - 24px))' }}>
-                          <ModelSelectorSearch placeholder="Search models…" />
-                          <ModelSelectorList
-                            railLabel="Agent harnesses"
-                            railItems={[{
-                              id: session.agent,
-                              label: agentName(session.agent),
-                              icon: modelIcon(session.agent, agentName(session.agent)),
-                              selected: true,
-                              disabled: configPending,
-                              onSelect: () => {},
-                            }]}
-                          />
-                        </ModelSelectorContent>
-                      </ModelSelectorRoot>}
-                      {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void changeConfigOption(effortOption.id, value)} disabled={configPending} iconOnly />}
-                      {modeOption && <Select value={modeOption.currentValue} onValueChange={(value) => void changeConfigOption(modeOption.id, value)}>
-                        <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
-                          <SelectValue placeholder="Mode" />
-                        </SelectTrigger>
-                        <SelectContent>{configChoices(modeOption).map(({ value, name }) => <SelectItem key={value} value={value}>{name}</SelectItem>)}</SelectContent>
-                      </Select>}
-                    </div>}</div>
+                    <div className="flex flex-wrap items-center gap-2"><RuntimeAgentControls session={session} pending={configPending} onPendingChange={setConfigPending} onError={setError} /></div>
                     <div className="flex items-center gap-1.5">
                       <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>
-                      <ComposerContext usage={contextUsage} />
-                      {isRunning ? <ComposerPrimitive.Cancel className="inline-flex size-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground hover:opacity-90" aria-label="Stop generating" title="Stop generating"><CircleStop size={15} /></ComposerPrimitive.Cancel> : <ComposerPrimitive.Send className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50" aria-label="Send message" title="Send message"><Send size={15} /></ComposerPrimitive.Send>}
+                      <RuntimeContextUsage />
+                      {isRunning ? <ComposerPrimitive.Cancel className="inline-flex size-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground hover:opacity-90" aria-label="Stop generating" title="Stop generating"><CircleStop size={15} /></ComposerPrimitive.Cancel> : <ComposerPrimitive.Send disabled={configPending} className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50" aria-label="Send message" title="Send message"><Send size={15} /></ComposerPrimitive.Send>}
                     </div>
                   </div>
                 </ComposerBar>

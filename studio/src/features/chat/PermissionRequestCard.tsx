@@ -1,7 +1,9 @@
 import { Check, Clock3, Shield, X } from 'lucide-react'
 import type { ACPPermissionOption, SessionEvent } from './types'
-import type { PermissionResolution, ToolExecutionState } from './event-projection'
+import type { PermissionResolution } from './event-projection'
 import { permissionDisplay } from './permission-display'
+
+type ToolExecutionState = 'unknown' | 'running' | 'completed' | 'failed'
 
 function resolutionLabel(resolution: PermissionResolution, execution: ToolExecutionState) {
   if (resolution === 'pending') return 'Waiting for a decision'

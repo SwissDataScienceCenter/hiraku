@@ -38,7 +38,9 @@ class MockAgent(Agent):
 
     async def initialize(self, protocol_version, client_capabilities=None, **kwargs):
         return InitializeResponse(
-            protocol_version=protocol_version,
+            # This fixture implements ACP v1 only. When the client probes v2,
+            # report the supported v1 version so negotiation can restart it.
+            protocol_version=1,
             agent_capabilities=AgentCapabilities(
                 load_session=True,
                 session_capabilities=SessionCapabilities(

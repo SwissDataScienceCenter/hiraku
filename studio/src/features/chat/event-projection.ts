@@ -10,7 +10,6 @@ export function permissionOptions(payload: SessionEventPayload): ACPPermissionOp
 }
 
 export type PermissionResolution = 'pending' | 'allowed' | 'denied' | 'cancelled'
-export type ToolExecutionState = 'unknown' | 'running' | 'completed' | 'failed'
 
 export function permissionResolution(
   events: SessionEvent[],
@@ -33,27 +32,6 @@ export function permissionResolution(
   return 'pending'
 }
 
-export function toolExecutionState(
-  events: SessionEvent[],
-  toolCallId?: string,
-): ToolExecutionState {
-  if (!toolCallId) return 'unknown'
-  const latest = [...events].reverse().find((event) => {
-    if (!['tool_call', 'tool_call_update'].includes(event.kind)) return false
-    const call = event.payload.toolCall && typeof event.payload.toolCall === 'object'
-      ? event.payload.toolCall as Record<string, unknown>
-      : event.payload
-    return call.toolCallId === toolCallId && typeof call.status === 'string'
-  })
-  if (!latest) return 'unknown'
-  const call = latest.payload.toolCall && typeof latest.payload.toolCall === 'object'
-    ? latest.payload.toolCall as Record<string, unknown>
-    : latest.payload
-  if (call.status === 'completed') return 'completed'
-  if (call.status === 'failed') return 'failed'
-  return 'running'
-}
-
 export function isPermissionRequest(event: SessionEvent): event is SessionEvent & { payload: SessionEventPayload & { permission_id: string } } {
   return event.kind === 'permission_request' && typeof event.payload.permission_id === 'string'
 }
@@ -62,40 +40,4 @@ export function isElicitationRequest(event: SessionEvent): event is SessionEvent
   return event.kind === 'elicitation_request'
     && typeof event.payload.elicitation_id === 'string'
     && typeof event.payload.request_id === 'string'
-}
-
-export type ReplayedSessionEvents = {
-  events: SessionEvent[]
-  cursor: number
-  pendingPromptIds: Set<string>
-  promptStartedAt: Map<string, Date>
-  isGenerating: boolean
-}
-
-export function replaySessionEvents(events: SessionEvent[], initiallyGenerating?: boolean): ReplayedSessionEvents {
-  const ordered = [...new Map(events.map((event) => [event.id, event])).values()].sort((left, right) => left.id - right.id)
-  const pendingPromptIds = new Set<string>()
-  const promptStartedAt = new Map<string, Date>()
-  for (const event of ordered) {
-    const clientId = event.payload.client_id
-    if (!clientId) continue
-    if (event.kind === 'prompt') {
-      pendingPromptIds.add(clientId)
-      if (event.created_at) promptStartedAt.set(clientId, new Date(event.created_at))
-    } else if (['prompt_complete', 'error'].includes(event.kind)) {
-      pendingPromptIds.delete(clientId)
-    }
-  }
-  return {
-    events: ordered,
-    cursor: ordered.at(-1)?.id ?? 0,
-    pendingPromptIds,
-    promptStartedAt,
-    isGenerating: initiallyGenerating ?? pendingPromptIds.size > 0,
-  }
-}
-
-export function appendSessionEvent(events: SessionEvent[], event: SessionEvent) {
-  if (events.some((current) => current.id === event.id)) return events
-  return [...events, event].sort((left, right) => left.id - right.id)
 }

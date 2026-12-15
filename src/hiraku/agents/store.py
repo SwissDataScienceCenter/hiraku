@@ -102,6 +102,12 @@ class AgentStore:
                     "elicitations", []
                 ),
                 "recovery_attempts": row.recovery_attempts,
+                "protocol_version": (row.pending_interactions or {}).get(
+                    "protocol_version"
+                ),
+                "protocol_capabilities": (row.pending_interactions or {}).get(
+                    "protocol_capabilities", {}
+                ),
             }
 
     def update_runtime(self, session_id: str, state: dict[str, Any]) -> None:
@@ -119,10 +125,19 @@ class AgentStore:
                 if source in state:
                     setattr(row, target, state[source])
             if "pending_permissions" in state or "pending_elicitations" in state:
-                row.pending_interactions = {
-                    "permissions": state.get("pending_permissions", []),
-                    "elicitations": state.get("pending_elicitations", []),
-                }
+                current = dict(row.pending_interactions or {})
+                current.update(
+                    permissions=state.get("pending_permissions", []),
+                    elicitations=state.get("pending_elicitations", []),
+                )
+                row.pending_interactions = current
+            if "protocol_version" in state or "protocol_capabilities" in state:
+                current = dict(row.pending_interactions or {})
+                if "protocol_version" in state:
+                    current["protocol_version"] = state["protocol_version"]
+                if "protocol_capabilities" in state:
+                    current["protocol_capabilities"] = state["protocol_capabilities"]
+                row.pending_interactions = current
 
     def keeper(self, session_id: str, pid: int | None) -> None:
         with self.sessions.begin() as db:

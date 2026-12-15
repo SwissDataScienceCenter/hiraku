@@ -20,9 +20,12 @@ export type SessionContentPart = {
   resource?: { blob?: string; mimeType?: string; uri?: string }
 }
 export type SessionEventPayload = {
+  sessionUpdate?: string
+  [key: string]: unknown
   client_id?: string
   stop_reason?: 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled' | string
   outcome?: 'completed' | 'cancelled' | 'refused' | 'limit_exceeded' | 'unknown' | string
+  protocol_version?: number
   message_id?: string
   text?: string
   messageId?: string
