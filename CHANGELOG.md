@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Add `hiraku job wait JOB_ID...` and `wait_for_submissions()` to block until
+  submitted jobs are final, with `--any`, `--timeout` (exit code 124) and
+  `--json`; final statuses are saved to the submission history
+  ([issue #200](https://github.com/SwissDataScienceCenter/hiraku/issues/200)).
+
 ## [0.2.0] - 2026-11-27
 
 ### Removed
