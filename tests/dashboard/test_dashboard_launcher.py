@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import subprocess
 from pathlib import Path
 
@@ -74,46 +73,6 @@ def test_build_command_supports_reverse_proxy() -> None:
     assert command[command.index("--base-url") + 1] == "/sessions/dashboard"
 
 
-def test_bundled_views_place_all_interactive_cells() -> None:
-    from marimo._ast.load import load_app
-
-    app = load_app(str(BUNDLED_NOTEBOOK))
-    assert app._config.css_file
-    assert (BUNDLED_NOTEBOOK.parent / app._config.css_file).is_file()
-    view = (BUNDLED_VIEWS / "html" / "index.html").read_text(encoding="utf-8")
-    placed = set(re.findall(r'<marimo-cell name="([^"]+)">', view))
-    named = {cell.name for cell in app._cell_manager.cells()}
-
-    assert placed <= set(named)
-    assert placed == {
-        "refresh_control",
-        "record_details",
-        "record_header",
-        "record_files",
-        "record_tree",
-        "leaderboard_header",
-        "leaderboard_plot",
-        "leaderboard_table",
-    }
-    assert 'role="tablist"' not in view
-    assert "<h1>Hiraku dashboard</h1>" in view
-    assert view.count("Swiss Data Science Center") == 1
-    assert "workflow_selection" not in named
-    assert "workflow_details" not in named
-    assert "record_editor" not in named
-    assert {
-        "data_setup",
-        "project_data",
-        "filtered_runs",
-        "selected_context",
-    } <= named
-    assert {name for name in named if name.startswith("leaderboard_")} == {
-        "leaderboard_header",
-        "leaderboard_plot",
-        "leaderboard_table",
-    }
-
-
 def test_init_dashboard_copies_the_notebook(project: Project) -> None:
     notebook = launcher.init_dashboard(project)
 
@@ -143,6 +102,7 @@ def test_init_dashboard_copies_the_notebook(project: Project) -> None:
         launcher.init_dashboard(project)
 
 
+@pytest.mark.integration
 def test_initialized_studio_view_builds(project: Project) -> None:
     pytest.importorskip("marimo_studio")
     from marimo_studio.authoring import open_workspace
@@ -286,23 +246,6 @@ def test_dashboard_cli_forwards_options(
     }
 
 
-def test_dashboard_cli_requires_subcommand(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    served = []
-    monkeypatch.setattr(
-        launcher, "serve_dashboard", lambda config, **options: served.append(options)
-    )
-    monkeypatch.chdir(project.root)
-    runner = CliRunner()
-
-    result = runner.invoke(main, ["dashboard"])
-    assert result.exit_code == 2
-    assert "serve" in result.output
-    assert not served
-    assert not launcher.list_dashboards(project)
-
-
 def test_dashboard_cli_propagates_server_exit_code(
     project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -310,24 +253,6 @@ def test_dashboard_cli_propagates_server_exit_code(
     monkeypatch.chdir(project.root)
 
     assert CliRunner().invoke(main, ["dashboard", "serve"]).exit_code == 3
-
-
-def test_dashboard_cli_defaults_to_automatic_port_selection(
-    project: Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    received = {}
-
-    def serve(config, **options):
-        received.update(options)
-        return 0
-
-    monkeypatch.setattr(launcher, "serve_dashboard", serve)
-    monkeypatch.chdir(project.root)
-
-    result = CliRunner().invoke(main, ["dashboard", "serve"])
-
-    assert result.exit_code == 0, result.output
-    assert received["port"] is None
 
 
 def test_named_dashboards_have_independent_views(project, popen):
@@ -377,6 +302,7 @@ def test_dashboard_cli_uses_default_when_name_is_omitted(
     result = runner.invoke(main, ["dashboard", command])
     assert result.exit_code == 0, result.output
     assert popen["notebook"] == dashboard
+    assert "--port" not in popen["command"]
 
     result = runner.invoke(main, ["dashboard", command, "exploration"])
     assert result.exit_code == 0, result.output

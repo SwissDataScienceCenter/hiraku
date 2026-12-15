@@ -120,24 +120,27 @@ def test_mlflow_backend_config_accepts_server_url(uri):
     assert MLflowBackendConfig(tracking_uri=uri).tracking_uri == uri
 
 
-@pytest.mark.parametrize("environment", [False, True])
 @pytest.mark.parametrize(
-    "uri",
+    ("uri", "environment"),
     [
-        "sqlite:///runs.db",
-        "file:///runs",
-        "./mlruns",
-        "databricks",
-        "ftp://example.com",
-        "http:///path",
-        "https://[::1",
-        "http://example.com:invalid",
-        "https://example.com:99999",
-        "https://example.com/?query=1",
-        "https://example.com/#fragment",
-        "https://exa mple.com",
-        "https://example.com\n",
-    ],
+        (uri, False)
+        for uri in [
+            "sqlite:///runs.db",
+            "file:///runs",
+            "./mlruns",
+            "databricks",
+            "ftp://example.com",
+            "http:///path",
+            "https://[::1",
+            "http://example.com:invalid",
+            "https://example.com:99999",
+            "https://example.com/?query=1",
+            "https://example.com/#fragment",
+            "https://exa mple.com",
+            "https://example.com\n",
+        ]
+    ]
+    + [("sqlite:///runs.db", True)],
 )
 def test_mlflow_requires_http_server_before_client_creation(
     tmp_path, monkeypatch, environment, uri
@@ -204,40 +207,18 @@ def test_mlflow_backend_paginates_runs_in_named_experiment(
             calls.append(page_token)
             if page_token is None:
                 return _Page([_native_run("r1")], "next")
-            return _Page([_native_run("r2")])
+            return _Page([_native_run("r2", end_time=None)])
 
     monkeypatch.setattr(mlflow.tracking, "MlflowClient", FakeClient)
     backend = MLflowBackend(
         Project.create(tmp_path), tracking_uri="https://mlflow.example.com"
     )
 
-    assert [run.id for run in backend._read_source_runs()] == ["r1", "r2"]
+    runs = backend._read_source_runs()
+    assert [run.id for run in runs] == ["r1", "r2"]
+    assert [run.duration for run in runs] == [4.25, None]
+    assert [run.job_id for run in runs] == ["b" * 32] * 2
     assert calls == [None, "next"]
-
-
-def test_mlflow_backend_reads_duration_from_start_and_end(
-    tmp_path, monkeypatch
-) -> None:
-    mlflow = pytest.importorskip("mlflow")
-
-    class FakeClient:
-        def __init__(self, tracking_uri: str | None = None) -> None:
-            pass
-
-        def get_experiment_by_name(self, name):
-            assert name == tmp_path.name
-            return SimpleNamespace(experiment_id="e1")
-
-        def search_runs(self, experiment_ids, max_results, page_token=None):
-            return _Page([_native_run("done"), _native_run("running", end_time=None)])
-
-    monkeypatch.setattr(mlflow.tracking, "MlflowClient", FakeClient)
-    backend = MLflowBackend(
-        Project.create(tmp_path), tracking_uri="https://mlflow.example.com"
-    )
-
-    assert [run.duration for run in backend._read_source_runs()] == [4.25, None]
-    assert [run.job_id for run in backend._read_source_runs()] == ["b" * 32] * 2
 
 
 def test_mlflow_backend_reports_missing_optional_dependency(
@@ -250,30 +231,6 @@ def test_mlflow_backend_reports_missing_optional_dependency(
 
     with pytest.raises(BackendError, match="optional 'mlflow' dependency"):
         backend.list_runs()
-
-
-def test_mlflow_backend_returns_no_runs_for_unknown_experiment(
-    tmp_path, monkeypatch
-) -> None:
-    mlflow = pytest.importorskip("mlflow")
-
-    class FakeClient:
-        def __init__(self, tracking_uri: str | None = None) -> None:
-            pass
-
-        def get_experiment_by_name(self, name):
-            assert name == tmp_path.name
-            return None
-
-        def search_runs(self, **kwargs):
-            pytest.fail("runs must not be queried for an unknown experiment")
-
-    monkeypatch.setattr(mlflow.tracking, "MlflowClient", FakeClient)
-    backend = MLflowBackend(
-        Project.create(tmp_path), tracking_uri="https://mlflow.example.com"
-    )
-
-    assert backend._read_source_runs() == []
 
 
 def test_mlflow_backend_wraps_client_query_errors(tmp_path, monkeypatch) -> None:

@@ -2,58 +2,33 @@
 
 from __future__ import annotations
 
-import importlib.metadata
 import json
 import logging
 import os
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import unquote
 
 from mcp.server.mcpserver import Elicit, ElicitationResult, MCPServer, Resolve
-from mcp.server.mcpserver.exceptions import (
-    ResourceError,
-    ToolError,
-    UnexpectedResourceError,
-    UnexpectedToolError,
-)
 from mcp.types import (
     ToolAnnotations,
 )
 from psij import InvalidJobException, JobAttributes, SubmitException
 from pydantic import BaseModel, ConfigDict, Field
-from pydantic import ValidationError as PydanticValidationError
 from pydantic_core import to_jsonable_python
 
 from hiraku.record import Record, RecordUpdate
 
-from .errors import ExecutionError, HirakuError, ValidationError
-from .job import JobRequest, Submission, observe_submission, prepare_job, submit_job
-from .project import Project
-from .tracking import Leaderboard
-from .workflows.langgraph import (
-    WorkflowResume,
-    WorkflowStart,
-    workflow_ids,
-    workflow_mermaid,
-)
-from .workflows.langgraph import resume_workflow as resume_langgraph_workflow
-from .workflows.langgraph import start_workflow as start_langgraph_workflow
-from .workflows.langgraph import workflow_details as langgraph_workflow_details
-from .workflows.langgraph import workflow_status as langgraph_workflow_status
+from ..errors import ExecutionError, ValidationError
+from ..job import JobRequest, Submission, observe_submission, prepare_job, submit_job
+from ..project import Project
+from ..tracking import Leaderboard
+from ..workflows.langgraph import WorkflowResume, WorkflowStart
+from ..workflows.langgraph import resume_workflow as resume_langgraph_workflow
+from ..workflows.langgraph import start_workflow as start_langgraph_workflow
+from ..workflows.langgraph import workflow_details as langgraph_workflow_details
+from ..workflows.langgraph import workflow_status as langgraph_workflow_status
 
 logger = logging.getLogger(__name__)
-
-INSTRUCTIONS = """\
-Hiraku documents research in records (goals, hypotheses, experiments, findings),
-attributes tracked runs to them, submits commands with job_submit, and runs
-LangGraph workflows. For agent-launched commands, prefer job_submit and use
-job_logs to read command output and job_cancel to stop a running job. Use
-job_status or job_list when execution state is needed. Use workflow_start,
-workflow_status, and workflow_resume
-to operate a workflow. When an interrupt requests approval, workflow_approval opens
-a structured MCP elicitation and waits for the user's answer.
-"""
 
 
 class WorkflowApproval(BaseModel):
@@ -67,59 +42,13 @@ class WorkflowApproval(BaseModel):
     feedback: str = Field(default="", description="Optional revision feedback.")
 
 
-class ProjectMCP(MCPServer):
-    async def call_tool(
-        self, name: str, arguments: dict[str, Any], context: Any = None
-    ) -> Any:
-        try:
-            return await super().call_tool(name, arguments, context)
-        except UnexpectedToolError as exc:
-            # The SDK hides unexpected messages; Hiraku's validation errors
-            # tell the agent how to correct its call.
-            cause = exc.__cause__
-            if isinstance(cause, HirakuError | PydanticValidationError):
-                raise ToolError(str(cause)) from cause
-            raise
-
-    async def read_resource(self, uri: Any, context: Any = None) -> Any:
-        try:
-            contents = await super().read_resource(uri, context)
-        except UnexpectedResourceError as exc:
-            # As for tools, keep the reason a Hiraku resource is unavailable.
-            if isinstance(exc.__cause__, HirakuError):
-                raise ResourceError(str(exc.__cause__)) from exc.__cause__
-            raise
-        return contents
-
-
-def create_server(project: Project | None = None) -> ProjectMCP:
-    """Create a stdio-capable server bound to a discovered or supplied project.
-
-    The MCP SDK is a regular Hiraku dependency. Resources are read afresh on
-    each request so external edits and tool mutations remain visible.
-    """
-    project = project or Project.discover()
-
-    server = ProjectMCP(
-        name="Hiraku",
-        title="Hiraku MCP Server",
-        instructions=INSTRUCTIONS,
-        description=INSTRUCTIONS,
-        version=importlib.metadata.version("hiraku"),
-    )
-    register_tools(server, project)
-    register_workflow_tools(server, project)
-    return server
-
-
 def register_tools(server: MCPServer, project: Project) -> None:
     """Register the project, record, execution, and tracking capabilities.
 
     Tools: project_info, leaderboard_list, record_list, record_show, record_create,
     record_update, record_delete, job_submit, job_list, job_status, job_logs,
     job_cancel, and runs.
-    Also registers the record
-    catalog and record resources, and the propose_implementation prompt.
+    Workflow tools are registered separately by this function.
     """
 
     @server.tool(
@@ -382,40 +311,12 @@ def register_tools(server: MCPServer, project: Project) -> None:
         )
         return to_jsonable_python(found, fallback=dict)
 
-    @server.resource("hiraku://catalog", mime_type="application/json")
-    def catalog() -> str:
-        """List current OKF record IDs."""
-        return json.dumps([record.id for record in project.vault.list()])
-
-    @server.resource("hiraku://records/{record_id}", mime_type="application/json")
-    def record_resource(record_id: str) -> str:
-        return _research_content(unquote(record_id), project)
-
-    @server.prompt(title="Propose implementation")
-    def propose_implementation(record_id: str, related_record_ids: str = "") -> str:
-        """Ground a proposal in a record and comma-separated related records."""
-        record = project.vault.load(record_id)
-        related = [
-            project.vault.load(identifier.strip())
-            for identifier in related_record_ids.split(",")
-            if identifier.strip()
-        ]
-        evidence = "\n\n".join(f"## {item.id}\n{item.markdown}" for item in related)
-        return (
-            "Propose the next implementation for this research record. Cite the "
-            "curated evidence, distinguish observations from assumptions, and "
-            "describe validation before making changes. Discover other records "
-            "through hiraku://catalog when needed.\n\n"
-            f"Record: {json.dumps(record.model_dump(mode='json'))}\n\n"
-            f"Related records:\n{evidence}"
-        )
-
 
 def register_workflow_tools(server: MCPServer, project: Project) -> None:
     """Register workflow discovery, execution, sessions, and approval.
 
     Tools: workflow_list, workflow_start, workflow_status, workflow_resume, and
-    workflow_approval. Also registers workflow definition and graph resources.
+    workflow_approval.
     """
     path = project.path
 
@@ -553,32 +454,3 @@ def register_workflow_tools(server: MCPServer, project: Project) -> None:
         ),
         annotations=ToolAnnotations(read_only_hint=False),
     )
-
-    @server.resource(
-        "hiraku://workflows/{workflow_id}",
-        name="workflow",
-        description="Markdown definition for a project LangGraph workflow",
-        mime_type="text/markdown",
-    )
-    def workflow_resource(workflow_id: str) -> str:
-        current = project()
-        if workflow_id not in workflow_ids(project=current):
-            raise ResourceError(f"Unknown workflow {workflow_id!r}")
-        markdown_path = current.workflows_dir / workflow_id / "workflow.md"
-        if not markdown_path.is_file():
-            return ""
-        return markdown_path.read_text(encoding="utf-8").strip()
-
-    @server.resource(
-        "hiraku://workflows/{workflow_id}/graph",
-        name="workflow_graph",
-        description="LangGraph workflow topology as Mermaid text",
-        mime_type="text/vnd.mermaid",
-    )
-    def workflow_graph_resource(workflow_id: str) -> str:
-        return workflow_mermaid(workflow_id, project=project())
-
-
-def _research_content(identifier: str, project: Project) -> str:
-    """Read the same live representation for resources and tool attachments."""
-    return json.dumps(project.vault.load(identifier).model_dump(mode="json"))

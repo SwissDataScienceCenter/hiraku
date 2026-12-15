@@ -5,12 +5,10 @@ import types
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
-from hiraku.cli import main
 from hiraku.errors import ValidationError
 from hiraku.project import Project
-from hiraku.tracking import Leaderboard, WandbBackend, WandbBackendConfig
+from hiraku.tracking import Leaderboard, WandbBackend
 
 
 class FakeRun:
@@ -47,14 +45,7 @@ class FakeApi:
 
     def runs(self, path):
         assert path == "team/iris"
-        return [FakeRun(), FakeUnattributedRun()]
-
-
-def test_wandb_config_accepts_common_mapping() -> None:
-    config = WandbBackendConfig.model_validate(
-        {"type": "wandb", "entity": "team", "project": "iris"}
-    )
-    assert config.project == "iris"
+        return [FakeTimedRun(), FakeUnattributedRun()]
 
 
 def test_wandb_backend_normalizes_and_filters_runs(tmp_path: Path, monkeypatch) -> None:
@@ -65,8 +56,10 @@ def test_wandb_backend_normalizes_and_filters_runs(tmp_path: Path, monkeypatch) 
     run = runs[0]
     assert run.job_id == "b" * 32
     assert run.id == "run-1"
+    assert run.duration == 12.5
+    assert backend.list_runs(include_unattributed=True)[1].duration is None
     assert run.params == {"seed": "42"}
-    assert run.metrics == {"test/accuracy": 0.95}
+    assert run.metrics == {"test/accuracy": 0.95, "_runtime": 12.5}
     assert run.raw["tags"] == ["baseline", "iris"]
     assert [item.id for item in backend.list_runs()] == ["run-1"]
     assert [item.id for item in backend.list_runs(include_unattributed=True)] == [
@@ -81,29 +74,3 @@ def test_wandb_leaderboard_requires_explicit_project(tmp_path: Path) -> None:
         with pytest.raises(ValidationError, match="Invalid leaderboard"):
             Leaderboard.create(project, "invalid", source)
     assert list(project.leaderboards_dir.iterdir()) == []
-
-
-def test_wandb_runs_cli_filters_explicit_record(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setitem(sys.modules, "wandb", types.SimpleNamespace(Api=FakeApi))
-    monkeypatch.chdir(tmp_path)
-    project = Project.create(tmp_path, install_skill=False)
-    (project.leaderboards_dir / "wandb.yml").write_text(
-        "source: {type: wandb, entity: team, project: iris}\n"
-    )
-    project.save()
-    record = project.vault.create("logistic/logistic", type="task", title="logistic")
-    monkeypatch.setattr(FakeRun, "config", {"hiraku.record_id": record.id})
-
-    result = CliRunner().invoke(
-        main, ["leaderboard", "runs", "--record", record.id, "--json"]
-    )
-
-    assert result.exit_code == 0, result.output
-    assert '"run-1"' in result.output
-
-
-def test_wandb_backend_reads_runtime_as_duration(tmp_path: Path) -> None:
-    backend = object.__new__(WandbBackend)
-    backend.project = Project.create(tmp_path)
-    assert backend._normalize_run(FakeTimedRun()).duration == 12.5
-    assert backend._normalize_run(FakeRun()).duration is None

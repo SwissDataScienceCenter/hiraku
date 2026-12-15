@@ -237,38 +237,25 @@ def main(ctx: click.Context) -> None:
     ctx.ensure_object(CLIContext)
 
 
-def _serve_mcp() -> None:
+@main.group("mcp")
+def mcp_group() -> None:
+    """Serve the Hiraku MCP server."""
+
+
+@mcp_group.command("serve")
+def mcp_serve_command() -> None:
     """Serve the Hiraku project discovered from the current directory over stdio."""
     try:
         from .mcp import create_server
-
-        server = create_server(Project.discover())
     except ModuleNotFoundError as exc:
         if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
             raise click.ClickException(
                 "MCP support requires the MCP SDK dependency to be installed"
             ) from exc
         raise
+
+    server = create_server(Project.discover())
     server.run(transport="stdio")
-
-
-@main.group("mcp")
-def mcp_group() -> None:
-    """Install, remove, or serve the Hiraku MCP server."""
-
-
-@mcp_group.command("serve")
-def mcp_serve_command() -> None:
-    """Serve the Hiraku project discovered from the current directory over stdio."""
-    _serve_mcp()
-
-
-@mcp_group.command("install")
-def mcp_install_command() -> None:
-    """Install the Hiraku MCP server in supported client configurations."""
-    project = Project.discover()
-    project.install_mcp()
-    click.echo(f"Installed Hiraku MCP server for {project.root}")
 
 
 @main.command("init")
@@ -302,6 +289,14 @@ def init_command(
     if init_git:
         init_code_repository(project)
     click.echo(f"{message} at {project.path}")
+
+
+@main.command("update")
+def update_command() -> None:
+    """Update bundled resources and MCP configuration in the current project."""
+    project = Project.discover()
+    project.update()
+    click.echo(f"Updated Hiraku resources for {project.root}")
 
 
 @main.group("example")
@@ -346,7 +341,7 @@ def example_create_command(
     if init_git:
         require_git()
     project = Project.load(Example.create(example, root, with_results=results))
-    project._install_agent_resources()
+    project.install_agentic_resources()
     if init_git:
         init_code_repository(project)
     click.echo(f"Copied Hiraku example to {project.root}")

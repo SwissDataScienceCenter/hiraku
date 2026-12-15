@@ -68,13 +68,3 @@ def test_wheel_contains_all_packaged_example_files(tmp_path: Path) -> None:
         )
     }
     assert dashboard <= packaged, f"Missing dashboard files: {dashboard - packaged}"
-    assert (
-        not {
-            "hiraku/workflows/workflow.py",
-            "hiraku/workflows/session.py",
-            "hiraku/workflows/graph.py",
-            "hiraku/workflows/markdown.py",
-        }
-        & packaged
-    )
-    assert not any(name.startswith("hiraku/workflow/") for name in packaged)

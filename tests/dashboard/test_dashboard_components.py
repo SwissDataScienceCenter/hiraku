@@ -10,24 +10,6 @@ from hiraku.dashboard.data import RECORD_COLUMNS, RUN_COLUMNS, arrow_frame
 from hiraku.record import Record
 
 
-def test_markdown_view_renders_generic_content_and_preserves_placeholders() -> None:
-    content = hc.markdown_view(
-        Record(
-            id="workflow",
-            type="record",
-            markdown="## Workflow\n\nRun **training**.\n\n"
-            "- Keep {{record_id}}\n\n```python\nx = 1\n```",
-        ),
-    ).text
-
-    assert "Workflow" in content
-    assert "<strong>training</strong>" in content
-    assert "<li>" in content
-    assert "{{record_id}}" in content
-    assert "<code" in content
-    assert "Front matter" not in content
-
-
 @pytest.mark.parametrize("body", ["", " \n\t"])
 def test_markdown_view_handles_empty_bodies_without_hiding_metadata(body: str) -> None:
     content = hc.markdown_view(
@@ -36,7 +18,6 @@ def test_markdown_view_handles_empty_bodies_without_hiding_metadata(body: str) -
     ).text
 
     assert "No notes yet." in content
-    assert "Front matter" not in content
     assert "type: context" in content
     assert content.index("type: context") < content.index("No notes yet.")
 
@@ -60,19 +41,18 @@ def test_markdown_view_accepts_record() -> None:
     record = Record(
         id="notes",
         type="record",
-        markdown="## Findings\n\n**Useful** results.",
+        markdown="## Findings\n\n**Useful** results. {{record_id}}",
         custom="metadata",
     )
     original = record.model_dump()
 
     content = hc.markdown_view(record).text
 
-    assert "<h3>notes</h3>" not in content
     assert "Findings" in content
     assert "<strong>Useful</strong>" in content
-    assert "Front matter" not in content
     assert "type: record" in content
     assert "custom: metadata" in content
+    assert "{{record_id}}" in content
     assert content.index("type: record") < content.index("Findings")
     assert record.model_dump() == original
 

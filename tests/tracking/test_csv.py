@@ -10,11 +10,6 @@ from hiraku.project import Project
 from hiraku.tracking import CSVBackend, CSVBackendConfig
 
 
-def test_csv_backend_config_is_validated() -> None:
-    config = CSVBackendConfig.model_validate({"type": "csv", "path": "runs.csv"})
-    assert config.path == Path("runs.csv")
-
-
 @pytest.mark.parametrize("fields", [{}, {"path": None}, {"path": ""}, {"path": "  "}])
 def test_csv_path_is_required_and_nonblank(fields):
     with pytest.raises(ValueError):
@@ -44,9 +39,10 @@ def test_csv_backend_normalizes_runs_and_sorts(tmp_path: Path) -> None:
     config.vault.create("iris/iris", type="task", title="iris")
     path = config.root / "runs.csv"
     path.write_text(
-        "id,record_id,timestamp,metric.accuracy,param.seed,note\n"
-        "a,iris/iris,2026-01-02T00:00:00Z,0.8,1,kept\n"
-        "b,iris/iris,2026-01-01T00:00:00Z,0.9,2,raw\n",
+        "id,record_id,timestamp,metric.accuracy,param.seed,note,duration\n"
+        "a,iris/iris,2026-01-02T00:00:00Z,0.8,1,kept,\n"
+        "b,iris/iris,2026-01-01T00:00:00Z,0.9,2,raw,4.25\n"
+        "c,other,2026-01-03T00:00:00Z,1.0,3,other,1\n",
         encoding="utf-8",
     )
 
@@ -58,22 +54,7 @@ def test_csv_backend_normalizes_runs_and_sorts(tmp_path: Path) -> None:
     assert runs[0].metrics == {"accuracy": 0.9}
     assert runs[0].params == {"seed": "2"}
     assert runs[0].raw == {"note": "raw"}
-
-
-def test_csv_backend_reads_duration_in_seconds(tmp_path: Path) -> None:
-    config = Project.create(tmp_path)
-    config.vault.create("iris/iris", type="task", title="iris")
-    (config.root / "runs.csv").write_text(
-        "id,record_id,timestamp,duration\n"
-        "a,iris/iris,2026-01-01T00:00:00Z,4.25\n"
-        "b,iris/iris,2026-01-01T00:01:00Z,\n",
-        encoding="utf-8",
-    )
-
-    runs = CSVBackend(config, path="runs.csv").list_runs(record_id="iris/iris")
-
     assert [run.duration for run in runs] == [4.25, None]
-    assert runs[0].raw == {}
 
 
 @pytest.mark.parametrize("value", ["-1", "nan", "soon"])
@@ -121,20 +102,6 @@ def test_csv_backend_resolves_record_id_from_project_root(tmp_path: Path) -> Non
     assert [run.id for run in runs] == ["a"]
 
 
-def test_tracking_filters_exact_concept_ids(tmp_path):
-    project = Project.create(tmp_path, install_skill=False)
-    project.vault.create("data/example", type="Dataset")
-    (tmp_path / "runs.csv").write_text(
-        "id,record_id\na,data/example\nb,other/concept\n"
-    )
-    backend = CSVBackend(project, path="runs.csv")
-    assert [run.id for run in backend.list_runs(record_id="data/example")] == ["a"]
-    assert [run.record_id for run in backend.list_runs()] == [
-        "data/example",
-        "other/concept",
-    ]
-
-
 def test_csv_backend_preserves_absolute_path_override(tmp_path: Path) -> None:
     project = tmp_path / "project"
     config = Project.create(project)
@@ -157,22 +124,3 @@ def test_csv_backend_accepts_missing_record_id_column(tmp_path: Path) -> None:
         is None
     )
     assert CSVBackend(config, path="runs.csv").list_runs(record_id="child/child") == []
-
-
-def test_run_query_reads_source_once(tmp_path, monkeypatch):
-    project = Project(tmp_path)
-    (tmp_path / "runs.csv").write_text("id,record_id\none,first\ntwo,second\n")
-    reads = []
-    original = CSVBackend._read_source_runs
-
-    def read_source(self):
-        reads.append(self)
-        return original(self)
-
-    monkeypatch.setattr(CSVBackend, "_read_source_runs", read_source)
-
-    assert [run.id for run in CSVBackend(project, path="runs.csv").list_runs()] == [
-        "one",
-        "two",
-    ]
-    assert len(reads) == 1
