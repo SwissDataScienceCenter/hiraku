@@ -93,6 +93,10 @@ def test_empty_sessions_are_the_persistent_resource(tmp_path, monkeypatch) -> No
         lambda _registry, _agent: object(),
     )
     monkeypatch.setattr(
+        "hiraku.agents.registry.AgentRegistry.enabled_by_default",
+        lambda _registry, _agent: True,
+    )
+    monkeypatch.setattr(
         app.state.agent_manager,
         "submit",
         lambda session_id: submitted.append(session_id),
