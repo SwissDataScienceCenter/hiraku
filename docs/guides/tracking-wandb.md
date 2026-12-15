@@ -4,13 +4,7 @@ W&B owns the runs; Hiraku queries them using matching record IDs.
 
 ## Install and configure
 
-From your Hiraku source checkout, install the CLI with the optional adapter:
-
-```bash
-uv tool install --force '.[wandb]'
-```
-
-In the training project, install the SDK and authenticate:
+Install Hiraku with the [`wandb` extra](../quickstart/installation.md#optional-features). In the training project, install the SDK and authenticate:
 
 ```bash
 uv add wandb
@@ -61,5 +55,5 @@ hiraku leaderboard runs --json
 The adapter queries W&B's remote API. Offline SDK runs need syncing before
 remote inspection.
 
-The `examples/iris-wandb/` directory includes a complete training script,
-README, and notebook with tags, groups, and provenance.
+The [Digits example](../examples/digits/README.md) shows a complete
+training script and record-attributed runs with a different tracking backend.

@@ -19,6 +19,7 @@ import psij
 import psutil
 import pytest
 from click.testing import CliRunner
+from psij.executors.batch.batch_scheduler_executor import BatchSchedulerExecutor
 
 from hiraku.cli import main
 from hiraku.errors import (
@@ -34,6 +35,7 @@ from hiraku.job import (
     observe_submission,
     prepare_job,
     run_local,
+    submit_job,
     validate_command,
 )
 from hiraku.project import Project
@@ -47,13 +49,76 @@ def project(tmp_path, monkeypatch):
     project = Project.create(
         tmp_path / "project with spaces", install_skill=False, install_mcp=False
     )
-    project.set_active_record(project.vault.create("test", title="Test", type="task"))
+    project.vault.create("test", title="Test", type="task")
     return project
 
 
 @pytest.fixture
 def detached(project):
     return psij.JobExecutor.get_instance("local-detached")
+
+
+def test_runai_cli_submission_and_status_preserve_history(project, monkeypatch):
+    url = "https://runai.example?cluster=compute&project=research"
+    cls = type(psij.JobExecutor.get_instance("runai", url=url))
+    calls = []
+
+    def call(self, method, path, body=None):
+        calls.append((method, path, body))
+        return {
+            "workloadId": "remote-training", "clusterId": "C1", "projectId": "P1",
+            "actualPhase": "Creating" if method == "POST" else "Completed",
+        }
+
+    monkeypatch.setattr(cls, "_call", call)
+    monkeypatch.setattr(cls, "_target", lambda self: ("C1", "P1"))
+    monkeypatch.setattr(cls, "_observe", lambda *a: None)
+    monkeypatch.chdir(project.root)
+    result = CliRunner().invoke(main, [
+        "job", "submit", "--executor", "runai", "--executor-url", url,
+        "--record", "test", "--directory", "/remote/project",
+        "--custom-attribute", "runai.image", "image:tag",
+        "--custom-attribute", "runai.compute", '{"gpuDevicesRequest":1}',
+        "--", "python", "train.py", "argument with spaces",
+    ])
+    assert result.exit_code == 0, result.output
+    entry = Submission.load(project, json.loads(result.output)["id"])
+    assert entry.executor == "runai" and entry.executor_url == url
+    assert entry.native_id == "remote-training" and entry.record_id == "test"
+    assert entry.spec["directory"] == "/remote/project"
+    env = calls[0][2]["spec"]["environmentVariables"]
+    assert {"name": "HIRAKU_RECORD_ID", "value": "test"} in env
+    assert {"name": "HIRAKU_JOB_ID", "value": entry.id} in env
+    status = CliRunner().invoke(main, ["job", "status", entry.id, "--json"])
+    assert status.exit_code == 0, status.output
+    assert json.loads(status.output)["status"]["state"] == "COMPLETED"
+    assert Submission.load(project, entry.id).status.state == "COMPLETED"
+
+
+@pytest.mark.parametrize("executor,url,attrs", [
+    ("runai", "https://runai.example?cluster=compute&project=research",
+     {"runai.image": "image:tag"}),
+    ("renku", "https://renku.example/p/ns/project", {"renku.launcher": "launcher"}),
+])
+def test_remote_submission_requires_explicit_login(
+    project, monkeypatch, executor, url, attrs
+):
+    from hiraku import auth
+
+    monkeypatch.chdir(project.root)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(project.root / "private-config"))
+    for key in ("RUNAI_CLIENT_ID", "RUNAI_CLIENT_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(
+        auth, "_request_json", lambda *a, **k: pytest.fail("No login request")
+    )
+    args = ["job", "submit", "--executor", executor, "--executor-url", url]
+    for key, value in attrs.items():
+        args += ["--custom-attribute", key, value]
+    result = CliRunner().invoke(main, [*args, "--", "python", "train.py"])
+    assert result.exit_code == 1, result.output
+    assert f"hiraku auth login {executor}" in result.output
+    assert not (project.root / ".hiraku/jobs").exists()
 
 
 def test_foreground_launcher_storage(project):
@@ -509,9 +574,10 @@ def test_supervisor_identity_failure_prevents_execution(
     )
     path = detached._result_path(job.id)
     path.parent.mkdir(parents=True)
-    path.with_name("supervisor.json").mkdir()
     if block_result:
         path.mkdir()
+    else:
+        path.with_name("supervisor.json").mkdir()
     processes = []
     popen = subprocess.Popen
 
@@ -521,25 +587,22 @@ def test_supervisor_identity_failure_prevents_execution(
         return process
 
     monkeypatch.setattr(subprocess, "Popen", capture)
-    detached.submit(job)
-    assert job.native_id == job.id
-    entry = Submission.from_psi_job(job)
-    entry.save(project)
-    status = wait(job)
-    assert status.state == psij.JobState.FAILED
-    assert status.message
+    if block_result:
+        with pytest.raises(
+            psij.InvalidJobException, match="Detached job result path already exists"
+        ):
+            detached.submit(job)
+        assert not processes
+    else:
+        with pytest.raises(
+            psij.SubmitException, match="Could not start detached supervisor"
+        ):
+            detached.submit(job)
+        assert len(processes) == 1 and processes[0].returncode is not None
+
+    assert job.status.state == psij.JobState.NEW
+    assert job.executor is None and job.native_id is None
     assert not marker.exists()
-    entry.sync(job)
-    entry.save(project)
-    assert Submission.load(project, job.id).status.state == "FAILED"
-    deadline = time.monotonic() + 5
-    while processes[0].returncode is None:
-        assert time.monotonic() < deadline, "Failed supervisor was not reaped"
-        time.sleep(0.01)
-    if not block_result:
-        attached = psij.Job()
-        detached.attach(attached, job.native_id)
-        assert wait(attached).state == psij.JobState.FAILED
 
 
 def test_supervisor_records_launcher_start_failure(project, detached, monkeypatch):
@@ -714,6 +777,8 @@ def test_cli_foreground(project, monkeypatch, code):
         main,
         [
             "run",
+            "--record",
+            "test",
             "--",
             sys.executable,
             "-c",
@@ -740,6 +805,111 @@ def test_cli_submit_rejects_native_local(project, monkeypatch):
     assert result.exit_code == 1
     assert "use hiraku run or the local-detached executor" in result.output
     assert not (project.root / ".hiraku/jobs").exists()
+
+
+def test_slurm_submission_keeps_logs_and_exit_code(project, monkeypatch):
+    project = Project.create(
+        project.root.parent / "slurm-project", install_skill=False, install_mcp=False
+    )
+    monkeypatch.chdir(project.root)
+    bin_dir = project.root / "bin"
+    bin_dir.mkdir()
+    scontrol = bin_dir / "scontrol"
+    scontrol.write_text("#!/bin/sh\necho node1\n", encoding="utf-8")
+    scontrol.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    monkeypatch.setenv("SLURM_JOB_ID", "42")
+    monkeypatch.delenv("PSIJ_BATCH_KEEP_FILES", raising=False)
+    monkeypatch.setattr(
+        BatchSchedulerExecutor,
+        "_start_queue_poll_thread",
+        lambda self: SimpleNamespace(register_job=lambda job: None),
+    )
+
+    def run_batch_script(self, command):
+        assert self.config.keep_files
+        assert command[0] == "sbatch"
+        subprocess.run(["bash", command[1]], cwd=project.root, check=True)
+        return "Submitted batch job 42"
+
+    monkeypatch.setattr(BatchSchedulerExecutor, "_run_command", run_batch_script)
+    cli = CliRunner()
+    submitted = cli.invoke(
+        main,
+        [
+            "job",
+            "submit",
+            "--executor",
+            "slurm",
+            "--",
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr); sys.exit(13)",
+        ],
+        catch_exceptions=False,
+    )
+    assert submitted.exit_code == 0, submitted.output
+    receipt = json.loads(submitted.stdout)
+    job_id = receipt["id"]
+    work = project.psij_dir / "slurm"
+    assert receipt["spec"]["stdout_path"] == str(work / f"{job_id}.stdout")
+    assert receipt["spec"]["stderr_path"] == str(work / f"{job_id}.stderr")
+    assert receipt["spec"]["launcher"] == "quoted-single"
+    logs = cli.invoke(main, ["job", "logs", job_id, "--json"])
+    assert logs.exit_code == 0, logs.output
+    assert json.loads(logs.stdout) == {"stdout": "out\n", "stderr": "err\n"}
+
+    def finish_observation(job, *, timeout, target_states):
+        assert job.status.state == psij.JobState.NEW
+        assert timeout == timedelta(seconds=8)
+        assert target_states == psij.JobState.QUEUED
+        assert job.executor.config.keep_files
+        job.executor._set_job_status(job, psij.JobStatus(psij.JobState.COMPLETED))
+        return job.status
+
+    status_args = ["job", "status", job_id, "--json"]
+    stale = Submission.load(project, job_id)
+    monkeypatch.setattr(psij.Job, "wait", lambda *args, **kwargs: None)
+    timed_out = cli.invoke(main, status_args)
+    assert timed_out.exit_code == 0, timed_out.output
+    assert json.loads(timed_out.stdout) == receipt
+    assert Submission.load(project, job_id) == stale
+
+    monkeypatch.setattr(psij.Job, "wait", finish_observation)
+    observed = cli.invoke(main, status_args)
+    assert observed.exit_code == 0, observed.output
+    final = json.loads(observed.stdout)
+    assert final["status"]["state"] == "FAILED"
+    assert final["status"]["exit_code"] == 13
+    assert (work / "42.ec").read_text(encoding="utf-8").strip() == "13"
+
+    stale.save(project)
+    assert stale.status.exit_code == 13
+    assert Submission.load(project, job_id).model_dump(mode="json") == final
+    monkeypatch.setattr(
+        BatchSchedulerExecutor,
+        "attach",
+        lambda *args: pytest.fail("Final job reattached"),
+    )
+    cached = cli.invoke(main, status_args)
+    assert cached.exit_code == 0, cached.output
+    assert json.loads(cached.stdout) == final
+
+
+def test_slurm_submission_preserves_explicit_paths_and_launcher(project, monkeypatch):
+    def submit(self, job):
+        job.executor = self
+        job._native_id = "42"
+        job.status = psij.JobStatus(psij.JobState.QUEUED)
+
+    monkeypatch.setattr(BatchSchedulerExecutor, "submit", submit)
+    job = prepare_job(["echo", "hello"], project=project, launcher="srun")
+    job.spec.stdout_path = Path("stdout.log")
+    job.spec.stderr_path = Path("stderr.log")
+    entry = submit_job(job, project=project, executor="slurm")
+    assert entry.spec["launcher"] == "srun"
+    assert entry.spec["stdout_path"] == "stdout.log"
+    assert entry.spec["stderr_path"] == "stderr.log"
 
 
 @pytest.mark.parametrize("command", [["run"], ["job", "submit"]])
@@ -810,6 +980,8 @@ def test_cli_submit_status_and_list(project, detached, monkeypatch, custom_url):
             "job",
             "submit",
             *(["--executor-url", detached.url] if custom_url else []),
+            "--record",
+            "test",
             "--",
             sys.executable,
             "-c",
@@ -1176,8 +1348,12 @@ def test_sync_error_preserves_snapshot_and_other_jobs(
 
     monkeypatch.setattr(psij.JobExecutor, "get_instance", unavailable)
     response = CliRunner().invoke(main, ["job", "status", job.id, "--json"])
-    assert response.exit_code == 1, response.output
-    assert "backend unavailable" in response.stderr
+    if final:
+        assert response.exit_code == 0, response.output
+        assert json.loads(response.stdout) == entry
+    else:
+        assert response.exit_code == 1, response.output
+        assert "backend unavailable" in response.stderr
     assert Submission.load(project, job.id).model_dump(mode="json") == entry
     entries = Submission.list(project)
     assert [item.id for item in entries] == [other.id, job.id]

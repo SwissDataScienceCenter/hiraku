@@ -6,7 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Add `hiraku auth login/status/logout` for explicit RunAI browser PKCE and Renku
+  device login, with shared private token caching and serialized refresh.
+
+- Add a `runai` PSI/J executor for API-only training workloads, with access-key
+  authentication, resource/storage settings, and recoverable job status.
+
+- Trusted project Python leaderboard definitions (`hiraku/leaderboards/<name>.py`)
+  can read existing results into normalized runs without converting tracking files.
+  YAML definitions can also select a Python reader source.
+
+## [0.2.0] - 2026-11-27
+
+### Removed
+
+- **Breaking:** Remove the top-level `hiraku status` command.
+- **Breaking:** Use `hiraku dashboard serve` to open the dashboard and
+  `hiraku dashboard create` to copy the bundled dashboard to
+  `hiraku/dashboards/dashboard.py`.
+
 ### Changed
+
+- Remote executors refresh cached sessions without prompting. Renku submissions
+  now require an explicit `hiraku auth login renku` when no valid session exists.
 
 - Keep PSI/J launcher files and default detached job data in the project's
   `.hiraku/psij/` directory. **Breaking:** `run_local()` requires a project and
@@ -36,6 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Training code or its environment configures logging destinations.
 
 - Render human-readable CLI tables with Rich; JSON output remains available for programmatic use ([PR #112](https://github.com/SwissDataScienceCenter/hiraku/pull/112)).
+- Add `hiraku dashboard --watch` to reload the read-only notebook when it changes.
 - Separate dashboard performance and trade-off plots into independently placeable components and named cells with their own controls, removing the analysis mode selector.
 - Exclude generated Marimo and Studio session/build caches from distribution archives.
 - Extract reusable dashboard widgets and rendering into `hiraku.dashboard.components`, keeping notebook cells focused on data and reactive selection wiring.
@@ -43,7 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `hiraku dashboard` automatically selects a free port when `--port` is omitted, in both view and edit modes.
 - The dashboard is served through a [marimo-studio](https://marimo-team.github.io/marimo-studio/) view with the same layout, and `hiraku dashboard --edit` opens the copy in marimo-studio. `--init` also copies the view to `hiraku/dashboard/studio/`. The `dashboard` extra now installs `marimo-studio`.
 - **Breaking:** `hiraku init` initializes a project independently of Git. Add `--git` to initialize the code repository explicitly.
-- **Breaking:** `hiraku example create NAME [PATH]` copies a bundled example into `./NAME` by default without Git history or network access. Use `--with-results`, `--with-generator`, and `--generate` with `example create`. `hiraku init [PATH]` targets the current or explicit directory, and repeating plain initialization leaves the project unchanged ([issue #104](https://github.com/SwissDataScienceCenter/hiraku/issues/104)).
+- **Breaking:** `hiraku example create NAME [PATH]` copies a bundled example into `./NAME` by default without Git history or network access. Use `--with-results` to include bundled research records and tracked runs. `hiraku init [PATH]` targets the current or explicit directory, and repeating plain initialization leaves the project unchanged ([issue #104](https://github.com/SwissDataScienceCenter/hiraku/issues/104)).
 - **Breaking:** Store all research material as `Record` objects under `hiraku/records/`; use `type: context` for supporting context. Remove `hiraku.context`, `Context`, the `hiraku context` CLI group, context-specific MCP tools and resources, and the separate `hiraku/contexts/` directory ([issue #133](https://github.com/SwissDataScienceCenter/hiraku/issues/133)).
 
 ### Added

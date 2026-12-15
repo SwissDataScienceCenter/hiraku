@@ -57,11 +57,11 @@ Each workflow must expose an `input_schema()` function from `workflow.py`;
 JSON Schema in `response_schema`, and may include `required_capabilities` to
 describe what the agent needs for that step. The graph remains responsible for
 validating inputs and interrupt responses. Capability names describe needs, not
-specific tools; an executor maps them to its own tools. The bundled workflows
+specific tools; an executor maps them to its own tools. The included workflows
 demonstrate these contracts with Pydantic models.
 
 The collaborative workflow requires an explicit `task` record ID in its
-arguments. Workflows do not resolve the CLI's local active record.
+arguments.
 
 Workflows can declare an `approval` object in an interrupt payload. The MCP
 `workflow_approval` tool presents its message and a proposed response and
@@ -159,5 +159,3 @@ runs remain the durable research history.
 LangGraph keeps completed threads in its checkpointer. Hiraku does not delete
 the checkpoint after completion. Backups and cleanup should be handled at the
 project state-directory level.
-
-For a complete graph example, see [workflow examples](../examples/workflows/).

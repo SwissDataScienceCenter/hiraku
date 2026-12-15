@@ -31,20 +31,18 @@ independently of directory placement. Fields are local to each record; read
 related records explicitly when their context matters.
 
 Create a record when requested or needed for the task. Keep its identity and
-relationships separate from its metadata fields. Creation activates the record
-by default; leave supporting records inactive when they should not change the
-local active record. Record updates merge metadata fields, while a
-supplied Markdown body replaces the whole body. Preserve existing content the
-task does not change.
+relationships separate from its metadata fields.
 
 ## Jobs and tracked evidence
 
 For agent-launched commands, prefer submitting through the connected `job_submit`
 MCP tool. Submit the command as an argv list and include explicit record
 attribution. Submission defaults to background execution with `local-detached`
-and returns an ID; monitor it with `job_status` or `job_list`.
+and returns an ID; read command output with `job_logs` and check execution
+state with `job_status` or `job_list`. Stop a running job with `job_cancel`;
+from the CLI, use `hiraku job cancel JOB_ID`.
 
-Omitting `record_id` submits an unattributed job even if a record is active.
+Omitting `record_id` submits an unattributed job.
 Submission is not completion. If submission reports a history-write failure,
 inspect existing jobs before retrying: execution may already have started. Use
 CLI `hiraku run` for foreground streaming when that is specifically needed; use
@@ -79,7 +77,6 @@ declined, leave the session paused. Do not fabricate approval.
 When MCP tools are unavailable or the user asks for CLI commands, use the CLI:
 
 ```bash
-hiraku status --json
 hiraku record list --json
 hiraku record create tasks/question --title "Research question" --type task
 hiraku job submit --record tasks/question -- uv run python train.py --seed 42

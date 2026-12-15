@@ -16,6 +16,61 @@ def invoke(*args: str):
     return CliRunner().invoke(main, args, catch_exceptions=False)
 
 
+def test_version_outside_project(tmp_path, monkeypatch) -> None:
+    from email.message import Message
+    from types import SimpleNamespace
+
+    from hiraku import cli
+
+    info = Message()
+    info["Provides-Extra"] = "wandb"
+    info["Provides-Extra"] = "dashboard"
+    distribution = SimpleNamespace(version="1.2.3", metadata=info, requires=[])
+    monkeypatch.setattr(cli.metadata, "distribution", lambda name: distribution)
+    monkeypatch.setattr(sys, "argv", ["/env/bin/hiraku"])
+    monkeypatch.setattr(sys, "executable", "/env/bin/python")
+    monkeypatch.chdir(tmp_path)
+
+    result = invoke("--version")
+
+    assert result.exit_code == 0
+    assert result.output == (
+        "hiraku 1.2.3\n"
+        "Executable: /env/bin/hiraku\n"
+        f"Python: /env/bin/python ({sys.version.split()[0]})\n"
+        "Extras:\n"
+        "  dashboard: available\n"
+        "  wandb: available\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [
+        ({"example": "2.0"}, "available"),
+        ({}, "not installed"),
+        ({"example": "1.0"}, "incompatible"),
+    ],
+)
+def test_extra_dependency_status(monkeypatch, installed, expected) -> None:
+    from hiraku import cli
+
+    def version(name):
+        if name not in installed:
+            raise cli.metadata.PackageNotFoundError(name)
+        return installed[name]
+
+    monkeypatch.setattr(cli.metadata, "version", version)
+    requirements = [
+        'example>=2; extra == "dashboard"',
+        'other; extra == "wandb"',
+        'platform-only; extra == "dashboard" and python_version < "3.0"',
+        "base>=1",
+        'conditional-base; python_version >= "3.0"',
+    ]
+    assert cli._extra_status("dashboard", requirements) == expected
+
+
 def test_root_help_lists_primary_commands() -> None:
     result = invoke("--help")
 
@@ -231,8 +286,9 @@ def test_example_list_works_outside_a_project(tmp_path: Path, monkeypatch) -> No
     result = invoke("example", "list")
 
     assert result.exit_code == 0
-    assert "minimal" in result.output
-    assert "heart-disease" in result.output
+    assert "digits" in result.output
+    assert "Digits" in result.output
+    assert "Compare regularization strengths" in result.output
     assert list(tmp_path.iterdir()) == []
 
 
@@ -242,7 +298,7 @@ def test_init_and_example_create_accept_destination(
     monkeypatch.chdir(tmp_path)
 
     plain = invoke("init", "research")
-    example = invoke("example", "create", "minimal", "demo")
+    example = invoke("example", "create", "digits", "demo")
 
     assert plain.exit_code == 0, plain.output
     assert example.exit_code == 0, example.output
@@ -250,7 +306,46 @@ def test_init_and_example_create_accept_destination(
         tmp_path / "research"
     )
     assert Project.load(tmp_path / "demo/hiraku.yml").root == tmp_path / "demo"
-    assert (tmp_path / "demo/evaluate.py").is_file()
+    assert (tmp_path / "demo/train.py").is_file()
+    assert (tmp_path / "demo/README.md").is_file()
+    assert (tmp_path / "demo/hiraku/leaderboards/default.yml").is_file()
+    for path in (
+        ".agents/skills/hiraku/SKILL.md",
+        ".claude/skills/hiraku/SKILL.md",
+        ".mcp.json",
+        ".pi/mcp.json",
+        ".codex/config.toml",
+    ):
+        assert (tmp_path / "demo" / path).read_bytes() == (
+            tmp_path / "research" / path
+        ).read_bytes()
+    assert not (tmp_path / "demo/hiraku/workflows").exists()
+    assert not list((tmp_path / "demo/hiraku/records").rglob("*.md"))
+    assert not (tmp_path / "demo/mlflow.db").exists()
+
+
+def test_init_rejects_template_option(tmp_path: Path) -> None:
+    target = tmp_path / "project"
+    result = invoke("init", str(target), "--template", str(tmp_path))
+
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+    assert "--template" in result.output
+    assert not target.exists()
+
+
+def test_example_create_copies_prepared_results(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = invoke("example", "create", "digits", "--with-results")
+
+    assert result.exit_code == 0, result.output
+    project = Project.load(tmp_path / "digits/hiraku.yml")
+    assert (project.root / "train.py").is_file()
+    assert (project.root / "mlflow.db").is_file()
+    assert project.vault.load("digit-classification/weak-l2").title == (
+        "Weak L2 regularization"
+    )
 
 
 def test_init_reports_existing_project_without_overwriting_it(
@@ -267,15 +362,11 @@ def test_init_reports_existing_project_without_overwriting_it(
     assert project.path.read_bytes() == marker_before
 
 
-def test_init_rejects_example_options_and_example_create_requires_example(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_example_create_requires_example(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
-    invalid_init = invoke("init", "--example")
     missing_example = invoke("example", "create")
 
-    assert invalid_init.exit_code == 2
     assert missing_example.exit_code == 2
     assert list(tmp_path.iterdir()) == []
 
@@ -299,13 +390,14 @@ def test_runs_report_duration(tmp_path: Path, monkeypatch) -> None:
     table = invoke("leaderboard", "runs", "--record", "root/root").output
 
     assert [row["duration"] for row in rows] == [4.25, None]
+    assert "id" in table
     assert all(
-        column in table
-        for column in ("id", "record", "timestamp", "duration", "commit")
+        column not in table
+        for column in ("record", "timestamp", "duration", "commit")
     )
     assert "a" in table
-    assert "root" in table
-    assert "4.25" in table
+    assert "root" not in table
+    assert "4.25" not in table
 
 
 def test_runs_json_keeps_extra_fields_in_raw(tmp_path: Path, monkeypatch) -> None:
@@ -411,7 +503,6 @@ def test_runs_default_scope_is_all_attributed_runs(tmp_path: Path, monkeypatch) 
             "root",
             "--type",
             "task",
-            "--no-activate",
         ).exit_code
         == 0
     )
@@ -485,12 +576,6 @@ def test_record_update_preserves_child_parent(tmp_path: Path, monkeypatch) -> No
     assert project.vault.load(child.id).related_to == []
 
 
-def test_results_flag_requires_example(tmp_path: Path):
-    result = CliRunner().invoke(main, ["init", str(tmp_path), "--with-results"])
-    assert result.exit_code == 2
-    assert "No such option" in result.output
-
-
 def create_tracked_project(*args, **kwargs):
     project = Project.create(*args, **kwargs)
     (project.leaderboards_dir / "default.yml").write_text(
@@ -499,7 +584,7 @@ def create_tracked_project(*args, **kwargs):
     return project
 
 
-def test_runs_require_view_selection_and_discover_parameters(tmp_path, monkeypatch):
+def test_runs_require_view_selection_and_explicit_parameters(tmp_path, monkeypatch):
     project = Project.create(tmp_path, install_skill=False, install_mcp=False)
     monkeypatch.chdir(tmp_path)
     missing = invoke("leaderboard", "runs")
@@ -507,20 +592,24 @@ def test_runs_require_view_selection_and_discover_parameters(tmp_path, monkeypat
     assert "No leaderboards" in missing.output
     for name in ("a", "b"):
         (project.leaderboards_dir / f"{name}.yml").write_text(
-            "source: {type: csv, path: runs.csv}\n"
+            f"source: {{type: csv, path: {name}.csv}}\n"
         )
     ambiguous = invoke("leaderboard", "runs")
     assert ambiguous.exit_code != 0
-    assert "Select a leaderboard" in ambiguous.output
-    (tmp_path / "runs.csv").write_text(
+    assert "Select a leaderboard by name. Available: a, b" in ambiguous.output
+    (tmp_path / "b.csv").write_text(
         "id,record_id,metric.score,param.seed\nr,unknown,0.9,42\n"
     )
-    result = invoke("leaderboard", "runs", "--leaderboard", "b")
+    result = invoke("leaderboard", "runs", "b")
     assert result.exit_code == 0, result.output
     assert "score" in result.output
-    assert "seed" in result.output
-    assert "42" in result.output
-    unknown = invoke("leaderboard", "runs", "--leaderboard", "missing")
+    assert "seed" not in result.output
+    assert "42" not in result.output
+    selected = invoke("leaderboard", "runs", "b", "--params", "seed")
+    assert selected.exit_code == 0, selected.output
+    assert "seed" in selected.output
+    assert "42" in selected.output
+    unknown = invoke("leaderboard", "runs", "missing")
     assert unknown.exit_code != 0
     assert "Cannot read YAML" in unknown.output
 
@@ -530,16 +619,6 @@ def project(tmp_path, monkeypatch):
     project = Project.create(tmp_path, install_skill=False, install_mcp=False)
     monkeypatch.chdir(tmp_path)
     return project
-
-
-def test_status_reports_project_context_only(project):
-    (project.leaderboards_dir / "invalid.yml").write_text("source: [invalid]\n")
-    result = invoke("status", "--json")
-    assert result.exit_code == 0, result.output
-    data = json.loads(result.output)
-    assert set(data) == {"project_root", "active_record_id", "git_branch"}
-    assert data["project_root"] == str(project.root)
-    assert data["active_record_id"] is None
 
 
 def test_leaderboard_lifecycle(project):
@@ -555,14 +634,7 @@ def test_leaderboard_lifecycle(project):
     assert json.loads(shown.output) == {"source": {"type": "csv", "path": "runs.csv"}}
     source = project.root / "runs.csv"
     source.write_text("id,metric.score\nr,1\n")
-    runs = invoke(
-        "leaderboard",
-        "runs",
-        "--leaderboard",
-        "local",
-        "--include-unattributed",
-        "--json",
-    )
+    runs = invoke("leaderboard", "runs", "local", "--include-unattributed", "--json")
     assert runs.exit_code == 0, runs.output
     assert json.loads(runs.output)[0]["metrics"] == {"score": 1}
     before = path.read_bytes()
@@ -589,12 +661,16 @@ def test_leaderboard_lifecycle(project):
             [
                 "--source",
                 "mlflow",
-                "--database",
-                "mlflow.db",
+                "--tracking-uri",
+                "http://localhost:5000",
                 "--experiment-name",
                 "test",
             ],
-            {"type": "mlflow", "database": "mlflow.db", "experiment_name": "test"},
+            {
+                "type": "mlflow",
+                "tracking_uri": "http://localhost:5000",
+                "experiment_name": "test",
+            },
         ),
         (
             ["--source", "wandb", "--entity", "team", "--project", "training"],
@@ -623,16 +699,14 @@ def test_leaderboard_source_options(project, options, expected, monkeypatch):
         ["missing-path", "--source", "csv"],
         ["blank-path", "--source", "csv", "--path", ""],
         ["../escape", "--source", "csv"],
-        ["bad", "--source", "csv", "--database", "mlflow.db"],
+        ["bad", "--source", "csv", "--tracking-uri", "https://example.com"],
         ["bad", "--source", "wandb"],
         [
             "bad",
             "--source",
             "mlflow",
-            "--database",
-            "db",
             "--tracking-uri",
-            "http://localhost",
+            "sqlite:///runs.db",
         ],
     ],
 )

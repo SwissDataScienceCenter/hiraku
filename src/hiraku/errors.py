@@ -29,16 +29,16 @@ class AmbiguousReferenceError(ValidationError):
     """A record reference cannot be resolved to one record."""
 
 
-class NoActiveRecordError(HirakuError):
-    """An operation requires an active research record."""
-
-
 class GitError(HirakuError):
     """A Git operation failed."""
 
 
 class ExecutionError(HirakuError):
     """A job could not be submitted, stored, or observed."""
+
+
+class AuthenticationError(HirakuError):
+    """A remote session needs login or could not be authenticated."""
 
 
 class ObservationError(ExecutionError):

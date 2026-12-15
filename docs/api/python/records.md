@@ -1,41 +1,50 @@
-# Records
+# Record
 
-## `Record`
+[View source on GitHub](https://github.com/SwissDataScienceCenter/hiraku/blob/main/src/hiraku/record.py)
+
+Records hold document data. Use the project's Vault for filesystem access and
+collection operations. Pass `overwrite=True` to replace an existing record.
+
+## Record
 
 ::: hiraku.record.Record
+    options:
+      members:
+        - type
+        - title
+        - description
+        - status
+        - resource
+        - tags
+        - generated
+        - verified
+        - id
+        - markdown
+        - parent_id
+        - related_to
+        - commit
+        - decision
+        - branch
+        - state
+        - metadata
+      show_if_no_docstring: true
+      show_signature_annotations: true
 
-`Record` is document data with a required OKF `id`: its bundle-relative path without the
-`.md` suffix. Field validation is local: required nonblank `type`,
-metadata shapes, reference syntax, and commit hashes.
-Unknown metadata is preserved. `title` is the optional OKF display title.
-
-`status` is restricted to the OKF lifecycle values `draft`, `stable` (the
-default), and `deprecated`. `state` is an optional string for workflow-defined
-research progress, such as `drafted`, `implemented`, or `analyzed`.
-
-`record.metadata` is a serialized snapshot of front matter. It excludes `id`
-and the Markdown body. Loading derives the ID from the filename; it is never
-persisted in front matter. Moving a document changes its ID.
-`parent_id` and `related_to` are ordinary persisted
-relationships to other concept paths. Placement does not determine parentage.
-
-```python
-from pathlib import Path
-from hiraku.record import Record, Vault
-
-vault = Vault(root=Path("hiraku/records"))
-record = Record(id="experiments/baseline", type="experiment", title="Baseline")
-vault.save(record)
-record = vault.load("experiments/baseline")
-record.markdown = "Results from this experiment."
-vault.save(record, overwrite=True)
-```
-
-## `Vault`
+## Vault
 
 ::: hiraku.record.Vault
-
-`Vault` owns bundle operations, validation and filesystem access and persistence.
-
-Saving persists explicitly supplied fields and values changed from their defaults,
-including in-place collection edits. Unchanged implicit defaults are omitted.
+    options:
+      members:
+        - root
+        - file_path
+        - load
+        - create
+        - list
+        - children
+        - descendants
+        - save
+        - update
+        - delete
+        - validate
+      show_if_no_docstring: true
+      show_signature_annotations: true

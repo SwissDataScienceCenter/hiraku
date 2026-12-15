@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-import runpy
 import shlex
-import shutil
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from importlib.resources import as_file, files
+from importlib import metadata
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any
 
 import click
 import yaml
+from packaging.requirements import Requirement
 from psij import (
     InvalidJobException,
     JobAttributes,
@@ -30,17 +29,17 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from .auth import get_auth
 from .errors import (
-    GitError,
     HirakuError,
-    NoActiveRecordError,
     ValidationError,
 )
+from .examples import Example
 from .git import GitRepository, init_code_repository, require_git
 from .io import dump_yaml
-from .job import Submission, get_executor, observe_submission, prepare_job, run_local
+from .job import Submission, observe_submission, prepare_job, run_local, submit_job
 from .project import Project
-from .record import Record, validate_identifier
+from .record import Record, RecordUpdate, validate_identifier
 from .tracking import Leaderboard, Run
 from .tracking.leaderboard import _leaderboard_path
 
@@ -164,13 +163,6 @@ def _markdown(path: Path | None) -> str:
         raise ValidationError(f"Cannot read {path}: {exc}") from exc
 
 
-def _active(project: Project, record_id: str | None = None) -> Record:
-    identifier = record_id or project.active_record_id
-    if identifier is None:
-        raise NoActiveRecordError("No active record; supply --record or set one")
-    return project.vault.load(identifier)
-
-
 def _edit(path: Path) -> None:
     editor = shlex.split(os.environ.get("EDITOR", "vim"))
     if not editor:
@@ -194,10 +186,55 @@ def _edit_recoverable(path: Path, loader: Callable[[], Any], label: str) -> Any:
     return loader()
 
 
+def _extra_status(extra: str, requirements: Sequence[str]) -> str:
+    missing = False
+    incompatible = False
+    for raw in requirements:
+        requirement = Requirement(raw)
+        if requirement.marker is None or not requirement.marker.evaluate(
+            {"extra": extra}
+        ):
+            continue
+        # Ignore base requirements that also apply without selecting an extra.
+        if requirement.marker.evaluate({"extra": ""}):
+            continue
+        try:
+            version = metadata.version(requirement.name)
+        except metadata.PackageNotFoundError:
+            missing = True
+        else:
+            if not requirement.specifier.contains(version, prereleases=True):
+                incompatible = True
+    if missing:
+        return "not installed"
+    return "incompatible" if incompatible else "available"
+
+
+def _show_version(ctx: click.Context, param: click.Parameter, value: bool) -> None:
+    if not value or ctx.resilient_parsing:
+        return
+    distribution = metadata.distribution("hiraku")
+    click.echo(f"hiraku {distribution.version}")
+    click.echo(f"Executable: {Path(sys.argv[0]).absolute()}")
+    click.echo(f"Python: {sys.executable} ({sys.version.split()[0]})")
+    click.echo("Extras:")
+    for extra in sorted(distribution.metadata.get_all("Provides-Extra") or []):
+        click.echo(f"  {extra}: {_extra_status(extra, distribution.requires or [])}")
+    ctx.exit()
+
+
 @click.group(name="hiraku", cls=HirakuGroup)
+@click.option(
+    "--version",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_show_version,
+    help="Show version and installation details.",
+)
 @click.pass_context
 def main(ctx: click.Context) -> None:
-    """Manage research records, launches, and tracked runs."""
+    """Manage research records, leaderboards, job submissions, and workflows."""
     ctx.ensure_object(CLIContext)
 
 
@@ -214,6 +251,45 @@ def _serve_mcp() -> None:
             ) from exc
         raise
     server.run(transport="stdio")
+
+
+@main.group("auth")
+def auth_group() -> None:
+    """Log in to remote executors independently of project jobs."""
+
+
+@auth_group.command("login")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+@click.option(
+    "--remote", is_flag=True, help="RunAI: paste the code from a remote browser."
+)
+@click.option("--port", default=43121, type=click.IntRange(1, 65535), show_default=True)
+@click.option("--timeout", default=300, type=click.IntRange(min=1), show_default=True)
+def auth_login(provider: str, url: str, remote: bool, port: int, timeout: int) -> None:
+    """Authenticate explicitly and cache the session outside the project."""
+    try:
+        get_auth(provider, url).login(remote=remote, port=port, timeout=timeout)
+    except OSError as exc:
+        raise click.ClickException(f"Cannot complete login: {exc}") from exc
+    click.echo(f"Logged in to {provider} at {url}.")
+
+
+@auth_group.command("status")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+def auth_status(provider: str, url: str) -> None:
+    """Show local cached-session status without network access or token values."""
+    _emit_json(get_auth(provider, url).status())
+
+
+@auth_group.command("logout")
+@click.argument("provider", type=click.Choice(["runai", "renku"]))
+@click.option("--url", required=True, help="HTTPS deployment URL.")
+def auth_logout(provider: str, url: str) -> None:
+    """Remove this cached session locally; does not revoke remote sessions."""
+    get_auth(provider, url).logout()
+    click.echo(f"Removed the cached {provider} session for {url}.")
 
 
 @main.group("mcp")
@@ -237,13 +313,11 @@ def mcp_install_command() -> None:
 
 @main.command("init")
 @click.argument("path", required=False, type=click.Path(path_type=Path))
-@click.option("--template", type=click.Path(path_type=Path))
 @click.option(
     "--git", "init_git", is_flag=True, help="Initialize the code Git repository."
 )
 def init_command(
     path: Path | None,
-    template: Path | None,
     init_git: bool,
 ) -> None:
     """Initialize PATH (default: current directory)."""
@@ -259,11 +333,11 @@ def init_command(
             if child.is_dir() and not child.name.startswith(".")
         )
     existing_marker = next((marker for marker in markers if marker.is_file()), None)
-    if existing_marker is not None and template is None:
+    if existing_marker is not None:
         project = Project.load(existing_marker)
         message = "Hiraku project already initialized"
     else:
-        project = Project.create(root, template=template)
+        project = Project.create(root)
         message = "Initialized Hiraku project"
     if init_git:
         init_code_repository(project)
@@ -272,34 +346,27 @@ def init_command(
 
 @main.group("example")
 def example_group() -> None:
-    """List and create bundled examples."""
+    """List and create examples."""
 
 
 @example_group.command("list")
 def example_list_command() -> None:
-    """List available bundled examples."""
-    examples = files("hiraku.resources") / "examples"
+    """List available examples."""
     rows = []
-    for example in sorted(examples.iterdir(), key=lambda item: item.name):
-        manifest = example / "example.yml"
-        if example.is_dir() and manifest.is_file():
-            metadata = yaml.safe_load(manifest.read_text(encoding="utf-8"))
-            rows.append((example.name, metadata.get("description", "")))
-    _print_table(("name", "description"), rows)
+    for name in Example.list():
+        example = Example.load(Example.source(name))
+        rows.append((name, example.title, example.description))
+    _print_table(("name", "title", "description"), rows)
 
 
 @example_group.command("create")
 @click.argument("example")
 @click.argument("path", required=False, type=click.Path(path_type=Path))
-@click.option("--with-generator", is_flag=True, help="Copy the example generator.")
-@click.option(
-    "--generate", is_flag=True, help="Generate example runs after initialization."
-)
 @click.option(
     "--with-results",
     "results",
     is_flag=True,
-    help="Copy bundled research records and tracked runs.",
+    help="Copy the example's prepared records and tracked runs.",
 )
 @click.option(
     "--git", "init_git", is_flag=True, help="Initialize the code Git repository."
@@ -308,83 +375,21 @@ def example_create_command(
     example: str,
     path: Path | None,
     results: bool,
-    with_generator: bool,
-    generate: bool,
     init_git: bool,
 ) -> None:
-    """Create PATH from a bundled EXAMPLE (default: ./EXAMPLE).
+    """Create PATH from an available EXAMPLE (default: ./EXAMPLE).
 
-    Copies example files without Git history or network access.
+    Copies example files and sets up agent integrations without network access.
     """
-    if generate and results:
-        raise click.UsageError("--generate cannot use --with-results")
     validate_identifier(example, label="example name")
     root = path if path is not None else Path(example)
     if init_git:
         require_git()
-    generator = None
-    if generate:
-        generator = (
-            files("hiraku.resources") / "examples" / example / "generate_results.py"
-        )
-        if not generator.is_file():
-            raise click.UsageError(f"Example {example!r} has no generator")
-    project = Project.create(
-        root,
-        example=example,
-        results=results,
-        with_generator=with_generator,
-    )
+    project = Project.load(Example.create(example, root, with_results=results))
+    project._install_agent_resources()
     if init_git:
         init_code_repository(project)
-    click.echo(f"Initialized Hiraku project at {project.path}")
-    if generator is not None:
-        with as_file(generator) as source:
-            try:
-                namespace = runpy.run_path(str(source))
-                if "generate_results" not in namespace:
-                    namespace["generate"](project)
-                else:
-                    with TemporaryDirectory(prefix="hiraku-generated-") as staging:
-                        overlay = Path(staging) / "results"
-                        namespace["generate_results"](overlay)
-                        generated = Project.load(overlay / "hiraku.yml")
-                        shutil.copytree(
-                            generated.records_dir,
-                            project.records_dir,
-                            dirs_exist_ok=True,
-                        )
-                        for result in overlay.iterdir():
-                            if result.is_file() and result.name != "hiraku.yml":
-                                shutil.copyfile(result, project.root / result.name)
-            except Exception as exc:
-                raise click.ClickException(
-                    "Generation failed; initialized project and completed runs kept: "
-                    f"{exc}"
-                ) from exc
-
-
-@main.command("status")
-@click.option("--json", "json_output", is_flag=True)
-@click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
-@click.pass_obj
-def status_command(state: CLIContext, json_output: bool, pretty: bool) -> None:
-    """Show project and active record."""
-    _validate_json_options(json_output, pretty)
-    project = state.project
-    try:
-        branch = GitRepository(project.root).current_branch
-    except GitError:
-        branch = None
-    result = {
-        "project_root": project.root,
-        "active_record_id": project.active_record_id,
-        "git_branch": branch,
-    }
-    if json_output:
-        _emit_json(result, pretty=pretty)
-    else:
-        _print_table(("field", "value"), list(result.items()))
+    click.echo(f"Copied Hiraku example to {project.root}")
 
 
 @main.group("record")
@@ -401,7 +406,6 @@ def record_group() -> None:
 @click.option("--commit")
 @click.option("--markdown-file", type=click.Path(path_type=Path))
 @click.option("--set", "set_values", multiple=True, metavar="KEY=VALUE")
-@click.option("--no-activate", is_flag=True)
 @click.pass_obj
 def record_create(
     state: CLIContext,
@@ -413,7 +417,6 @@ def record_create(
     commit: str | None,
     markdown_file: Path | None,
     set_values: tuple[str, ...],
-    no_activate: bool,
 ) -> None:
     """Create a root or child record."""
     fields = _fields(set_values)
@@ -434,8 +437,6 @@ def record_create(
         markdown=_markdown(markdown_file),
         **fields,
     )
-    if not no_activate:
-        state.project.set_active_record(record)
     target = state.project.vault.file_path(record.id)
     click.echo(f"Created a new record {record.id!r} at {target}")
 
@@ -458,19 +459,19 @@ def record_list(state: CLIContext, json_output: bool, pretty: bool) -> None:
 
 
 @record_group.command("show")
-@click.argument("record_id", required=False)
+@click.argument("record_id")
 @click.option("--json", "json_output", is_flag=True)
 @click.option("--pretty", is_flag=True, help="Pretty-print JSON output.")
 @click.pass_obj
 def record_show(
     state: CLIContext,
-    record_id: str | None,
+    record_id: str,
     json_output: bool,
     pretty: bool,
 ) -> None:
     """Show the document's local fields and Markdown."""
     _validate_json_options(json_output, pretty)
-    record = _active(state.project, record_id)
+    record = state.project.vault.load(record_id)
     if json_output:
         _emit_json(record, pretty=pretty)
     else:
@@ -482,7 +483,6 @@ def record_show(
 @click.option("--related-to", multiple=True)
 @click.option("--commit")
 @click.option("--set", "set_values", multiple=True, metavar="KEY=VALUE")
-@click.option("--unset", "unset_values", multiple=True)
 @click.option("--markdown-file", type=click.Path(path_type=Path))
 @click.pass_obj
 def record_update(
@@ -491,10 +491,9 @@ def record_update(
     related_to: tuple[str, ...],
     commit: str | None,
     set_values: tuple[str, ...],
-    unset_values: tuple[str, ...],
     markdown_file: Path | None,
 ) -> None:
-    """Update stored fields; --unset removes an override."""
+    """Update stored fields; set optional fields to null with --set KEY=null."""
     record = state.project.vault.load(record_id)
     changes = _fields(set_values)
     if "markdown" in changes:
@@ -505,16 +504,12 @@ def record_update(
         changes["related_to"] = list(related_to)
     if commit is not None:
         changes["commit"] = GitRepository(state.project.root).resolve(commit)
-    for key in unset_values:
-        if key == "id":
-            raise ValidationError(f"Cannot unset {key}")
-        if key in changes:
-            raise ValidationError(f"Cannot set and unset {key!r} together")
     state.project.vault.update(
         record,
-        changes,
-        markdown=_markdown(markdown_file) if markdown_file is not None else None,
-        unset=unset_values,
+        RecordUpdate(
+            **changes,
+            markdown=(_markdown(markdown_file) if markdown_file is not None else None),
+        ),
     )
     click.echo(f"Updated record {record_id}")
 
@@ -538,20 +533,9 @@ def record_edit(state: CLIContext, record_id: str) -> None:
 @click.pass_obj
 def record_delete(state: CLIContext, record_id: str) -> None:
     """Delete the document at the given OKF ID."""
-    record = state.project.vault.load(record_id)
+    state.project.vault.load(record_id)
     state.project.vault.delete(record_id)
-    if state.project.active_record_id == record.id:
-        state.project.clear_active_record()
     click.echo(f"Deleted record {record_id}")
-
-
-@record_group.command("set")
-@click.argument("record_id")
-@click.pass_obj
-def record_set(state: CLIContext, record_id: str) -> None:
-    """Set the active record."""
-    state.project.set_active_record(record_id)
-    click.echo(f"Active record: {record_id}")
 
 
 @record_group.command("tree")
@@ -712,7 +696,7 @@ def workflow_resume_command(
 
 @main.group("job")
 def job_group() -> None:
-    """Submit commands and retrieve native PSI/J status."""
+    """Submit, inspect, and cancel PSI/J jobs."""
 
 
 def _exit_job(status: JobStatus) -> None:
@@ -760,9 +744,7 @@ def job_submit(
         )
     job = prepare_job(
         command,
-        record_id=record_id
-        if record_id is not None
-        else state.project.active_record_id,
+        record_id=record_id,
         project=state.project,
         directory=directory,
         launcher=launcher,
@@ -770,13 +752,7 @@ def job_submit(
         if custom_attributes
         else None,
     )
-    get_executor(
-        executor,
-        work_directory=state.project.psij_dir,
-        url=executor_url,
-    ).submit(job)
-    entry = Submission.from_psi_job(job)
-    entry.save(state.project)
+    entry = submit_job(job, project=state.project, executor=executor, url=executor_url)
     _emit_json(entry.model_dump(mode="json"))
 
 
@@ -805,9 +781,7 @@ def run(
     """Run locally, stream output, and return the command's exit code."""
     job = prepare_job(
         command,
-        record_id=record_id
-        if record_id is not None
-        else state.project.active_record_id,
+        record_id=record_id,
         project=state.project,
         directory=directory,
         launcher=launcher,
@@ -825,8 +799,37 @@ def run(
 def job_status(state: CLIContext, job_id: str, json_output: bool) -> None:
     """Sync and show status by full ID or unique nonempty prefix."""
     entry = Submission.from_prefix(state.project, job_id)
-    entry.sync()
-    entry.save(state.project)
+    entry.refresh(state.project)
+    _show_submission(entry.model_dump(mode="json"), json_output)
+
+
+@job_group.command("logs")
+@click.argument("job_id")
+@click.option("--json", "json_output", is_flag=True)
+@click.pass_obj
+def job_logs(state: CLIContext, job_id: str, json_output: bool) -> None:
+    """Read stdout and stderr by full job ID or unique nonempty prefix."""
+    entry = Submission.from_prefix(state.project, job_id)
+    streams = entry.logs(state.project)
+    if json_output:
+        _emit_json(streams)
+        return
+    for name, contents in streams.items():
+        click.echo(f"--- {name} ---")
+        if contents is None:
+            click.echo("(not available)")
+        elif contents:
+            click.echo(contents, nl=not contents.endswith("\n"))
+
+
+@job_group.command("cancel")
+@click.argument("job_id")
+@click.option("--json", "json_output", is_flag=True)
+@click.pass_obj
+def job_cancel(state: CLIContext, job_id: str, json_output: bool) -> None:
+    """Cancel a job by full ID or unique nonempty prefix."""
+    entry = Submission.from_prefix(state.project, job_id)
+    entry.cancel(state.project)
     _show_submission(entry.model_dump(mode="json"), json_output)
 
 
@@ -964,10 +967,7 @@ def leaderboard_show(
     type=click.Path(),
     help="Required for CSV. Absolute or project-relative path; supports ${NAME}.",
 )
-@click.option("--tracking-uri", help="MLflow tracking server URI.")
-@click.option(
-    "--database", type=click.Path(path_type=Path), help="Local MLflow database."
-)
+@click.option("--tracking-uri", help="MLflow HTTP(S) tracking server URL.")
 @click.option("--experiment-name", help="MLflow experiment name.")
 @click.option("--entity", help="W&B account or team.")
 @click.option("--project", help="W&B project name.")
@@ -988,7 +988,7 @@ def leaderboard_create(
 @click.argument("name")
 @click.pass_obj
 def leaderboard_edit(state: CLIContext, name: str) -> None:
-    """Edit a definition and validate it after the editor exits."""
+    """Edit a YAML or Python definition and validate it after the editor exits."""
     _edit_recoverable(
         _leaderboard_path(state.project, name),
         lambda: Leaderboard.load(state.project, name),
@@ -1007,11 +1007,11 @@ def leaderboard_delete(state: CLIContext, name: str) -> None:
 
 
 @leaderboard_group.command("runs")
+@click.argument("name", required=False)
 @click.option(
     "--include-unattributed", is_flag=True, help="Include runs without a record ID."
 )
 @click.option("--record", "record_id")
-@click.option("--leaderboard", "leaderboard_name")
 @click.option("--metrics")
 @click.option("--params")
 @click.option("--sort")
@@ -1023,8 +1023,8 @@ def leaderboard_delete(state: CLIContext, name: str) -> None:
 @click.pass_obj
 def run_list(
     state: CLIContext,
+    name: str | None,
     record_id: str | None,
-    leaderboard_name: str | None,
     include_unattributed: bool,
     metrics: str | None,
     params: str | None,
@@ -1035,13 +1035,13 @@ def run_list(
     json_output: bool,
     pretty: bool,
 ) -> None:
-    """List attributed runs in a leaderboard, optionally filtered by record ID."""
+    """List attributed runs. Omit NAME to select the sole leaderboard."""
     _validate_json_options(json_output, pretty)
     if ascending and descending:
         raise ValidationError("--ascending and --descending are mutually exclusive")
     if (ascending or descending) and sort is None:
         raise ValidationError("A sort direction requires --sort")
-    leaderboard = Leaderboard.load(state.project, leaderboard_name)
+    leaderboard = Leaderboard.load(state.project, name)
     runs = leaderboard.list_runs(
         state.project,
         record_id=record_id,
@@ -1055,27 +1055,16 @@ def run_list(
         if metrics is not None
         else leaderboard.metric_names(runs)
     )
-    param_names = (
-        _names(params, "parameter")
-        if params is not None
-        else list(dict.fromkeys(name for run in runs for name in run.params))
-    )
+    param_names = _names(params, "parameter") if params is not None else []
     if json_output:
         _emit_json(runs, pretty=pretty)
     else:
-        record_names = {
-            item.id: item.title or item.id for item in state.project.vault.list()
-        }
-        columns = ["id", "record", "timestamp", "duration", "commit"]
+        columns = ["id"]
         columns.extend(f"param:{name}" for name in param_names)
         columns.extend(metric_names)
         rows = [
             [
                 run.id,
-                record_names.get(run.record_id, run.record_id),
-                run.timestamp or "",
-                run.duration,
-                run.commit or "",
                 *(run.params.get(name) for name in param_names),
                 *(run.metrics.get(name) for name in metric_names),
             ]
@@ -1084,58 +1073,76 @@ def run_list(
         _print_table(columns, rows)
 
 
-@main.command("dashboard")
+@main.group("dashboard")
+def dashboard_command() -> None:
+    """Serve, edit, and manage project dashboards."""
+
+
+@dashboard_command.command("create")
+@click.argument("name", required=False)
 @click.option(
-    "--leaderboard", "leaderboard_name", help="Leaderboard selected when opening."
-)
-@click.option("--record", "record_id", help="Record selected when the page opens.")
-@click.option(
-    "--port",
-    type=click.IntRange(1, 65535),
-    help="Use this port; otherwise automatically choose a free port from 2718.",
-)
-@click.option("--no-browser", is_flag=True, help="Do not open a browser window.")
-@click.option(
-    "--init",
-    "initialize",
-    is_flag=True,
-    help="Copy the dashboard notebook into the project; exit unless --edit is given.",
-)
-@click.option(
-    "--edit", is_flag=True, help="Open the project's notebook in marimo-studio."
-)
-@click.option(
-    "--include-code",
-    is_flag=True,
-    help="Let the read-only dashboard show its notebook code.",
+    "--template",
+    type=click.Choice(["dashboard", "notebook"]),
+    default="dashboard",
+    show_default=True,
+    help="Bundled starter to copy.",
 )
 @click.pass_obj
-def dashboard_command(
-    state: CLIContext,
-    leaderboard_name: str | None,
-    record_id: str | None,
-    port: int | None,
-    no_browser: bool,
-    initialize: bool,
-    edit: bool,
-    include_code: bool,
-) -> None:
-    """Browse records and tracked runs in a local, read-only dashboard."""
-    from .dashboard.launcher import init_dashboard, serve_dashboard
+def dashboard_create(state: CLIContext, name: str | None, template: str) -> None:
+    """Create a dashboard notebook (default: dashboard.py)."""
+    from .dashboard.launcher import DEFAULT_NAME, init_dashboard
 
-    if initialize:
-        click.echo(f"Created dashboard: {init_dashboard(state.project)}")
-        if not edit:
-            return
-    exit_code = serve_dashboard(
-        state.project,
-        leaderboard_name=leaderboard_name,
-        record_id=record_id,
-        port=port,
-        no_browser=no_browser,
-        edit=edit,
-        include_code=include_code,
+    notebook = init_dashboard(
+        state.project, DEFAULT_NAME if name is None else name, template=template
     )
+    click.echo(f"Created dashboard: {notebook}")
+
+
+@dashboard_command.command("list")
+@click.pass_obj
+def dashboard_list(state: CLIContext) -> None:
+    """List project dashboards."""
+    from .dashboard.launcher import list_dashboards
+
+    dashboards = list_dashboards(state.project)
+    if not dashboards:
+        click.echo("No project dashboards. Use: hiraku dashboard create")
+    for name in sorted(dashboards):
+        click.echo(name)
+
+
+@dashboard_command.command("serve")
+@click.argument("name", required=False)
+@click.option("--host", help="Bind address (default: 127.0.0.1).")
+@click.option("--base-url", help="URL path prefix when serving behind a proxy.")
+@click.option("--leaderboard", "leaderboard_name", help="Initial leaderboard.")
+@click.option("--record", "record_id", help="Initial record.")
+@click.option("--port", type=click.IntRange(1, 65535), help="Server port.")
+@click.option("--no-browser", is_flag=True, help="Do not open a browser window.")
+@click.option("--watch", is_flag=True, help="Reload when the notebook changes.")
+@click.option("--include-code", is_flag=True, help="Include read-only notebook code.")
+@click.pass_obj
+def dashboard_serve(state: CLIContext, name: str | None, **options: Any) -> None:
+    """Serve a dashboard (default: local or bundled dashboard.py)."""
+    from .dashboard.launcher import serve_dashboard
+
+    exit_code = serve_dashboard(state.project, name=name, **options)
+    if exit_code:
+        raise click.exceptions.Exit(exit_code)
+
+
+@dashboard_command.command("edit")
+@click.argument("name", required=False)
+@click.option("--leaderboard", "leaderboard_name", help="Initial leaderboard.")
+@click.option("--record", "record_id", help="Initial record.")
+@click.option("--port", type=click.IntRange(1, 65535), help="Server port.")
+@click.option("--no-browser", is_flag=True, help="Do not open a browser window.")
+@click.pass_obj
+def dashboard_edit(state: CLIContext, name: str | None, **options: Any) -> None:
+    """Edit a dashboard (default: dashboard.py, copied into the project if needed)."""
+    from .dashboard.launcher import serve_dashboard
+
+    exit_code = serve_dashboard(state.project, name=name, edit=True, **options)
     if exit_code:
         raise click.exceptions.Exit(exit_code)
 
