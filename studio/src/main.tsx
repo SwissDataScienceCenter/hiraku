@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MotionConfig } from 'motion/react'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 import ProjectLayout from '@/app/layout/ProjectLayout'
-import { ChatCreateRoute, ChatDetailRoute, ChatsIndexRoute, ComputeRoute, JobsRoute, LeaderboardsRoute, MissingRoute, OverviewRoute, ProjectDirectoryRoute, RecordsRoute, SettingsRoute, WorkflowsRoute } from '@/app/routes'
+import { ChatCreateRoute, ChatDetailRoute, ChatsIndexRoute, JobsRoute, LeaderboardsRoute, MissingRoute, OverviewRoute, ProjectDirectoryRoute, RecordsRoute, SettingsRoute, WorkflowsRoute } from '@/app/routes'
 import './index.css'
 import App from './App.tsx'
 
@@ -28,7 +28,6 @@ const router = createBrowserRouter([{
           { path: 'workflows', element: <WorkflowsRoute />, handle: { page: 'workflows', section: 'workflows' } },
           { path: 'workflows/:workflowId', element: <WorkflowsRoute />, handle: { page: 'workflow', section: 'workflows' } },
           { path: 'leaderboards', element: <LeaderboardsRoute />, handle: { page: 'leaderboards', section: 'leaderboards' } },
-          { path: 'compute', element: <ComputeRoute />, handle: { page: 'compute', section: 'compute' } },
           { path: 'settings', element: <SettingsRoute />, handle: { page: 'settings', section: 'settings' } },
         ] },
         { path: '*', element: <MissingRoute />, handle: { page: 'not-found' } },

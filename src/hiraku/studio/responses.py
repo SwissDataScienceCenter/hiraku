@@ -93,11 +93,9 @@ class RuntimeResponse(BaseModel):
     id: str
     name: str
     online: bool
-    capabilities: list[str]
     agents: dict[str, Literal["installed", "configured", "launchable", "unavailable"]]
     agent_details: dict[str, AgentAvailabilityResponse]
     enabled_agents: dict[str, bool]
-    executors: list[str]
 
 
 class AgentSettingsResponse(BaseModel):
@@ -205,7 +203,6 @@ class TableArtifactResponse(BaseModel):
 class SettingsResponse(BaseModel):
     data_dir: str
     auto_discover_agents: bool
-    ssh_hosts: list[dict[str, Any]]
     wandb_api_key_set: bool
     wandb_api_key_source: str | None = None
 

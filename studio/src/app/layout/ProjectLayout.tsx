@@ -20,7 +20,7 @@ const EMPTY_PROJECTS: Project[] = []
 function routeSection(value: unknown): Section {
   const sections: Record<string, Section> = {
     overview: 'Overview', records: 'Records', chats: 'Chats', jobs: 'Jobs',
-    workflows: 'Workflows', leaderboards: 'Leaderboards', compute: 'Compute',
+    workflows: 'Workflows', leaderboards: 'Leaderboards',
   }
   return typeof value === 'string' ? sections[value] ?? 'Overview' : 'Overview'
 }

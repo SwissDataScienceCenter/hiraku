@@ -1,4 +1,4 @@
-export type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Workflows' | 'Leaderboards' | 'Compute'
+export type Section = 'Overview' | 'Records' | 'Chats' | 'Jobs' | 'Workflows' | 'Leaderboards'
 
 export const projectPath = (id: string) => `/projects/${encodeURIComponent(id)}`
 export const sectionPath = (id: string, section: Section) => section === 'Overview' ? projectPath(id) : `${projectPath(id)}/${section.toLowerCase()}`

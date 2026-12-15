@@ -1,4 +1,4 @@
-import { Activity, Atom, BookOpen, Cpu, Layers3, MessageSquare, Network, TerminalSquare } from 'lucide-react'
+import { Activity, Atom, BookOpen, Layers3, MessageSquare, Network, TerminalSquare } from 'lucide-react'
 import type { Section } from '@/lib/routes'
 
 export const navGroups: { label: string; items: { section: Section; label: string; icon: typeof Atom; disabled?: boolean }[] }[] = [
@@ -8,7 +8,6 @@ export const navGroups: { label: string; items: { section: Section; label: strin
     { section: 'Jobs', label: 'Jobs', icon: TerminalSquare },
     { section: 'Workflows', label: 'Workflows', icon: Network },
     { section: 'Leaderboards', label: 'Leaderboards', icon: Activity },
-    { section: 'Compute', label: 'Compute', icon: Cpu },
     { section: 'Chats', label: 'Chats', icon: MessageSquare },
   ] },
   { label: 'Recent sessions', items: [] },

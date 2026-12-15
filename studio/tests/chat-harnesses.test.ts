@@ -7,7 +7,6 @@ const runtime: LocalRuntime = {
   id: 'local',
   name: 'This computer',
   online: true,
-  capabilities: [],
   agents: { opencode: 'installed', codex: 'launchable', claude: 'unavailable' },
   agent_details: {
     opencode: { name: 'OpenCode', registered: true, status: 'installed', source: 'executable', reason: null },

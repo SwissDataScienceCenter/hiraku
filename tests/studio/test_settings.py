@@ -7,23 +7,16 @@ from hiraku.studio.schemas import StudioSettings
 from hiraku.studio.server import create_app
 
 
-def test_settings_reads_ssh_hosts_and_stores_global_wandb_key(
+def test_settings_stores_global_wandb_key_without_compute_data(
     tmp_path, monkeypatch
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    ssh = tmp_path / ".ssh/config"
-    ssh.parent.mkdir()
-    ssh.write_text(
-        "Host alpha beta\n  HostName example.org\n  User researcher\nHost *\n"
-    )
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
     settings = StudioSettings()
     with TestClient(create_app(engine=engine, settings=settings)) as client:
         response = client.get("/api/v1/settings")
-        hosts = response.json()["ssh_hosts"]
-        assert [host["name"] for host in hosts] == ["alpha", "beta"]
-        assert hosts[0]["options"] == {"HostName": "example.org", "User": "researcher"}
+        assert "ssh_hosts" not in response.json()
         assert (
             client.put("/api/v1/settings", json={"wandb_api_key": "secret"}).status_code
             == 200

@@ -1,6 +1,6 @@
 import { useState, type ReactNode, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Database, KeyRound, Plus, RefreshCw, Search, Server } from 'lucide-react'
+import { Bot, Database, KeyRound, Plus, RefreshCw, Search } from 'lucide-react'
 import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -111,7 +111,7 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
   }
 
   return <div className="settings-page"><PageHeading eyebrow="STUDIO" title="Settings" description="Manage local data and environment settings." />
-    <Tabs defaultValue="agents" className="settings-tabs"><TabsList aria-label="Settings sections"><TabsTrigger value="agents"><Bot size={15} /> Agents</TabsTrigger><TabsTrigger value="data"><Database size={15} /> Data</TabsTrigger><TabsTrigger value="ssh"><Server size={15} /> SSH hosts</TabsTrigger><TabsTrigger value="environment"><KeyRound size={15} /> Environment</TabsTrigger></TabsList>
+    <Tabs defaultValue="agents" className="settings-tabs"><TabsList aria-label="Settings sections"><TabsTrigger value="agents"><Bot size={15} /> Agents</TabsTrigger><TabsTrigger value="data"><Database size={15} /> Data</TabsTrigger><TabsTrigger value="environment"><KeyRound size={15} /> Environment</TabsTrigger></TabsList>
       <TabsContent value="agents"><div className="agent-settings-page">
         <div className="agent-settings-context"><span>Configuring agents for</span><select aria-label="Choose computer" value={runner?.id ?? ''} onChange={(event) => setRunnerId(event.target.value)}>{runnerRows.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><span className={`agent-online-state ${runner?.online ? 'is-online' : ''}`}>{runner?.online ? 'Online' : 'Offline'}</span></div>
         <p className="agent-settings-description">Choose the agents Hiraku Studio can run on this computer and whether they are available in Chats.</p>
@@ -140,7 +140,6 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
         </div>
       </div></TabsContent>
       <TabsContent value="data"><h2>Data directory</h2><Card className="settings-card"><CardHeader><CardTitle>Current location</CardTitle><CardDescription>{settings?.data_dir ?? 'Loading…'}</CardDescription></CardHeader><CardContent><div className="dialog-form"><Label htmlFor="data-dir">New location</Label><Input id="data-dir" value={destination} onChange={(event) => { setDestination(event.target.value); setCheckedDestination('') }} placeholder="/path/to/hiraku-data" /><div className="settings-actions"><Button type="button" variant="outline" disabled={!destination.trim()} onClick={() => void checkDestination()}>Check location</Button>{checkedDestination === destination && <Button type="button" onClick={() => void moveData()}>Move data here</Button>}</div></div></CardContent></Card></TabsContent>
-      <TabsContent value="ssh"><h2>SSH hosts</h2><Card className="settings-card"><CardHeader><CardTitle>Configured hosts</CardTitle><CardDescription>Read from ~/.ssh/config on this computer. Select a host to inspect its options.</CardDescription></CardHeader><CardContent className="ssh-host-list">{settings?.ssh_hosts.length ? settings.ssh_hosts.map(({ name, options }) => <details key={name}><summary>{name}</summary><dl>{Object.entries(options).map(([option, value]) => <div key={option}><dt>{option}</dt><dd>{value}</dd></div>)}</dl></details>) : 'No named hosts found.'}</CardContent></Card></TabsContent>
       <TabsContent value="environment"><h2>Environment</h2><Card className="settings-card"><CardHeader><CardTitle>Weights & Biases</CardTitle><CardDescription>{settings?.wandb_api_key_source === 'environment' ? 'Using WANDB_API_KEY from the Studio process environment.' : settings?.wandb_api_key_source === 'studio' ? 'Using the API key saved in Studio settings (owner-only file permissions).' : settings?.wandb_api_key_source === 'netrc' ? 'Using the password for api.wandb.ai in ~/.netrc.' : 'No key is configured. Add one here, set WANDB_API_KEY in the environment, or add api.wandb.ai to ~/.netrc.'}</CardDescription></CardHeader><CardContent><form className="dialog-form" onSubmit={saveKey}><Label htmlFor="wandb-key">WANDB_API_KEY</Label><Input id="wandb-key" type="password" autoComplete="new-password" value={key} onChange={(event) => setKey(event.target.value)} placeholder="Enter a new key" /><Button disabled={!key.trim()}>Save key</Button></form></CardContent></Card></TabsContent>
     </Tabs>
     {(message || settingsQuery.error) && <p role="status">{message || (settingsQuery.error instanceof Error ? settingsQuery.error.message : 'Could not load Studio settings')}</p>}

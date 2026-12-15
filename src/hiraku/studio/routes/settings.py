@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shlex
 import shutil
 from pathlib import Path
 
@@ -29,35 +28,9 @@ def health() -> HealthResponse:
 @router.get("/api/v1/settings", response_model=SettingsResponse)
 def get_settings(request: Request) -> SettingsResponse:
     preferences = studio_preferences()
-    ssh_config = Path.home() / ".ssh" / "config"
-    hosts: dict[str, dict[str, str]] = {}
-    active_hosts: list[str] = []
-    if ssh_config.is_file():
-        for line in ssh_config.read_text(errors="replace").splitlines():
-            try:
-                parts = shlex.split(line, comments=True)
-            except ValueError:
-                continue
-            if len(parts) < 2:
-                continue
-            if parts[0].lower() == "host":
-                active_hosts = [
-                    host
-                    for host in parts[1:]
-                    if not any(char in host for char in "*?!")
-                ]
-            elif parts[0].lower() in {"match", "include"}:
-                active_hosts = []
-            elif active_hosts:
-                for host in active_hosts:
-                    hosts.setdefault(host, {})[parts[0]] = " ".join(parts[1:])
     return {
         "data_dir": str(studio_data_dir()),
         "auto_discover_agents": preferences.get("auto_discover_agents", True),
-        "ssh_hosts": [
-            {"name": name, "options": options}
-            for name, options in sorted(hosts.items())
-        ],
         "wandb_api_key_set": request.app.state.wandb_api_key_source is not None,
         "wandb_api_key_source": request.app.state.wandb_api_key_source,
     }

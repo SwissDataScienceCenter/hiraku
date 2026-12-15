@@ -3,7 +3,7 @@
 Hiraku Studio is a local web app for working with research projects. It lets you
 browse records, monitor jobs, chat with coding agents, and view workflow runs. The
 project navigation provides Overview, Records, Jobs, Workflows, Leaderboards,
-Compute, and Chats; recent agent sessions remain available in the sidebar.
+Chats; recent agent sessions remain available in the sidebar.
 
 ## Start Studio
 
@@ -46,7 +46,7 @@ requests to Studio on port 8000.
 
 Choose **New project** to open an existing Hiraku project or create one. Use the
 project switcher in the top bar to move between projects. The sidebar links to
-records, jobs, chats, workflows, leaderboards, compute resources, and settings.
+records, jobs, chats, workflows, leaderboards, and settings.
 Studio is read-only for computational jobs; submit them with the Hiraku CLI or
 MCP interface. Records stay in the project's `hiraku/records/` folder. Studio
 keeps chat history on your computer.

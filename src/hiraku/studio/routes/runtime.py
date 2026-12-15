@@ -1,4 +1,4 @@
-"""Local agent and compute capabilities for a Hiraku project."""
+"""Local agent availability and settings for a Hiraku project."""
 
 from __future__ import annotations
 
@@ -23,19 +23,13 @@ def local_runtime(
     project = db.get(ProjectRow, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    from ...compute.runner import _executors
-
     registry = request.app.state.agent_registry
     infos = registry.available()
     agents = {name: info.status.value for name, info in infos.items()}
-    capabilities = _executors() + [
-        f"acp:{name}" for name, status in agents.items() if status != "unavailable"
-    ]
     return {
         "id": "local",
         "name": "This computer",
         "online": True,
-        "capabilities": capabilities,
         "agents": agents,
         "agent_details": {
             name: {
@@ -51,7 +45,6 @@ def local_runtime(
             name: project.agent_settings.get(name, registry.enabled_by_default(name))
             for name in infos
         },
-        "executors": _executors(),
     }
 
 

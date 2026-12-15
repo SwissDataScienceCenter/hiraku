@@ -44,7 +44,7 @@ export default function ApplicationDialogs({ helpOpen, onHelpOpenChange, project
       <DialogContent><DialogHeader><DialogTitle>Studio help</DialogTitle><DialogDescription>Quick tips for working in this research workspace.</DialogDescription></DialogHeader>
         <div className="grid gap-4 text-sm">
           <section><h3 className="font-medium">Agent sessions</h3><p className="text-muted-foreground">Choose New session, select a model, and describe what you want to investigate.</p></section>
-          <section><h3 className="font-medium">Records and runs</h3><p className="text-muted-foreground">Browse project records, then use Jobs or Compute to review command runs and agent sessions.</p></section>
+          <section><h3 className="font-medium">Records and runs</h3><p className="text-muted-foreground">Browse project records and use Jobs to review command runs.</p></section>
           <section><h3 className="font-medium">Quick navigation</h3><p className="text-muted-foreground">Use Jump to… or press ⌘ K to move between workspace sections.</p></section>
           <p className="text-muted-foreground">Chat history stays in the local Studio database. Agent work happens in project worktrees.</p>
         </div>

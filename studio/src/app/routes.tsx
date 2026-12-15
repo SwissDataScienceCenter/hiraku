@@ -15,7 +15,6 @@ const RecordsPage = lazy(() => import('@/features/records/RecordsPage'))
 const JobsPage = lazy(() => import('@/features/jobs/JobsPage'))
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'))
 const LeaderboardsPage = lazy(() => import('@/features/leaderboards/LeaderboardsPage'))
-const ComputePage = lazy(() => import('@/features/compute/ComputePage'))
 const ChatsPage = lazy(() => import('@/pages/ChatsPage'))
 const RecordDetailPage = lazy(() => import('@/pages/RecordDetailPage'))
 const ChatCreatePage = lazy(() => import('@/pages/ChatCreatePage'))
@@ -69,11 +68,6 @@ export function JobsRoute() {
 export function LeaderboardsRoute() {
   const { projectId, project } = useOutletContext<ProjectRouteContext>()
   return project ? <Page><LeaderboardsPage key={projectId} projectId={projectId} /></Page> : <MissingProject />
-}
-
-export function ComputeRoute() {
-  const { project, runtime } = useOutletContext<ProjectRouteContext>()
-  return project ? <Page><ComputePage runners={runtime ? [runtime] : []} /></Page> : <MissingProject />
 }
 
 export function WorkflowsRoute() {
