@@ -226,7 +226,9 @@ def test_mcp_missing_sdk_dependency(tmp_path: Path, monkeypatch, args) -> None:
     Project.create(tmp_path, install_skill=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
-    monkeypatch.delitem(sys.modules, "hiraku.mcp", raising=False)
+    for name in tuple(sys.modules):
+        if name == "hiraku.mcp" or name.startswith("hiraku.mcp."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
 
     result = invoke(*args)
 
@@ -253,7 +255,7 @@ def test_mcp_install_preserves_other_client_settings(
     (tmp_path / ".pi/mcp.json").write_text(
         json.dumps({"mcpServers": {"other": {"command": "other"}}})
     )
-    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex").mkdir(exist_ok=True)
     codex = tmp_path / ".codex/config.toml"
     codex.write_text('model = "local"\n\n[mcp_servers.other]\ncommand = "other"\n')
     monkeypatch.chdir(tmp_path)

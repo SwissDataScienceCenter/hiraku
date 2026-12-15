@@ -1,29 +1,12 @@
 """Pi integration."""
 
-import subprocess
 from pathlib import Path
-from shutil import which
+
+from .common import install_json_mcp
 
 
 def install(
     root: Path, *, skills: bool = True, mcp: bool = True, subagents: bool = True
 ) -> None:
-    if not which("pi"):
-        return
     if mcp:
-        subprocess.run(
-            [
-                "pi",
-                "mcp",
-                "add",
-                "hiraku",
-                "--local",
-                "--",
-                "uv",
-                "run",
-                "hiraku",
-                "mcp",
-                "serve",
-            ],
-            cwd=root,
-        )
+        install_json_mcp(root / ".pi/mcp.json", root)

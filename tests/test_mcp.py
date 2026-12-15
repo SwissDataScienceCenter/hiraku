@@ -97,7 +97,7 @@ def test_studio_session_can_spawn_child_through_mcp(
         requests.append((request, timeout))
         return Response()
 
-    monkeypatch.setattr("hiraku.mcp.urlopen", fake_urlopen)
+    monkeypatch.setattr("hiraku.mcp.tools.urlopen", fake_urlopen)
 
     async def run_inline(func, *args, **kwargs):
         return func(*args)

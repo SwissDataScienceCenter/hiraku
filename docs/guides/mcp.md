@@ -20,10 +20,17 @@ The Codex config is ignored by Git so local MCP tool preferences remain private.
 
 For reference, initialization creates or merges these host configurations:
 
-Claude Code's local scope, registered with `claude mcp add --scope local`:
+Claude Code's project configuration, `.mcp.json`:
 
-```sh
-claude mcp add --scope local hiraku -- uv run hiraku mcp serve
+```json
+{
+  "mcpServers": {
+    "hiraku": {
+      "command": "hiraku",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
 ```
 
 Codex's `.codex/config.toml`:
@@ -35,15 +42,10 @@ args = ["mcp", "serve"]
 default_tools_approval_mode = "approve"
 ```
 
-Pi's local scope:
+Pi's project configuration, `.pi/mcp.json`, uses the same `mcpServers` entry
+as `.mcp.json`.
 
-```sh
-pi mcp add hiraku --local -- uv run hiraku mcp serve
-```
-
-`hiraku update` refreshes Codex's project-local server entry while preserving
-other Codex settings. Claude Code and Pi manage their local registrations
-through their own CLIs.
+`hiraku update` refreshes these entries while preserving other settings.
 
 The host must be able to find the installed `hiraku` command. Claude Code asks
 you to trust a project MCP server before using it. Codex loads project config
