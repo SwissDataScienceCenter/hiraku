@@ -829,12 +829,12 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
         <AuiIf condition={(state) => state.thread.messages.filter((message) => message.role === 'user').length >= 4}>
           <ConversationMapAui className="max-md:hidden" />
         </AuiIf>
-        <div className="mx-auto flex w-full max-w-[800px] flex-1 flex-col px-4 pt-4">
+        <div className="mx-auto flex w-full max-w-200 flex-1 flex-col px-4 pt-4">
           <AuiIf condition={(state) => state.thread.isEmpty}>
             <div className="my-auto flex flex-col px-2 pb-8">
               <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
               <div className="mt-4 flex flex-col">
-                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/[0.03]" prompt={prompt} send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
+                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/3" prompt={prompt} send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
               </div>
             </div>
           </AuiIf>
@@ -865,7 +865,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
           </div>
           <ThreadPrimitive.ScrollToBottom className="sticky bottom-24 ml-auto grid size-8 place-items-center rounded-full border bg-background text-muted-foreground shadow-sm disabled:opacity-0" aria-label="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom>
           <ThreadPrimitive.ViewportFooter className="sticky bottom-0 mt-auto flex flex-col bg-background pb-4 pt-4 md:pb-6">
-            <div className="mx-auto w-full max-w-[800px]">
+            <div className="mx-auto w-full max-w-200">
               <ComposerPrimitive.TriggerPopoverRoot>
               <ComposerPrimitive.Root className="relative flex w-full flex-col">
                 <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
@@ -878,7 +878,7 @@ export function SessionChat({ projectId, session, onRetry }: { projectId: string
                       if (item.id === 'retry') void onRetry?.()
                     }} />
                     <ComposerPrimitive.TriggerPopoverItems>
-                      {(items) => items.map((item, index) => <ComposerPrimitive.TriggerPopoverItem key={item.id} item={item} index={index} className="flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-popover-foreground outline-none data-[highlighted]:bg-accent">
+                      {(items) => items.map((item, index) => <ComposerPrimitive.TriggerPopoverItem key={item.id} item={item} index={index} className="flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-popover-foreground outline-none data-highlighted:bg-accent">
                         <span className="font-medium">{item.label}</span><span className="text-right text-xs text-muted-foreground">{item.description}</span>
                       </ComposerPrimitive.TriggerPopoverItem>)}
                     </ComposerPrimitive.TriggerPopoverItems>
