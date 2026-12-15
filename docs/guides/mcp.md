@@ -20,10 +20,17 @@ The Codex config is ignored by Git so local MCP tool preferences remain private.
 
 For reference, initialization creates or merges these host configurations:
 
-Claude Code's local scope, registered with `claude mcp add --scope local`:
+Claude Code's project configuration, `.mcp.json`:
 
-```sh
-claude mcp add --scope local hiraku -- uv run hiraku mcp serve
+```json
+{
+  "mcpServers": {
+    "hiraku": {
+      "command": "hiraku",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
 ```
 
 Codex's `.codex/config.toml`:
@@ -35,15 +42,10 @@ args = ["mcp", "serve"]
 default_tools_approval_mode = "approve"
 ```
 
-Pi's local scope:
+Pi's project configuration, `.pi/mcp.json`, uses the same `mcpServers` entry
+as `.mcp.json`.
 
-```sh
-pi mcp add hiraku --local -- uv run hiraku mcp serve
-```
-
-`hiraku update` refreshes Codex's project-local server entry while preserving
-other Codex settings. Claude Code and Pi manage their local registrations
-through their own CLIs.
+`hiraku update` refreshes these entries while preserving other settings.
 
 The host must be able to find the installed `hiraku` command. Claude Code asks
 you to trust a project MCP server before using it. Codex loads project config
@@ -86,14 +88,12 @@ resources are loaded on each request, including after changes made outside MCP.
 | URI | Content |
 | --- | --- |
 | `hiraku://records/{record_id}` | Record fields and Markdown as JSON. |
-| `hiraku://workflows/{workflow_id}` | Prompt document of a workflow. |
-| `hiraku://workflows/{workflow_id}/graph` | LangGraph topology as Mermaid text. |
 
 Percent-encode record IDs when constructing resource URIs, including slashes:
 the ID `literature/review` becomes `hiraku://records/literature%2Freview`.
 
-## Run a workflow
+## Workflows
 
-Discover workflows with `workflow_list`. Use `workflow_start` to start a session, `workflow_status` to inspect it, and `workflow_resume` with the checkpoint ID and response to continue after an interrupt. When an interrupt requests approval, `workflow_approval` can collect an approve, revise, or stop decision. Leave the session paused if the client cancels the request.
-
-See [Workflows](workflows.md) for graph authoring and checkpoint behavior.
+MCP provides scientific tools to agents, including agents used by a LangGraph
+workflow. Create and run the outer workflow in Studio or Python. See the
+[workflow guide](workflows.md) for details.

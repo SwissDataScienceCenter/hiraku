@@ -15,12 +15,6 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def unavailable_clients(monkeypatch: pytest.MonkeyPatch) -> None:
-    for client in ("claude", "pi", "codex"):
-        monkeypatch.setattr(f"hiraku.integrations.{client}.which", lambda _: None)
-
-
-@pytest.fixture(autouse=True)
 def disable_git_commit_signing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Disable commit signing in Git subprocesses started by tests."""
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")

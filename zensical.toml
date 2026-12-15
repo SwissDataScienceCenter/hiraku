@@ -38,6 +38,7 @@ nav = [
       { "User Interfaces" = [
         { "MCP server" = "guides/mcp.md" },
         { "Dashboard" = "guides/dashboard.md" },
+        { "Studio" = "guides/studio.md" },
       ] },
   ] },
   { "Examples" = [

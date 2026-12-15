@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-from importlib.resources import as_file, files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -97,6 +95,9 @@ class Project(BaseModel):
         """
         marker = Path(path).expanduser().resolve()
         data = load_yaml_mapping(marker)
+        if data.get("storage") == "studio":
+            for key in ("storage", "studio_api_url", "studio_project_id"):
+                data.pop(key, None)
         try:
             project = cls(marker.parent, **data)
         except (TypeError, ValueError) as exc:
@@ -152,7 +153,7 @@ class Project(BaseModel):
 
     @property
     def vault(self) -> Vault:
-        """Return this project's filesystem-backed record collection."""
+        """Return the filesystem-backed record collection."""
         from .record import Vault
 
         return Vault(root=self.records_dir)
@@ -164,7 +165,7 @@ class Project(BaseModel):
 
     @property
     def workflows_dir(self) -> Path:
-        """Return the directory containing installed workflows."""
+        """Return the directory for project workflow definitions."""
         return self.hiraku_dir / "workflows"
 
     @property
@@ -184,9 +185,10 @@ class Project(BaseModel):
 
     def to_dict(self) -> dict[str, Any]:
         """Return the persisted project settings."""
-        return {
+        data = {
             "hiraku_dir": self.hiraku_dir_name,
         }
+        return data
 
     def save(self) -> None:
         """Atomically save the project's settings to its root-level ``hiraku.yml``.
@@ -234,9 +236,6 @@ class Project(BaseModel):
         project.workflows_dir.mkdir(parents=True, exist_ok=True)
         project.leaderboards_dir.mkdir(parents=True, exist_ok=True)
         project.state_dir.mkdir(parents=True, exist_ok=True)
-
-        with as_file(files("hiraku.resources") / "workflows") as source:
-            shutil.copytree(source, project.workflows_dir, dirs_exist_ok=True)
 
         ignore_path = root / ".gitignore"
         content = ignore_path.read_text() if ignore_path.exists() else ""

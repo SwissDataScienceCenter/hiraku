@@ -1,20 +1,18 @@
 # Agentic workflows
 
-Start with a coding-agent conversation to explore a research question and
-direct each next step. For repeatable procedures, use a LangGraph workflow to
-define the steps, review points, and state to resume later.
+Use a coding agent to explore a research question and guide the next step. For
+repeatable procedures, define a LangGraph workflow in Studio or Python.
 
 Use the project from [First experiment](first_experiment.md). It already has a
 `binary-classification` task, a threshold baseline, and a `local` leaderboard.
 
 ## Connect your coding agent
 
-`hiraku init` installs the Hiraku skill and configures the MCP server
-for Claude Code, Codex, and Pi. The skill tells the agent how to work with
-Hiraku. The MCP server gives it tools to read records, query runs, and advance
-workflows.
+`hiraku init` installs the Hiraku skill and configures the MCP server for
+Claude Code, Codex, and Pi. MCP gives the agent tools to read and create
+records, submit jobs, and query runs.
 
-Open the agent in that directory and follow its prompts to trust the project or 
+Open the agent in that directory and follow its prompts to trust the project or
 enable the server. Ask the agent:
 
 > Use Hiraku's MCP tools to list the project records.
@@ -24,7 +22,7 @@ missing, see [Connect a coding agent](../guides/mcp.md) for client configuration
 and PATH setup.
 
 ## User-driven development
-   
+
 Set the research question and direct the agent from your coding harness. Ask it
 to inspect the project and propose a next step before it edits anything:
 
@@ -41,37 +39,15 @@ experiment:
 > for that record. Once the job finishes, compare the tracked result with the
 > seed 0 baseline and summarize what you observed.
 
-The agent can use Hiraku's record, job, and run tools directly. Your conversation
-sets the pace and provides the review points without starting a workflow session.
+The agent can use Hiraku's record, job, and run tools directly. Your
+conversation sets the pace and provides review points.
 
-## Start an agent workflow
+## Run a scientific workflow
 
-To try the same research question with defined steps, start from the original
-baseline project. `hiraku init` installs the `collaborative` workflow. Ask the
-agent to list available workflows and look for `collaborative`. Use a client
-that supports MCP elicitation for its structured approval prompts.
+To define repeatable steps, use **Studio → Workflows** and create a YAML
+workflow, or write a native Python LangGraph graph. The workflow guide includes
+an example that drafts a hypothesis, runs two reviews in parallel, and refines
+the result. Agents in the graph use the same Hiraku MCP tools for scientific
+records, jobs, and runs as agents in an ordinary Studio chat.
 
-Give the agent a question it can answer by evaluating one change:
-
-> Use Hiraku MCP to start the `collaborative` workflow with the arguments below.
-> Read the task and its baseline runs. Propose testing whether raising the
-> classification threshold from 0.5 to 0.6 preserves validation accuracy.
-> Present the proposal before editing code and use the workflow's approval
-> prompts as we go.
-> 
-> ```json
-> {
->   "task": "binary-classification",
->   "leaderboard": "local",
->   "command": ["uv", "run", "python", "evaluate.py", "--seed", "0"],
->   "rounds": 1
-> }
-> ```
-
-The workflow follows a four predefined steps:
-```
-Draft -> Implement -> Launch -> Analyze
-```
-Explore the files in `hiraku/workflows/collaborative/` to see how the workflow is defined. 
-See [Workflows](../guides/workflows.md) for an in-depth guide.
-
+See [Workflows](../guides/workflows.md) for instructions.

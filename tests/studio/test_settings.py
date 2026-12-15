@@ -1,0 +1,42 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from hiraku.studio.schemas import StudioSettings
+from hiraku.studio.server import create_app
+
+
+def test_settings_stores_global_wandb_key_without_compute_data(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    settings = StudioSettings()
+    with TestClient(create_app(engine=engine, settings=settings)) as client:
+        response = client.get("/api/v1/settings")
+        assert "ssh_hosts" not in response.json()
+        assert (
+            client.put("/api/v1/settings", json={"wandb_api_key": "secret"}).status_code
+            == 200
+        )
+        assert client.get("/api/v1/settings").json()["wandb_api_key_set"] is True
+    assert (tmp_path / ".config/hiraku/studio.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_settings_checks_and_moves_data_directory(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    current = tmp_path / ".local/share/hiraku"
+    current.mkdir(parents=True)
+    (current / "marker").write_text("kept")
+    engine = create_engine(f"sqlite:///{tmp_path / 'db.sqlite'}")
+    settings = StudioSettings()
+    with TestClient(create_app(engine=engine, settings=settings)) as client:
+        endpoint = "/api/v1/settings"
+        check = client.put(endpoint, json={"check_data_dir": str(tmp_path / "new")})
+        assert check.status_code == 200
+        result = client.put(endpoint, json={"data_dir": str(tmp_path / "new")})
+        assert result.status_code == 200
+        assert (tmp_path / "new/marker").read_text() == "kept"
+        assert not current.exists()

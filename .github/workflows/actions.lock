@@ -24,6 +24,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/attest-action@v0.0.7'
         - 'astral-sh/setup-uv@v6.8.0'
+        - 'oven-sh/setup-bun@v2.2.0'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -84,3 +85,8 @@ dependencies:
         commit: 'sha1-d0cc045d04ccac9d8b7881df0226f9e82c39688e'
         owner_id: 115962839
         repo_id: 846733598
+    'oven-sh/setup-bun@v2.2.0':
+        ref: 'v2.2.0'
+        commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
+        owner_id: 108928776
+        repo_id: 512644635

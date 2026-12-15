@@ -1,7 +1,6 @@
 """Codex integration."""
 
 from pathlib import Path
-from shutil import which
 
 import tomlkit
 import tomlkit.items
@@ -16,8 +15,6 @@ from .common import install_resources, mcp_server
 def install(
     root: Path, *, skills: bool = True, mcp: bool = True, subagents: bool = True
 ) -> None:
-    if not which("codex"):
-        return
     if skills:
         install_resources("skills", root / ".agents/skills")
     if subagents:
@@ -40,10 +37,9 @@ def install_mcp(path: Path) -> None:
         )
         servers = config.get("mcp_servers")
         if isinstance(servers, tomlkit.items.InlineTable):
-            table = tomlkit.table()
-            for key, value in servers.items():
-                table.add(key, value)
-            config["mcp_servers"] = table
+            raise ValueError(
+                "[mcp_servers.hiraku] table requires mcp_servers to be a table"
+            )
         servers = config.setdefault("mcp_servers", tomlkit.table())
         if not isinstance(servers, dict):
             raise ValueError("mcp_servers must be a table")
