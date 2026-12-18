@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
@@ -6,14 +6,13 @@ import { ScrollArea as ScrollAreaPrimitive } from 'radix-ui'
 import {
   ActionBarMorePrimitive, AuiConfig, AuiIf, AssistantRuntimeProvider, ComposerPrimitive,
   ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState,
-  SuggestionPrimitive, Suggestions,
-  useMessageTiming,
   CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
   WebSpeechDictationAdapter,
   unstable_useComposerInputHistory,
   type ThreadMessageLike,
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
+import { useAgUiRuntime } from '@assistant-ui/react-ag-ui'
 import {
   Activity, ArrowDown, CircleStop, Copy, FileText, Mic, MoreHorizontal, Paperclip, Send, SlidersHorizontal, X,
 } from 'lucide-react'
@@ -22,17 +21,15 @@ import { Button } from '@/components/ui/button'
 import { ScrollBar } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
-import { useAcpConfigOptions, useAcpRuntime, useAcpRuntimeExtras, useAcpUsage } from '@hafbit/react-acp'
 import { projectKeys } from '@/features/projects/queries'
-import { useProjectsQuery } from '@/features/projects/queries'
 import { isElicitationRequest } from './event-projection'
-import { HirakuAcpAdapter } from './hiraku-acp-adapter'
 import { AcpToolCall } from './AcpToolCall'
 import { activityLabel, chatGroupBy, isActivityRunning } from './activity-groups'
 import { AcpPermissionQueue } from './AcpPermissionQueue'
 import { isModeConfigOption, readSessionConfigOptions } from './config-options'
 import type { SessionConfigOption, SessionEvent, SessionEventPayload } from './types'
-import { chatSuggestions } from '@/lib/chat-suggestions'
+import { subscribeSessionEvents } from './events'
+import { DurableHttpAgent, durableSessionHistory } from './durable-agent'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
 import { cn } from '@/lib/utils'
@@ -59,13 +56,7 @@ import type { Session } from '@/types/studio'
 import '@/App.css'
 import 'katex/dist/katex.min.css'
 
-const chatAuiConfig = AuiConfig({
-  suggestions: Suggestions(chatSuggestions.map(({ label, prompt }) => ({
-    title: label,
-    label,
-    prompt,
-  }))),
-})
+const chatAuiConfig = AuiConfig({})
 
 function configChoices(option: SessionConfigOption) {
   return option.options.flatMap((choice) => 'group' in choice ? choice.options : [choice])
@@ -78,11 +69,6 @@ class NativeSessionIdentity {
   id: string | null | undefined
   constructor(id: string | null | undefined) { this.id = id }
   update(id: string) { this.id = id }
-}
-class ChatTimingTracker {
-  promptStarts = new Map<string, number>()
-  assistantMessageIds = new Map<string, string>()
-  firstTextTimes = new Map<string, number>()
 }
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 class PdfAttachmentAdapter implements AttachmentAdapter {
@@ -133,22 +119,20 @@ function planText(payload: SessionEventPayload) {
 }
 
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
-type ChatMessageTiming = { streamStartTime: number; firstTokenTime?: number; totalStreamTime?: number; totalChunks: number; toolCallCount: number }
 
 function RuntimeAgentControls({
   session,
+  options,
   pending,
   onPendingChange,
   onError,
 }: {
   session: Session
+  options: SessionConfigOption[]
   pending: boolean
   onPendingChange: (pending: boolean) => void
   onError: (message: string) => void
 }) {
-  const nativeOptions = useAcpConfigOptions()
-  const { setConfigOption } = useAcpRuntimeExtras()
-  const options = readSessionConfigOptions({ options: nativeOptions }) ?? []
   const modelOption = options.find((option) => option.type !== 'boolean' && (option.category === 'model' || (/model/i.test(option.id) && !/effort|reasoning|thought/i.test(option.id))))
   const effortOption = options.find((option) => option.type !== 'boolean' && (option.category === 'thought_level' || /effort|reasoning|thought/i.test(option.id)))
   const modeOption = options.find((option) => option.type !== 'boolean' && isModeConfigOption(option))
@@ -161,7 +145,10 @@ function RuntimeAgentControls({
   const change = async (configId: string, value: string) => {
     onPendingChange(true)
     try {
-      await setConfigOption(configId, value)
+      await api(`/api/v1/projects/${encodeURIComponent(session.project_id)}/sessions/${encodeURIComponent(session.id)}/config-option`, {
+        method: 'POST',
+        body: JSON.stringify({ config_id: configId, value }),
+      })
     } catch (problem) {
       onError(problem instanceof Error ? problem.message : 'Could not update agent settings')
     } finally {
@@ -206,10 +193,12 @@ function RuntimeAgentControls({
   </>
 }
 
-function RuntimeContextUsage() {
-  const usage = useAcpUsage()
-  const context = usage && Number.isFinite(usage.used) && Number.isFinite(usage.size) && usage.used >= 0 && usage.size > 0
-    ? { used: Math.round(usage.used / 1000), total: Math.round(usage.size / 1000) }
+function RuntimeContextUsage({ usage }: { usage?: { used?: number; size?: number } }) {
+  const used = usage?.used
+  const size = usage?.size
+  const context = used !== undefined && size !== undefined
+    && Number.isFinite(used) && Number.isFinite(size) && used >= 0 && size > 0
+    ? { used: Math.round(used / 1000), total: Math.round(size / 1000) }
     : undefined
   return <ComposerContext usage={context} />
 }
@@ -237,11 +226,12 @@ function ChatToolGroup({ group, children, isRunning, chain = false }: { group: M
     <ToolGroupContent>{children}</ToolGroupContent>
   </ToolGroupRoot>
 }
-const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunning, timing }: { message: ChatMessage; onRetry?: () => Promise<void>; isRunning: boolean; timing?: ChatMessageTiming }) {
+const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunning }: { message: ChatMessage; onRetry?: () => Promise<void>; isRunning: boolean }) {
   const previousCreatedAt = useAuiState((state) =>
     state.message.index > 0 ? state.thread.messages[state.message.index - 1]?.createdAt : undefined,
   )
-  const day = dateFormat.format(message.createdAt)
+  const createdAt = message.createdAt ?? new Date()
+  const day = dateFormat.format(createdAt)
   const newDay = !previousCreatedAt || dateFormat.format(previousCreatedAt) !== day
   const running = message.role === 'assistant' && isActivityRunning(isRunning, message.status?.type)
   const failed = message.role === 'assistant' && message.status?.type === 'incomplete' && message.status.reason === 'error'
@@ -379,13 +369,10 @@ function ElicitationCard({ event, base, onError, response }: {
 }
 
 export function SessionChat(props: { projectId: string; session: Session; chatId?: string; onRetry?: () => Promise<void> }) {
-  const projects = useProjectsQuery()
-  const projectPath = projects.data?.find((project) => project.id === props.projectId)?.path
-  if (!projectPath) return <p className="p-6 text-sm text-muted-foreground">{projects.isLoading ? 'Loading project…' : 'Could not load the project workspace.'}</p>
-  return <SessionChatBody key={`${props.projectId}:${props.session.id}:${props.session.agent}:${props.session.worktree_path ?? projectPath}`} {...props} projectPath={projectPath} />
+  return <SessionChatBody key={`${props.projectId}:${props.session.id}:${props.session.agent}`} {...props} />
 }
 
-function SessionChatBody({ projectId, session, projectPath, onRetry }: { projectId: string; session: Session; projectPath: string; chatId?: string; onRetry?: () => Promise<void> }) {
+function SessionChatBody({ projectId, session, onRetry }: { projectId: string; session: Session; chatId?: string; onRetry?: () => Promise<void> }) {
   const nativeInspectorTarget = useContext(SessionInspectorContext)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -408,58 +395,20 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     attachments: attachmentAdapter,
     dictation: dictationAdapter,
   }), [attachmentAdapter, dictationAdapter])
-  const [pendingPromptIds, setPendingPromptIds] = useState<string[]>([])
-  const [messageTimings, setMessageTimings] = useState<Record<string, ChatMessageTiming>>({})
-  const [timingTracker] = useState(() => new ChatTimingTracker())
-  const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
+  const base = `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(session.id)}`
+  const [seenEvents] = useState(() => new Set<number>())
 
-  const receiveEvent = useCallback((event: SessionEvent, replay = false) => {
-    // The adapter deduplicates durable event IDs and delivers replay before live SSE.
-    const timestamp = event.created_at ? Date.parse(event.created_at) : NaN
-    const clientId = event.payload.client_id
-    if (clientId && Number.isFinite(timestamp) && event.kind === 'prompt') {
-      timingTracker.promptStarts.set(clientId, timestamp)
-    } else if (clientId && Number.isFinite(timestamp) && event.kind === 'agent_message_chunk' && typeof event.payload.messageId === 'string') {
-      const messageId = event.payload.messageId
-      timingTracker.assistantMessageIds.set(clientId, messageId)
-      if (!timingTracker.firstTextTimes.has(clientId)) {
-        timingTracker.firstTextTimes.set(clientId, timestamp)
-        const start = timingTracker.promptStarts.get(clientId)
-        if (start !== undefined) setMessageTimings((current) => ({
-          ...current,
-          [messageId]: { streamStartTime: start, firstTokenTime: Math.max(0, timestamp - start), totalChunks: 1, toolCallCount: 0 },
-        }))
-      }
-    } else if (clientId && Number.isFinite(timestamp) && ['prompt_complete', 'error'].includes(event.kind)) {
-      const messageId = timingTracker.assistantMessageIds.get(clientId)
-      const start = timingTracker.promptStarts.get(clientId)
-      if (messageId && start !== undefined) {
-        const firstText = timingTracker.firstTextTimes.get(clientId)
-        setMessageTimings((current) => ({
-          ...current,
-          [messageId]: {
-            ...current[messageId],
-            streamStartTime: start,
-            ...(firstText !== undefined ? { firstTokenTime: Math.max(0, firstText - start) } : {}),
-            totalStreamTime: Math.max(0, timestamp - start),
-            totalChunks: current[messageId]?.totalChunks ?? 0,
-            toolCallCount: current[messageId]?.toolCallCount ?? 0,
-          },
-        }))
-      }
-      timingTracker.promptStarts.delete(clientId)
-      timingTracker.assistantMessageIds.delete(clientId)
-      timingTracker.firstTextTimes.delete(clientId)
-    }
+  const receiveEvent = useCallback((event: SessionEvent) => {
+    if (!Number.isSafeInteger(event.id) || seenEvents.has(event.id)) return
+    seenEvents.add(event.id)
     const nativeId = event.payload.acp_session_id
-    if (['permission_request', 'permission_response', 'elicitation_request', 'elicitation_response', 'subagent_update'].includes(event.kind)
+    if (['permission_request', 'permission_response', 'elicitation_request', 'elicitation_response', 'subagent_update', 'session_config_options', 'usage_update'].includes(event.kind)
       || (typeof nativeId === 'string' && nativeId !== nativeSessionIdentity.id)) {
       setEvents((current) => [...current, event])
     }
     if (event.kind === 'prompt' && event.payload.client_id) {
-      setPendingPromptIds((current) => current.includes(event.payload.client_id!) ? current : [...current, event.payload.client_id!])
       setIsRunning(true)
-      if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
+      void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
     if (event.kind === 'session_config_options') {
       if (event.payload.acp_session_id) {
@@ -482,35 +431,50 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
       setError(typeof event.payload.message === 'string' ? event.payload.message : 'The agent could not complete this response')
     }
     if (['prompt_complete', 'error'].includes(event.kind) && event.payload.client_id) {
-      setPendingPromptIds((current) => current.filter((id) => id !== event.payload.client_id))
       setIsRunning(false)
-      if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
+      void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
-  }, [nativeSessionIdentity, projectId, queryClient, timingTracker])
+  }, [nativeSessionIdentity, projectId, queryClient, seenEvents])
 
-  const onCancel = useCallback(async () => {
-    const clientId = pendingPromptIds.at(-1)
-    if (!clientId) return
-    try { await api(`${base}/prompt/cancel`, { method: 'POST', body: JSON.stringify({ client_id: clientId }) }) }
-    catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not stop generation') }
-  }, [base, pendingPromptIds])
-
-  const [adapter] = useState(() => new HirakuAcpAdapter({
-    projectId,
-    agent: session.agent,
-    workspace: session.worktree_path ?? projectPath,
-    session,
-    onEvent: receiveEvent,
-    onRunState: setIsRunning,
-    onError: (problem) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
-  }))
-  const runtime = useAcpRuntime({
-    connection: { type: 'adapter', adapter },
-    workspace: { cwd: session.worktree_path ?? projectPath },
+  const agent = useMemo(() => new DurableHttpAgent({
     threadId: session.id,
-    adapters: runtimeAdapters,
-    onError: (problem: unknown) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
+    baseUrl: base,
+  }), [base, session.id])
+  const history = useMemo(() => durableSessionHistory(agent), [agent])
+  const cancelCurrentRun = useCallback(async () => {
+    agent.abortRun()
+  }, [agent])
+  const runtime = useAgUiRuntime({
+    agent,
+    showThinking: true,
+    adapters: { ...runtimeAdapters, history },
+    unstable_enableMessageQueue: true,
+    onError: (problem: unknown) => setError(problem instanceof Error ? problem.message : 'AG-UI session error'),
   })
+
+  useEffect(() => subscribeSessionEvents(projectId, session.id, receiveEvent, session.event_cursor ?? 0), [projectId, receiveEvent, session.event_cursor, session.id])
+  useEffect(() => {
+    const subscription = agent.subscribe({
+      onCustomEvent({ event }) {
+        if (event.name === 'hiraku.session_event') receiveEvent(event.value as SessionEvent)
+      },
+    })
+    return () => subscription.unsubscribe()
+  }, [agent, receiveEvent])
+  const configOptions = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      if (events[index].kind === 'session_config_options') {
+        return readSessionConfigOptions(events[index].payload) ?? []
+      }
+    }
+    return []
+  }, [events])
+  const usage = useMemo(() => {
+    for (let index = events.length - 1; index >= 0; index--) {
+      if (events[index].kind === 'usage_update') return events[index].payload
+    }
+    return undefined
+  }, [events])
   const elicitationRequests = events.filter(isElicitationRequest)
   const nativeSubagents = useMemo(() => {
     const sessions = new Map<string, NativeSubagent>()
@@ -639,29 +603,13 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
           <ConversationMapAui className="max-md:hidden" />
         </AuiIf>
         <div className="mx-auto flex w-full max-w-200 flex-1 flex-col px-4 pt-4">
-          <AuiIf condition={(state) => state.thread.isEmpty}>
-            <div className="my-auto flex flex-col px-2 pb-8">
-              <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
-              <div className="mt-4 flex flex-col">
-                <ThreadPrimitive.Suggestions>
-                  {({ suggestion }) => <SuggestionPrimitive.Trigger key={suggestion.prompt} send={false} asChild>
-                    <button type="button" className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/3 hover:text-foreground">
-                      <span className="font-mono text-[10px] text-primary/70">&gt;</span>
-                      <SuggestionPrimitive.Title />
-                    </button>
-                  </SuggestionPrimitive.Trigger>}
-                </ThreadPrimitive.Suggestions>
-              </div>
-            </div>
-          </AuiIf>
           <div className="mb-14 flex flex-col gap-y-4 empty:hidden">
             <ThreadPrimitive.Messages>
               {({ message }) => {
-                const acp = (message.metadata?.custom as { acp?: { protocolMessageId?: string } } | undefined)?.acp
-                return <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} isRunning={isRunning} timing={acp?.protocolMessageId ? messageTimings[acp.protocolMessageId] : undefined} />
+                return <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} isRunning={isRunning} />
               }}
             </ThreadPrimitive.Messages>
-            <AcpPermissionQueue events={events} onError={setError} />
+            <AcpPermissionQueue events={events} base={base} onError={setError} />
             {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}
           </div>
           <ThreadPrimitive.ScrollToBottom className="sticky bottom-24 ml-auto grid size-8 place-items-center rounded-full border bg-background text-muted-foreground shadow-sm disabled:opacity-0" aria-label="Scroll to latest message"><ArrowDown size={15} /></ThreadPrimitive.ScrollToBottom>
@@ -674,7 +622,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
                   <ChatComposerInput configPending={configPending} />
                   <ComposerPrimitive.TriggerPopover char="/" adapter={slashAdapter} className="absolute bottom-full left-2 z-50 mb-2 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-lg">
                     <ComposerPrimitive.TriggerPopover.Action removeOnExecute onExecute={(item) => {
-                      if (item.id === 'stop') void onCancel()
+                      if (item.id === 'stop') void cancelCurrentRun()
                       if (item.id === 'new') navigate(`/projects/${encodeURIComponent(projectId)}/chats/new`)
                       if (item.id === 'retry') void onRetry?.()
                     }} />
@@ -685,10 +633,10 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
                     </ComposerPrimitive.TriggerPopoverItems>
                   </ComposerPrimitive.TriggerPopover>
                   <div className="hiraku-composer-toolbar flex flex-wrap items-center justify-between gap-2 px-1">
-                    <div className="flex flex-wrap items-center gap-2"><RuntimeAgentControls session={session} pending={configPending} onPendingChange={setConfigPending} onError={setError} /></div>
+                    <div className="flex flex-wrap items-center gap-2"><RuntimeAgentControls session={session} options={configOptions} pending={configPending} onPendingChange={setConfigPending} onError={setError} /></div>
                     <div className="flex items-center gap-1.5">
                       <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>
-                      <RuntimeContextUsage />
+                      <RuntimeContextUsage usage={usage} />
                       <AuiIf condition={(state) => state.composer.dictation == null}>
                         <ComposerPrimitive.Dictate className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40" aria-label="Start voice dictation" title="Start voice dictation"><Mic size={15} /></ComposerPrimitive.Dictate>
                       </AuiIf>

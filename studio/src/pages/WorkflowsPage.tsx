@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import WorkflowEditor from './WorkflowEditor'
 import type { WorkflowExecution, WorkflowTask } from '@/types/studio'
 import { useWorkflowDefinitionsQuery, useWorkflowsQuery, workflowKeys } from '@/features/workflows/queries'
+import { subscribeProjectEvents, type ProjectEvent } from '@/features/projects/events'
 
 type WorkflowDetail = WorkflowExecution & {
   graph: { nodes: { id: string; name: string; metadata: Record<string, unknown> }[]; edges: { source: string; target: string; conditional: boolean; label: unknown }[] }
@@ -19,7 +20,7 @@ type WorkflowDetail = WorkflowExecution & {
   tasks: WorkflowTask[]
   event_cursor: number
 }
-type ActivityEvent = { id: number; kind: string; payload: Record<string, unknown>; created_at?: string }
+type ActivityEvent = ProjectEvent
 
 function useWorkflowEvents(
   projectId: string,
@@ -31,17 +32,9 @@ function useWorkflowEvents(
   useEffect(() => { callback.current = onEvent }, [onEvent])
   useEffect(() => {
     if (after == null) return
-    const source = new EventSource(
-      `/api/v1/projects/${projectId}/events/stream?after=${after}`,
-      { withCredentials: true },
-    )
-    source.onmessage = (message) => {
-      const id = Number(message.lastEventId)
-      if (!id) return
-      const event = { id, ...JSON.parse(message.data) } as ActivityEvent
+    return subscribeProjectEvents(projectId, after, (event) => {
       if (event.payload.workflow_id === workflowId) callback.current(event)
-    }
-    return () => source.close()
+    })
   }, [after, projectId, workflowId])
 }
 
@@ -92,17 +85,11 @@ export default function WorkflowsPage({ projectId, workflowId, onOpenSession }: 
   }, [projectId, queryClient])
   useEffect(() => {
     if (eventCursor == null || workflowId) return
-    const source = new EventSource(
-      `/api/v1/projects/${projectId}/events/stream?after=${eventCursor}`,
-      { withCredentials: true },
-    )
-    source.onmessage = (message) => {
-      const event = JSON.parse(message.data) as ActivityEvent
+    return subscribeProjectEvents(projectId, eventCursor, (event) => {
       if (event.kind === 'workflow.started' || event.kind === 'workflow.task.associated' || event.kind === 'workflow.completed' || event.kind === 'workflow.failed' || event.kind === 'workflow.interrupted') {
         void queryClient.invalidateQueries({ queryKey: workflowKeys.executions(projectId) })
       }
-    }
-    return () => source.close()
+    })
   }, [eventCursor, projectId, queryClient, workflowId])
   useElapsedRefresh(!workflowId && executions.some((execution) => execution.status === 'running'))
   if (workflowId) return <WorkflowDetailPage projectId={projectId} workflowId={workflowId} onOpenSession={onOpenSession} onBack={() => navigate(`/projects/${projectId}/workflows`)} />

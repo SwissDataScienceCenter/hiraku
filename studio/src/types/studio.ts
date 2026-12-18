@@ -8,6 +8,7 @@ export type LocalRuntime = { id: string; name: string; online: boolean; agents: 
 export type Session = {
   id: string; project_id: string; agent: string; title: string; objective: string; status: string; created_at: string; updated_at: string
   waiting_for_input?: boolean; is_generating?: boolean
+  event_cursor?: number; active_prompt_ids?: string[]
   native_session_id?: string | null
   worktree_path?: string | null; parent_session_id?: string | null
 }

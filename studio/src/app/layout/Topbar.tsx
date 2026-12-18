@@ -17,7 +17,7 @@ function ThemeToggle({ theme, setTheme }: { theme: ThemeChoice; setTheme: (choic
   </button>
 }
 
-export default function Topbar({ project, projects, projectId, breadcrumb, apiStatus, apiLoading, theme, setTheme, onProjectSelect, onHome, onOpenCommand, onOpenHelp, onOpenProjectDialog, onOpenMobileNav, onCreateChat }: {
+export default function Topbar({ project, projects, projectId, breadcrumb, apiStatus, apiLoading, theme, setTheme, onProjectSelect, onHome, onOpenCommand, onOpenHelp, onOpenProjectDialog, onOpenMobileNav }: {
   project?: Project
   projects: Project[]
   projectId: string
@@ -32,7 +32,6 @@ export default function Topbar({ project, projects, projectId, breadcrumb, apiSt
   onOpenHelp: () => void
   onOpenProjectDialog: () => void
   onOpenMobileNav: () => void
-  onCreateChat: () => void
 }) {
   return <header className="topbar">
     <div className="breadcrumbs"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={onOpenMobileNav}><Menu size={18} /></button><Brand onClick={onHome} /><span className="header-divider" aria-hidden="true" /><DropdownMenu>

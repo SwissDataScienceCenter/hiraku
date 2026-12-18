@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..persistence.database import AgentSession, JobRow, Message
 from ..record import Record, Vault
@@ -53,6 +53,8 @@ class SessionResponse(BaseModel):
     ]
     waiting_for_input: bool = False
     is_generating: bool = False
+    event_cursor: int = 0
+    active_prompt_ids: list[str] = Field(default_factory=list)
     native_session_id: str | None = None
     worktree_path: str | None = None
     parent_session_id: str | None = None
@@ -244,7 +246,12 @@ def job_response(row: JobRow) -> dict[str, Any]:
 
 
 def session_response(
-    row: AgentSession, *, waiting_for_input: bool = False, is_generating: bool = False
+    row: AgentSession,
+    *,
+    waiting_for_input: bool = False,
+    is_generating: bool = False,
+    event_cursor: int = 0,
+    active_prompt_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -255,6 +262,8 @@ def session_response(
         "status": row.status,
         "waiting_for_input": waiting_for_input,
         "is_generating": is_generating,
+        "event_cursor": event_cursor,
+        "active_prompt_ids": active_prompt_ids or [],
         "native_session_id": row.native_session_id,
         "worktree_path": row.worktree_path,
         "parent_session_id": row.parent_session_id,

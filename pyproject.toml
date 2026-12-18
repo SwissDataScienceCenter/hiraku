@@ -32,6 +32,7 @@ dependencies = [
     "psutil>=7",
     "agent-client-protocol>=1.0",
     "sqlalchemy>=2.0",
+    "ag-ui-protocol>=1.0.0",
 ]
 
 [project.scripts]

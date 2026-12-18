@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import contextlib
 import csv
 import difflib
@@ -9,15 +11,24 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from ag_ui.core import (
+    RunAgentInput,
+    RunStartedEvent,
+)
+from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
+
+from hiraku.studio.ag_ui import project_events
 
 from ...persistence.database import (
     AgentSession,
@@ -36,7 +47,6 @@ from ..responses import (
     OperationResponse,
     SessionArtifactResponse,
     SessionDiffResponse,
-    SessionEventResponse,
     SessionResponse,
     SessionTreeEntryResponse,
     TableArtifactResponse,
@@ -51,7 +61,6 @@ from ..schemas import (
     SessionPrompt,
     SessionTitleUpdate,
 )
-from .events import stream_events as _event_stream
 
 router = APIRouter(tags=["sessions"])
 
@@ -463,7 +472,16 @@ def list_agent_sessions(
         )
     )
     generating = _generating_sessions(db, [row.id for row in rows])
-    return [_session_response(row, is_generating=row.id in generating) for row in rows]
+    cursors, active_prompts = _session_stream_state(db, [row.id for row in rows])
+    return [
+        _session_response(
+            row,
+            is_generating=row.id in generating,
+            event_cursor=cursors.get(row.id, 0),
+            active_prompt_ids=active_prompts.get(row.id, []),
+        )
+        for row in rows
+    ]
 
 
 def _generating_sessions(db: Session, session_ids: list[str]) -> set[str]:
@@ -480,6 +498,30 @@ def _generating_sessions(db: Session, session_ids: list[str]) -> set[str]:
     )
 
 
+def _session_stream_state(
+    db: Session, session_ids: list[str]
+) -> tuple[dict[str, int], dict[str, list[str]]]:
+    if not session_ids:
+        return {}, {}
+    cursors = dict(
+        db.execute(
+            select(SessionEvent.session_id, func.max(SessionEvent.id))
+            .where(SessionEvent.session_id.in_(session_ids))
+            .group_by(SessionEvent.session_id)
+        ).all()
+    )
+    active_prompts: dict[str, list[str]] = {}
+    for session_id, client_id in db.execute(
+        select(SessionCommand.session_id, SessionCommand.delivery_id).where(
+            SessionCommand.session_id.in_(session_ids),
+            SessionCommand.kind == "prompt",
+            SessionCommand.status.in_(("pending", "running")),
+        )
+    ):
+        active_prompts.setdefault(session_id, []).append(client_id)
+    return cursors, active_prompts
+
+
 @router.get(
     "/api/v1/projects/{project_id}/sessions/{session_id}",
     response_model=SessionResponse,
@@ -493,8 +535,12 @@ def get_agent_session(
     session = db.get(AgentSession, session_id)
     if session is None or session.project_id != project_id:
         raise HTTPException(status_code=404, detail="Session not found")
+    cursors, active_prompts = _session_stream_state(db, [session.id])
     return _session_response(
-        session, is_generating=session.id in _generating_sessions(db, [session.id])
+        session,
+        is_generating=session.id in _generating_sessions(db, [session.id]),
+        event_cursor=cursors.get(session.id, 0),
+        active_prompt_ids=active_prompts.get(session.id, []),
     )
 
 
@@ -1012,88 +1058,6 @@ def create_agent_session(
     return {"id": session.id, "status": session.status}
 
 
-@router.get(
-    "/api/v1/projects/{project_id}/sessions/{session_id}/events",
-    response_model=list[SessionEventResponse],
-)
-def list_session_events(
-    project_id: str,
-    session_id: str,
-    after: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
-) -> list[SessionEventResponse]:
-    require_project(project_id, db)
-    session = db.get(AgentSession, session_id)
-    if session is None or session.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Session not found")
-    rows = db.scalars(
-        select(SessionEvent)
-        .where(SessionEvent.session_id == session_id, SessionEvent.id > after)
-        .order_by(SessionEvent.id)
-        .limit(500)
-    )
-    return [
-        {
-            "id": row.id,
-            "source": row.source,
-            "kind": row.kind,
-            "payload": row.payload,
-            "created_at": row.created_at.isoformat(),
-        }
-        for row in rows
-    ]
-
-
-@router.get(
-    "/api/v1/projects/{project_id}/sessions/{session_id}/events/stream",
-    responses={200: {"content": {"text/event-stream": {}}}},
-    response_class=StreamingResponse,
-)
-def stream_session_events(
-    project_id: str,
-    session_id: str,
-    request: Request,
-    after: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
-) -> StreamingResponse:
-    require_project(project_id, db)
-    session = db.get(AgentSession, session_id)
-    if session is None or session.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Session not found")
-    db.rollback()
-
-    def read_after(cursor: int) -> list[tuple[int, dict[str, Any]]]:
-        with request.app.state.sessions() as stream_db:
-            rows = stream_db.scalars(
-                select(SessionEvent)
-                .where(
-                    SessionEvent.session_id == session_id,
-                    SessionEvent.id > cursor,
-                )
-                .order_by(SessionEvent.id)
-                .limit(100)
-            )
-            return [
-                (
-                    row.id,
-                    {
-                        "source": row.source,
-                        "kind": row.kind,
-                        "payload": row.payload,
-                        "created_at": row.created_at.isoformat(),
-                    },
-                )
-                for row in rows
-            ]
-
-    return _event_stream(
-        request,
-        after,
-        read_after,
-        poll_interval=getattr(request.app.state, "session_event_poll_interval", 0.075),
-    )
-
-
 @router.post(
     "/api/v1/projects/{project_id}/sessions/{session_id}/prompt",
     status_code=202,
@@ -1407,3 +1371,312 @@ def answer_elicitation(
     )
     db.commit()
     return {"status": "submitted"}
+
+
+async def iter_session_events(
+    request: Request,
+    session_id: str,
+    after: int = 0,
+) -> AsyncIterator[dict[str, Any]]:
+    cursor = after
+    poll_interval = getattr(
+        request.app.state,
+        "session_event_poll_interval",
+        0.075,
+    )
+    last_heartbeat = time.monotonic()
+
+    def read_after(cursor: int) -> list[dict[str, Any]]:
+        with request.app.state.sessions() as db:
+            rows = db.scalars(
+                select(SessionEvent)
+                .where(
+                    SessionEvent.session_id == session_id,
+                    SessionEvent.id > cursor,
+                )
+                .order_by(SessionEvent.id)
+                .limit(100)
+            )
+
+            return [
+                {
+                    "id": row.id,
+                    "source": row.source,
+                    "kind": row.kind,
+                    "payload": row.payload,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in rows
+            ]
+
+    while not await request.is_disconnected():
+        events = await asyncio.to_thread(read_after, cursor)
+
+        if not events:
+            await asyncio.sleep(poll_interval)
+            if time.monotonic() - last_heartbeat >= 15:
+                last_heartbeat = time.monotonic()
+                yield {"_heartbeat": True}
+            continue
+
+        for event in events:
+            cursor = event["id"]
+            yield event
+
+
+def _session_active_prompt(db: Session, session_id: str) -> SessionCommand | None:
+    commands = list(
+        db.scalars(
+            select(SessionCommand)
+            .where(
+                SessionCommand.session_id == session_id,
+                SessionCommand.kind == "prompt",
+                SessionCommand.status.in_(("pending", "running")),
+            )
+            .order_by(SessionCommand.id)
+        )
+    )
+    running = next(
+        (command for command in commands if command.status == "running"), None
+    )
+    return running or next(iter(commands), None)
+
+
+@router.get("/api/v1/projects/{project_id}/sessions/{session_id}/agui/thread")
+def get_agui_session_thread(
+    project_id: str,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the server-owned AG-UI transcript and active durable run."""
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    active_prompt = _session_active_prompt(db, session_id)
+    prompt_events = db.scalars(
+        select(SessionEvent).where(
+            SessionEvent.session_id == session_id,
+            SessionEvent.source == "user",
+            SessionEvent.kind == "prompt",
+        )
+    )
+    attachments_by_message_id = {
+        event.payload.get("message_id"): event.payload.get("attachments", [])
+        for event in prompt_events
+        if event.payload.get("message_id")
+    }
+    rows = db.scalars(
+        select(Message)
+        .where(Message.session_id == session_id)
+        .order_by(Message.created_at, Message.id)
+    )
+    messages = []
+    for row in rows:
+        if (
+            active_prompt
+            and row.role == "assistant"
+            and row.delivery_id == f"assistant:{active_prompt.delivery_id}"
+        ):
+            continue
+        message: dict[str, Any] = {
+            "id": row.id,
+            "role": row.role,
+            "content": row.content,
+        }
+        if row.role == "user" and attachments_by_message_id.get(row.id):
+            parts: list[dict[str, Any]] = []
+            if row.content:
+                parts.append({"type": "text", "text": row.content})
+            for attachment in attachments_by_message_id[row.id]:
+                name = str(attachment.get("name") or "attachment")
+                for part in attachment.get("content", []):
+                    part_type = part.get("type")
+                    if part_type == "text":
+                        mime_type = "text/plain"
+                        data = base64.b64encode(
+                            str(part.get("text") or "").encode("utf-8")
+                        ).decode("ascii")
+                    else:
+                        mime_type = str(
+                            part.get("mime_type")
+                            or attachment.get("content_type")
+                            or "application/octet-stream"
+                        )
+                        data = part.get("data")
+                    if not data:
+                        continue
+                    media_type = (
+                        "image" if mime_type.startswith("image/") else "document"
+                    )
+                    parts.append(
+                        {
+                            "type": media_type,
+                            "source": {
+                                "type": "data",
+                                "value": data,
+                                "mimeType": mime_type,
+                            },
+                            "metadata": {"filename": name},
+                        }
+                    )
+            message["content"] = parts
+        messages.append(message)
+    return {
+        "id": session_id,
+        "messages": messages,
+        "running": active_prompt is not None,
+        "runId": active_prompt.delivery_id if active_prompt else None,
+    }
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/agui/stream",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+def connect_agui_session(
+    project_id: str,
+    session_id: str,
+    request: Request,
+    run_id: str = Query(min_length=1, max_length=100),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Rejoin a persisted run by replaying its durable session journal."""
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    prompt_events = db.scalars(
+        select(SessionEvent)
+        .where(
+            SessionEvent.session_id == session_id,
+            SessionEvent.source == "user",
+            SessionEvent.kind == "prompt",
+        )
+        .order_by(SessionEvent.id)
+    )
+    prompt_event = next(
+        (event for event in prompt_events if event.payload.get("client_id") == run_id),
+        None,
+    )
+    if prompt_event is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    after = prompt_event.id
+    db.rollback()
+
+    async def stream():
+        encoder = EventEncoder()
+        yield encoder.encode(RunStartedEvent(thread_id=session_id, run_id=run_id))
+        async for frame in project_events(
+            iter_session_events(request, session_id, after=after),
+            session_id,
+            run_id,
+            include_run_started=False,
+        ):
+            yield frame
+
+    return StreamingResponse(
+        stream(),
+        media_type=EventEncoder().get_content_type(),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/sessions/{session_id}/agui",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+def agui_session(
+    project_id: str,
+    session_id: str,
+    body: RunAgentInput,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    require_project(project_id, db)
+    session = db.get(AgentSession, session_id)
+    if session is None or session.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if body.thread_id != session_id:
+        raise HTTPException(status_code=400, detail="Invalid thread ID")
+    state = body.state if isinstance(body.state, dict) else {}
+    operation = (
+        state.get("hiraku", {}).get("operation")
+        if isinstance(state.get("hiraku"), dict)
+        else None
+    )
+    connect_only = operation in {"connect", "subscribe"}
+    after_value = state.get("hiraku", {}).get("after", 0)
+    try:
+        after = max(0, int(after_value))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid event cursor") from None
+    if not connect_only:
+        message = next(
+            (item for item in reversed(body.messages) if item.role == "user"), None
+        )
+        if message is None:
+            raise HTTPException(status_code=400, detail="Expected a user message")
+        text = message.content if isinstance(message.content, str) else ""
+        attachments = []
+        for part in message.content if isinstance(message.content, list) else []:
+            part_data = part.model_dump(mode="json", by_alias=True, exclude_none=True)
+            if part_data.get("type") not in {"image", "document"}:
+                continue
+            source = part_data.get("source", {})
+            if source.get("type") != "data":
+                raise HTTPException(
+                    status_code=422,
+                    detail="ACP attachments must be included as inline AG-UI data",
+                )
+            mime_type = source.get("mimeType", "")
+            attachment_type = "image" if part_data["type"] == "image" else "file"
+            attachments.append(
+                {
+                    "id": part_data.get("id") or str(uuid4()),
+                    "name": (part_data.get("metadata") or {}).get("name")
+                    or "attachment",
+                    "type": attachment_type,
+                    "content_type": mime_type,
+                    "content": [
+                        {
+                            "type": attachment_type,
+                            "data": source["value"],
+                            "mime_type": mime_type,
+                        }
+                    ],
+                }
+            )
+        try:
+            prompt_session(
+                project_id=project_id,
+                session_id=session_id,
+                body=SessionPrompt(
+                    text=text, client_id=body.run_id, attachments=attachments
+                ),
+                request=request,
+                db=db,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    async def stream():
+        encoder = EventEncoder()
+        yield encoder.encode(
+            RunStartedEvent(thread_id=body.thread_id, run_id=body.run_id)
+        )
+        async for frame in project_events(
+            iter_session_events(request, session_id, after=after),
+            session_id,
+            body.run_id,
+            include_run_started=False,
+        ):
+            yield frame
+
+    return StreamingResponse(
+        stream(),
+        media_type=EventEncoder().get_content_type(),
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

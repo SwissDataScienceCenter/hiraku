@@ -6,6 +6,7 @@ import { chooseHarness, selectableHarnesses } from '@/features/chat/harnesses'
 import { harnessRailLabel, isCurrentSetup, reusePreparationRequest, setupView } from '@/features/chat/initialization'
 import { isModeConfigOption, readSessionConfigOptions } from '@/features/chat/config-options'
 import type { SessionConfigOption } from '@/features/chat/types'
+import { subscribeSessionEvents } from '@/features/chat/events'
 import { chatSuggestions } from '@/lib/chat-suggestions'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -144,7 +145,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
 
   useEffect(() => {
     let active = true
-    let stream: EventSource | undefined
+    let unsubscribe: (() => void) | undefined
     submitted.current = false
     if (!shouldPrepare || !runnerId || !agentAvailable) return
 
@@ -170,10 +171,8 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       setSetupStateKey(key)
       setDraft(chat)
       const sessionId = chat.id
-      stream = new EventSource(`/api/v1/projects/${projectId}/sessions/${sessionId}/events/stream`)
-      stream.onmessage = (message) => {
+      unsubscribe = subscribeSessionEvents(projectId, sessionId, (event) => {
         if (!isCurrentSetup(active, activeSetupKey.current, key)) return
-        const event = JSON.parse(message.data) as { kind: string; payload: { options?: SessionConfigOption[]; message?: string } }
         const configOptions = ['session_config_options', 'config_option_update'].includes(event.kind)
           ? readSessionConfigOptions(event.payload)
           : undefined
@@ -190,7 +189,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
           window.clearTimeout(timeout)
           setPending(false)
         }
-      }
+      })
     }).catch((issue: unknown) => {
       if (isCurrentSetup(active, activeSetupKey.current, key)) {
         setSetupStateKey(key)
@@ -205,7 +204,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       active = false
       setupActive.current = false
       window.clearTimeout(timeout)
-      stream?.close()
+      unsubscribe?.()
       queueMicrotask(() => {
         if ((setupActive.current && setupRequest.current === request) || submitted.current) return
         void request.promise.then((chat) => onDiscard(chat.id), () => undefined)

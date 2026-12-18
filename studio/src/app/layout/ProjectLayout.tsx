@@ -6,7 +6,7 @@ import { useTheme } from '@/lib/theme'
 import { useProjectsQuery, useProjectQueries } from '@/features/projects/queries'
 import type { Project, Section } from '@/features/projects/types'
 import { projectPath } from '@/lib/routes'
-import { chatsPath, sectionPath } from '@/lib/routes'
+import { sectionPath } from '@/lib/routes'
 import type { ProjectRouteContext } from '@/app/ProjectRouteContext'
 import ApplicationDialogs from './ApplicationDialogs'
 import CommandPalette from './CommandPalette'
@@ -126,7 +126,6 @@ export default function ProjectLayout() {
         onProjectSelect={selectProject} onHome={() => navigate('/')}
         onOpenCommand={() => setCommandOpen(true)} onOpenHelp={() => setHelpOpen(true)}
         onOpenProjectDialog={() => setProjectOpen(true)} onOpenMobileNav={() => setMobileOpen(true)}
-        onCreateChat={() => navigate(`${chatsPath(projectId)}/new`)}
       />
       {project && <Sidebar
         section={section} isSettings={isSettings} activeJobs={activeJobs}

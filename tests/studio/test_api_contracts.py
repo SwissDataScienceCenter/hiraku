@@ -51,17 +51,31 @@ def _app(tmp_path):
     return app, project_id, session_id
 
 
-def test_openapi_has_unified_sessions_and_sse(tmp_path) -> None:
+def test_openapi_has_ag_ui_streams_and_no_legacy_stream_routes(tmp_path) -> None:
     app, _, _ = _app(tmp_path)
     paths = app.openapi()["paths"]
     assert "/api/v1/projects/{project_id}/chats" not in paths
     assert "/api/v1/projects/{project_id}/sessions" in paths
     assert "/api/v1/projects/{project_id}/sessions/{session_id}/messages" in paths
+    assert "/api/v1/projects/{project_id}/events/agui" in paths
+    assert "/api/v1/projects/{project_id}/sessions/{session_id}/agui" in paths
+    assert "/api/v1/projects/{project_id}/sessions/{session_id}/agui/thread" in paths
+    assert "/api/v1/projects/{project_id}/sessions/{session_id}/agui/stream" in paths
     for path in (
-        "/api/v1/projects/{project_id}/events/stream",
-        "/api/v1/projects/{project_id}/sessions/{session_id}/events/stream",
+        "/api/v1/projects/{project_id}/events/agui",
+        "/api/v1/projects/{project_id}/sessions/{session_id}/agui",
     ):
-        assert "text/event-stream" in paths[path]["get"]["responses"]["200"]["content"]
+        assert "text/event-stream" in paths[path]["post"]["responses"]["200"]["content"]
+    assert (
+        "text/event-stream"
+        in paths["/api/v1/projects/{project_id}/sessions/{session_id}/agui/stream"][
+            "get"
+        ]["responses"]["200"]["content"]
+    )
+    assert "/api/v1/projects/{project_id}/events/stream" not in paths
+    assert (
+        "/api/v1/projects/{project_id}/sessions/{session_id}/events/stream" not in paths
+    )
 
 
 def test_api_rejects_nonlocal_hosts_and_cross_origin_mutations(tmp_path) -> None:

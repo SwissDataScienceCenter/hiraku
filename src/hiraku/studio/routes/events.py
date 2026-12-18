@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import time
-from collections.abc import Callable
 from typing import Any
 
+from ag_ui.core import CustomEvent, RunAgentInput, RunStartedEvent
+from ag_ui.encoder import EventEncoder
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -20,43 +19,79 @@ from ..responses import ProjectEventResponse
 router = APIRouter(prefix="/api/v1/projects/{project_id}/events", tags=["events"])
 
 
-def stream_events(
+@router.post(
+    "/agui",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+def stream_project_agui(
+    project_id: str,
+    body: RunAgentInput,
     request: Request,
-    after: int,
-    read_after: Callable[[int], list[tuple[int, dict[str, Any]]]],
-    *,
-    poll_interval: float = 2.0,
-    heartbeat_interval: float = 15.0,
+    db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    """Stream persisted events using the HTTP server-sent events protocol."""
-    header_cursor = request.headers.get("last-event-id", "0")
+    """Stream durable project notifications using the AG-UI event protocol."""
+    require_project(project_id, db)
+    if body.thread_id != project_id:
+        raise HTTPException(status_code=400, detail="Invalid project thread ID")
+    state = body.state if isinstance(body.state, dict) else {}
     try:
-        header_cursor = int(header_cursor or 0)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail="Invalid Last-Event-ID") from exc
-    if header_cursor < 0:
-        raise HTTPException(status_code=400, detail="Event cursor must be non-negative")
-    cursor = max(after, header_cursor)
+        cursor = max(0, int(state.get("after", 0)))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail="Invalid project event cursor"
+        ) from exc
+    db.rollback()
 
-    async def events():
-        current_cursor = cursor
-        last_heartbeat = 0.0
+    def read_after(after: int) -> list[tuple[int, dict[str, Any]]]:
+        with request.app.state.sessions() as stream_db:
+            rows = stream_db.scalars(
+                select(ProjectEvent)
+                .where(ProjectEvent.project_id == project_id, ProjectEvent.id > after)
+                .order_by(ProjectEvent.id)
+                .limit(100)
+            )
+            return [
+                (
+                    row.id,
+                    {
+                        "id": row.id,
+                        "source": "project",
+                        "kind": row.kind,
+                        "payload": row.payload,
+                        "created_at": row.created_at.isoformat(),
+                    },
+                )
+                for row in rows
+            ]
+
+    async def stream():
+        encoder = EventEncoder()
+        yield encoder.encode(
+            RunStartedEvent(thread_id=body.thread_id, run_id=body.run_id)
+        )
+        current = cursor
         while not await request.is_disconnected():
-            rows = await asyncio.to_thread(read_after, current_cursor)
-            for event_id, data in rows:
-                current_cursor = event_id
-                yield f"id: {event_id}\ndata: {json.dumps(data)}\n\n"
-            if rows:
-                continue
-            now = time.monotonic()
-            if now - last_heartbeat >= heartbeat_interval:
+            rows = await asyncio.to_thread(read_after, current)
+            if not rows:
                 yield ": keep-alive\n\n"
-                last_heartbeat = now
-            await asyncio.sleep(poll_interval)
+                await asyncio.sleep(
+                    getattr(request.app.state, "project_event_poll_interval", 2.0)
+                )
+                continue
+            for event_id, event in rows:
+                current = event_id
+                yield encoder.encode(
+                    CustomEvent(
+                        name="hiraku.project_event",
+                        value=event,
+                        metadata={"projectId": project_id, "cursor": event_id},
+                    )
+                )
 
     return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
+        stream(),
+        media_type=EventEncoder().get_content_type(),
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
@@ -83,40 +118,3 @@ def list_events(
         }
         for row in rows
     ]
-
-
-@router.get(
-    "/stream",
-    responses={200: {"content": {"text/event-stream": {}}}},
-    response_class=StreamingResponse,
-)
-def stream_project_events(
-    project_id: str,
-    request: Request,
-    after: int = Query(default=0, ge=0),
-    db: Session = Depends(get_db),
-):
-    require_project(project_id, db)
-    db.rollback()
-
-    def read_after(cursor: int) -> list[tuple[int, dict[str, Any]]]:
-        with request.app.state.sessions() as stream_db:
-            rows = stream_db.scalars(
-                select(ProjectEvent)
-                .where(ProjectEvent.project_id == project_id, ProjectEvent.id > cursor)
-                .order_by(ProjectEvent.id)
-                .limit(100)
-            )
-            return [
-                (
-                    row.id,
-                    {
-                        "kind": row.kind,
-                        "payload": row.payload,
-                        "created_at": row.created_at.isoformat(),
-                    },
-                )
-                for row in rows
-            ]
-
-    return stream_events(request, after, read_after)

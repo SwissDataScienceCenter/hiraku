@@ -85,11 +85,53 @@ they are not copied into your main project folder automatically. The
 The Files tab refreshes an open file preview while you inspect it.
 
 Agent sessions and their history remain available after closing the browser.
-Studio reconnects to running sessions when it restarts. If an agent prompt was
-still running during a restart, Studio marks it interrupted instead of sending
-it again.
+Closing Studio's browser tab or switching sessions detaches the AG-UI connection;
+the detached session keeper continues the ACP run. If the Studio server itself
+restarts while a prompt is running, Hiraku marks it interrupted instead of
+sending it again.
 For ACP v1 sessions, a cancellation requested for a prompt waiting behind another
 turn prevents that waiting prompt from being sent to the agent.
+
+Studio uses AG-UI for all live frontend updates. Chat runs are submitted to the
+session AG-UI endpoint and recorded in Hiraku's durable command ledger before
+the frontend receives their event stream. The assistant-ui history adapter
+loads the transcript from Hiraku's session database and does not write a second
+copy. Its `unstable_resume` result tells the runtime to connect to the latest
+active command through the AG-UI run stream. Reconnection replays that run's
+persisted event journal after the user prompt, so history and live output do not
+duplicate the user message. The client sends only the new prompt; it cannot
+replace Hiraku's stored transcript.
+
+A separate AG-UI subscription carries session-specific ACP updates and detects
+prompts submitted by the CLI, MCP, or workflows. Studio refreshes the session's
+server-owned run state and rejoins an active prompt without submitting it
+again. Explicit Stop calls Hiraku's prompt cancellation endpoint for the
+specific durable run ID. Closing the browser or switching sessions detaches the
+stream without cancellation. Workflows and computational jobs keep their
+existing Hiraku lifecycles.
+Project, workflow, and job notifications are AG-UI `CUSTOM` events; their
+original project event names and payloads remain intact in SQLite.
+
+Hiraku projects ACP events onto standard AG-UI message and tool events where
+they match the protocol. The persisted ACP event is also available on every
+session update as `CUSTOM` event `hiraku.session_event`, preserving native IDs,
+permission options, and harness-specific fields for Studio controls.
+
+| Persisted Hiraku event | AG-UI representation |
+| --- | --- |
+| User prompt | AG-UI `UserMessage` in the run input and durable history snapshot |
+| `agent_message_chunk` | `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`, `TEXT_MESSAGE_END` |
+| `agent_thought_chunk` | `REASONING_MESSAGE_START`, `REASONING_MESSAGE_CONTENT`, `REASONING_MESSAGE_END` |
+| `tool_call` | `TOOL_CALL_START` and `TOOL_CALL_ARGS` |
+| Nonterminal `tool_call_update` | Lossless `hiraku.session_event` custom event |
+| Terminal tool update | `TOOL_CALL_END` and `TOOL_CALL_RESULT`; failure is indicated in event metadata |
+| `prompt_complete` / `error` | `RUN_FINISHED` / `RUN_ERROR` |
+| `subagent_update` | `SUBAGENT_STARTED` plus the original custom event |
+| Permission, elicitation, plans, file changes, usage, attachments, and other ACP updates | Original lossless `hiraku.session_event` custom event |
+| Project, workflow, job, and scientific resource notifications | `hiraku.project_event` custom event containing the persisted project event |
+
+ACP remains the backend protocol for the installed agent harnesses. Studio does
+not replace their authentication, tools, or execution lifecycle.
 
 ACP v1 is the default. ACP v2 remains experimental: notification deduplication
 and compatibility with the Studio conversation frontend need further work before

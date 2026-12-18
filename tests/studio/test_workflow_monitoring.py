@@ -173,16 +173,12 @@ def test_native_parallel_tasks_persist_and_replay_after_refresh(tmp_path, monkey
         assert body["graph"]["edges"]
         assert len(body["participating_agents"]) == 2
         assert body["event_cursor"] >= task_event.id
-        with client.stream(
-            "GET",
-            "/api/v1/projects/project/events/stream",
-            params={"after": 0},
-            headers={"Last-Event-ID": str(task_event.id - 1)},
-        ) as response:
-            assert response.status_code == 200
-            lines = iter(response.iter_lines())
-            assert next(lines) == f"id: {task_event.id}"
-            assert next(lines).startswith("data: ")
+        project_events = client.get(
+            "/api/v1/projects/project/events",
+            params={"after": task_event.id - 1},
+        ).json()
+        assert project_events[0]["id"] == task_event.id
+        assert project_events[0]["kind"] == "workflow.task"
 
         refreshed_engine = create_engine(f"sqlite:///{database}")
         refreshed = create_app(engine=refreshed_engine)
