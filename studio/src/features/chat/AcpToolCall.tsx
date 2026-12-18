@@ -3,7 +3,7 @@ import {
   Network, Pencil, Search, Settings, TerminalSquare, Trash2, Wrench, X,
 } from 'lucide-react'
 import { Image as AssistantImage } from '@/components/assistant-ui/elements/image'
-import { describeToolCall, toolActivityLabel } from './tool-display'
+import { describeToolCall, toolActivityLabel, toolActivitySubject } from './tool-display'
 
 type ToolCallProps = {
   toolName: string
@@ -24,6 +24,7 @@ export function AcpToolCall(part: ToolCallProps) {
   const args = input && typeof input === 'object' ? input as Record<string, unknown> : {}
   const command = args.command ?? args.cmd
   const path = args.path ?? args.file_path ?? args.filePath
+  const subject = toolActivitySubject(input)
   const status = String(details.status ?? (part.isError ? 'failed' : part.status.type)).toLowerCase()
   const failed = status.includes('fail') || part.isError === true
   const cancelled = status.includes('cancel')
@@ -46,7 +47,7 @@ export function AcpToolCall(part: ToolCallProps) {
     <summary>
       <span className="assistant-tool-call-icon"><Icon size={14} /></span>
       <span className="assistant-tool-call-name">{toolActivityLabel(details.name, details.kind)}</span>
-      {complete && <span className="assistant-tool-call-preview">Completed</span>}
+      {subject && <span className="assistant-tool-call-preview" title={subject}>{subject}</span>}
       <span className={`assistant-tool-call-status ${failed ? 'failed' : complete ? 'complete' : 'running'}`} aria-label={label}>
         {failed || cancelled ? <X size={13} /> : complete ? <CircleCheck size={13} /> : <LoaderCircle size={13} className="spin" />}
       </span>

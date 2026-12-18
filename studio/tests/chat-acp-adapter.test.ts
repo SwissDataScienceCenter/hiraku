@@ -4,7 +4,7 @@ import { AcpThreadController, createAcpThreadState, projectAcpThreadMessages, re
 import type { AcpAdapterConnectOptions } from '@hafbit/react-acp/core'
 import type { Session } from '../src/types/studio.ts'
 import { HirakuAcpAdapter } from '../src/features/chat/hiraku-acp-adapter.ts'
-import { describeToolCall } from '../src/features/chat/tool-display.ts'
+import { describeToolCall, toolActivitySubject } from '../src/features/chat/tool-display.ts'
 
 type StoredEvent = {
   id: number
@@ -254,6 +254,9 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
 })
 
 test('react-acp projection retains native tool details for the Studio renderer', () => {
+  assert.equal(toolActivitySubject({ command: 'python train.py --seed 42' }), 'python train.py --seed 42')
+  assert.equal(toolActivitySubject({ file_path: 'research/notes.md' }), 'research/notes.md')
+  assert.equal(toolActivitySubject({ path: 3 }), undefined)
   let state = createAcpThreadState()
   state = reduceAcpThreadState(state, { type: 'session.attached', sessionId: 'session-1' })
   const updates: SessionNotification[] = [

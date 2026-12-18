@@ -67,3 +67,9 @@ export function toolActivityLabel(name: string, kind: string): string {
   const key = name.split(/[./]/).at(-1)?.replace(/^mcp__[^_]+__/, '') ?? name
   return TOOL_LABELS[key] ?? TOOL_LABELS[kind] ?? key.replaceAll('_', ' ')
 }
+
+export function toolActivitySubject(input: unknown): string | undefined {
+  const args = record(input)
+  const subject = args?.command ?? args?.cmd ?? args?.path ?? args?.file_path ?? args?.filePath
+  return typeof subject === 'string' && subject ? subject : undefined
+}

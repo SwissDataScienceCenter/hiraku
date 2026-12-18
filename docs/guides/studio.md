@@ -83,6 +83,7 @@ Each chat works in its own copy of the project under
 `.hiraku/studio/worktrees/`. Use **Changes** to review files the agent changed;
 they are not copied into your main project folder automatically. The
 **Run outputs** view shows files created or changed in that worktree.
+The Files tab refreshes an open file preview while you inspect it.
 
 Agent sessions and their history remain available after closing the browser.
 Studio reconnects to running sessions when it restarts. If an agent prompt was

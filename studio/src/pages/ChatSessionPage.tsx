@@ -46,29 +46,30 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
   const base = `/api/v1/projects/${projectId}/sessions/${sessionId}`
 
   useEffect(() => {
+    if (tab !== 'files' && tab !== 'artifacts') return
     let active = true
     async function load() {
       try {
-        const response = await fetch(`${base}/artifacts`, { credentials: 'include' })
-        if (!response.ok) throw new Error(`Could not load worktree artifacts (${response.status})`)
-        const items = await response.json() as SessionArtifact[]
-        if (active) {
-          setArtifacts(items)
-          setError('')
+        const response = await fetch(`${base}/${tab === 'files' ? 'diff' : 'artifacts'}`, { credentials: 'include' })
+        if (!response.ok) throw new Error(`Could not load ${tab === 'files' ? 'changes' : 'worktree artifacts'} (${response.status})`)
+        if (tab === 'files') {
+          const items = await response.json() as { path: string }[]
+          if (active) setChangedFiles(items)
+        } else {
+          const items = await response.json() as SessionArtifact[]
+          if (active) { setArtifacts(items); setError('') }
         }
-        const changes = await fetch(`${base}/diff`, { credentials: 'include' })
-        if (!changes.ok) throw new Error(`Could not load changes (${changes.status})`)
-        if (active) setChangedFiles(await changes.json() as { path: string }[])
       } catch (problem) {
         if (active) setError(problem instanceof Error ? problem.message : 'Could not load worktree artifacts')
       }
     }
     void load()
-    const interval = window.setInterval(() => void load(), 5000)
+    const interval = window.setInterval(() => void load(), 10000)
     return () => { active = false; window.clearInterval(interval) }
-  }, [base])
+  }, [base, tab])
 
   useEffect(() => {
+    if (tab !== 'files') return
     let active = true
     async function loadTree() {
       try {
@@ -81,9 +82,24 @@ function WorktreeArtifacts({ projectId, sessionId, worktree, tab }: { projectId:
       }
     }
     void loadTree()
-    const interval = window.setInterval(() => void loadTree(), 5000)
+    const interval = window.setInterval(() => void loadTree(), 10000)
     return () => { active = false; window.clearInterval(interval) }
-  }, [base, directory])
+  }, [base, directory, tab])
+
+  useEffect(() => {
+    if (tab !== 'files' || !showingFile || !activeFilePath) return
+    let active = true
+    async function refreshPreview() {
+      try {
+        const response = await fetch(`${base}/file?path=${encodeURIComponent(activeFilePath)}`, { credentials: 'include' })
+        if (!response.ok) return
+        const content = await response.text()
+        if (active) setFilePreviews((current) => current.map((item) => item.path === activeFilePath && item.content !== content ? { ...item, content } : item))
+      } catch { /* Keep the last successful preview until the next refresh. */ }
+    }
+    const interval = window.setInterval(() => void refreshPreview(), 10000)
+    return () => { active = false; window.clearInterval(interval) }
+  }, [activeFilePath, base, showingFile, tab])
 
   async function openFile(path: string) {
     setSelectedDiffPath('')
