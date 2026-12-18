@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@assistant-ui/react": "^0.15.38",
-    "@assistant-ui/react-markdown": "^0.14.26",
+    "@assistant-ui/react-streamdown": "^0.3.25",
     "@base-ui/react": "^1.9.0",
     "@hafbit/react-acp": "^0.1.9",
     "@shikijs/langs": "^4.6.1",

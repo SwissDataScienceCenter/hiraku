@@ -2,18 +2,24 @@ import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
+import { ScrollArea as ScrollAreaPrimitive } from 'radix-ui'
 import {
-  ActionBarMorePrimitive, AuiIf, AssistantRuntimeProvider, AttachmentPrimitive, ComposerPrimitive,
+  ActionBarMorePrimitive, AuiConfig, AuiIf, AssistantRuntimeProvider, ComposerPrimitive,
   ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState,
+  SuggestionPrimitive, Suggestions,
+  useMessageTiming,
   CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
+  WebSpeechDictationAdapter,
+  unstable_useComposerInputHistory,
   type ThreadMessageLike,
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
 import {
-  Activity, ArrowDown, CircleStop, Copy, FileText, MoreHorizontal, Paperclip, Send, X,
+  Activity, ArrowDown, CircleStop, Copy, FileText, Mic, MoreHorizontal, Paperclip, Send, X,
 } from 'lucide-react'
 import SessionStatus from '@/components/SessionStatus'
 import { Button } from '@/components/ui/button'
+import { ScrollBar } from '@/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { useAcpConfigOptions, useAcpRuntime, useAcpRuntimeExtras, useAcpUsage } from '@hafbit/react-acp'
@@ -33,7 +39,7 @@ import { cn } from '@/lib/utils'
 import MarkdownContent from '@/components/MarkdownContent'
 import SessionInspectorContext from '@/pages/SessionInspectorContext'
 import { TypingIndicator } from '@/components/assistant-ui/elements/typing-indicator'
-import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text'
+import { StreamingMarkdown } from '@/components/assistant-ui/elements/streaming-markdown'
 import { Reasoning, ReasoningRoot, ReasoningTrigger, ReasoningContent, ReasoningText } from '@/components/assistant-ui/elements/reasoning.aui'
 import { File } from '@/components/assistant-ui/elements/file'
 import { Image as MessageImage } from '@/components/assistant-ui/elements/image'
@@ -42,6 +48,7 @@ import { AgentPlan } from '@/components/assistant-ui/elements/agent-plan'
 import { ToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
 import { ToolGroupRoot, ToolGroupTrigger, ToolGroupContent } from '@/components/assistant-ui/elements/tool-group.aui'
 import { ComposerBar, ComposerContext } from '@/components/assistant-ui/elements/composer'
+import { ComposerAttachments, UserMessageAttachments } from '@/components/assistant-ui/elements/attachment.aui'
 import { ConversationMapAui } from '@/components/assistant-ui/elements/conversation-map.aui'
 import { ElicitationForm, type ElicitationField } from '@/components/assistant-ui/elements/elicitation-form'
 import {
@@ -51,6 +58,14 @@ import {
 import type { Session } from '@/types/studio'
 import '@/App.css'
 import 'katex/dist/katex.min.css'
+
+const chatAuiConfig = AuiConfig({
+  suggestions: Suggestions(chatSuggestions.map(({ label, prompt }) => ({
+    title: label,
+    label,
+    prompt,
+  }))),
+})
 
 function configChoices(option: SessionConfigOption) {
   return option.options.flatMap((choice) => 'group' in choice ? choice.options : [choice])
@@ -63,6 +78,11 @@ class NativeSessionIdentity {
   id: string | null | undefined
   constructor(id: string | null | undefined) { this.id = id }
   update(id: string) { this.id = id }
+}
+class ChatTimingTracker {
+  promptStarts = new Map<string, number>()
+  assistantMessageIds = new Map<string, string>()
+  firstTextTimes = new Map<string, number>()
 }
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 class PdfAttachmentAdapter implements AttachmentAdapter {
@@ -113,6 +133,16 @@ function planText(payload: SessionEventPayload) {
 }
 
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
+type ChatMessageTiming = { streamStartTime: number; firstTokenTime?: number; totalStreamTime?: number; totalChunks: number; toolCallCount: number }
+
+function MessageTimingDisplay({ fallback }: { fallback?: ChatMessageTiming }) {
+  const timing = useMessageTiming() ?? fallback
+  if (!timing?.totalStreamTime) return null
+  const formatMs = (ms: number) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`
+  return <span className="text-[10px] text-muted-foreground/70" title="Assistant response timing">
+    {formatMs(timing.totalStreamTime)}{timing.firstTokenTime !== undefined ? ` · first text ${formatMs(timing.firstTokenTime)}` : ''}
+  </span>
+}
 
 function RuntimeAgentControls({
   session,
@@ -192,6 +222,17 @@ function RuntimeContextUsage() {
   return <ComposerContext usage={context} />
 }
 
+function ChatComposerInput({ configPending }: { configPending: boolean }) {
+  const history = unstable_useComposerInputHistory()
+  return <ComposerPrimitive.Input
+    {...history}
+    disabled={configPending}
+    placeholder="Send a message…"
+    rows={1}
+    className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-60"
+  />
+}
+
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
 function ChatToolGroup({ group, children, isRunning, chain = false }: { group: MessagePrimitive.GroupedParts.GroupPart; children: ReactNode; isRunning: boolean; chain?: boolean }) {
@@ -204,14 +245,13 @@ function ChatToolGroup({ group, children, isRunning, chain = false }: { group: M
     <ToolGroupContent>{children}</ToolGroupContent>
   </ToolGroupRoot>
 }
-const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunning }: { message: ChatMessage; onRetry?: () => Promise<void>; isRunning: boolean }) {
+const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunning, timing }: { message: ChatMessage; onRetry?: () => Promise<void>; isRunning: boolean; timing?: ChatMessageTiming }) {
   const previousCreatedAt = useAuiState((state) =>
     state.message.index > 0 ? state.thread.messages[state.message.index - 1]?.createdAt : undefined,
   )
   const day = dateFormat.format(message.createdAt)
   const newDay = !previousCreatedAt || dateFormat.format(previousCreatedAt) !== day
   const running = message.role === 'assistant' && isActivityRunning(isRunning, message.status?.type)
-  const waiting = running && message.content.length === 0
   const failed = message.role === 'assistant' && message.status?.type === 'incomplete' && message.status.reason === 'error'
   const detail = failed && typeof message.status.error === 'string' ? message.status.error : 'The agent could not complete this response.'
 
@@ -227,7 +267,7 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunnin
               const active = isActivityRunning(isRunning, part.status.type)
               return <ReasoningRoot variant="ghost" streaming={active}><ReasoningTrigger active={active} /><ReasoningContent aria-busy={active}><ReasoningText>{children}</ReasoningText></ReasoningContent></ReasoningRoot>
             }
-            case 'text': return <MarkdownText />
+            case 'text': return <StreamingMarkdown />
             case 'tool-call': return part.toolUI ?? <AcpToolCall {...part} />
             case 'reasoning': return <Reasoning {...part} />
             case 'file': return <File {...part} />
@@ -238,7 +278,6 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunnin
           }
         }}
       </MessagePrimitive.GroupedParts>
-      {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
       {failed && <MessageFailure detail={detail} onRetry={onRetry} />}
       {message.role === 'assistant' && !running && <ActionBarPrimitive.Root autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
         <ActionBarPrimitive.Copy aria-label="Copy response" title="Copy response" className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent"><Copy size={13} /></ActionBarPrimitive.Copy>
@@ -251,8 +290,8 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunnin
           </ActionBarMorePrimitive.Content>
         </ActionBarMorePrimitive.Root>
       </ActionBarPrimitive.Root>}
-      {message.role === 'user' && <MessagePrimitive.Attachments>{({ attachment }) => <AttachmentPrimitive.Root className="mt-2 inline-flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name />{attachment.content?.some((part) => part.type === 'image') && <img className="ml-1 size-10 rounded object-cover" src={(attachment.content?.find((part) => part.type === 'image') as { image: string }).image} alt={attachment.name} />}</AttachmentPrimitive.Root>}</MessagePrimitive.Attachments>}
-      {message.role === 'assistant' && !running && <time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="mt-2 block text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time>}
+      {message.role === 'user' && <UserMessageAttachments />}
+      {message.role === 'assistant' && !running && <div className="mt-2 flex items-center gap-2"><time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time><MessageTimingDisplay fallback={timing} /></div>}
     </MessagePrimitive.Root>
   </>
 })
@@ -369,11 +408,57 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
   const nativeSessionId = session.native_session_id ?? observedNativeSessionId
   const [nativeSessionIdentity] = useState(() => new NativeSessionIdentity(nativeSessionId))
   const attachmentAdapter = useMemo(() => createStudioAttachmentAdapter(), [])
+  const dictationAdapter = useMemo(
+    () => WebSpeechDictationAdapter.isSupported() ? new WebSpeechDictationAdapter() : undefined,
+    [],
+  )
+  const runtimeAdapters = useMemo(() => ({
+    attachments: attachmentAdapter,
+    dictation: dictationAdapter,
+  }), [attachmentAdapter, dictationAdapter])
   const [pendingPromptIds, setPendingPromptIds] = useState<string[]>([])
+  const [messageTimings, setMessageTimings] = useState<Record<string, ChatMessageTiming>>({})
+  const [timingTracker] = useState(() => new ChatTimingTracker())
   const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
 
   const receiveEvent = useCallback((event: SessionEvent, replay = false) => {
     // The adapter deduplicates durable event IDs and delivers replay before live SSE.
+    const timestamp = event.created_at ? Date.parse(event.created_at) : NaN
+    const clientId = event.payload.client_id
+    if (clientId && Number.isFinite(timestamp) && event.kind === 'prompt') {
+      timingTracker.promptStarts.set(clientId, timestamp)
+    } else if (clientId && Number.isFinite(timestamp) && event.kind === 'agent_message_chunk' && typeof event.payload.messageId === 'string') {
+      const messageId = event.payload.messageId
+      timingTracker.assistantMessageIds.set(clientId, messageId)
+      if (!timingTracker.firstTextTimes.has(clientId)) {
+        timingTracker.firstTextTimes.set(clientId, timestamp)
+        const start = timingTracker.promptStarts.get(clientId)
+        if (start !== undefined) setMessageTimings((current) => ({
+          ...current,
+          [messageId]: { streamStartTime: start, firstTokenTime: Math.max(0, timestamp - start), totalChunks: 1, toolCallCount: 0 },
+        }))
+      }
+    } else if (clientId && Number.isFinite(timestamp) && ['prompt_complete', 'error'].includes(event.kind)) {
+      const messageId = timingTracker.assistantMessageIds.get(clientId)
+      const start = timingTracker.promptStarts.get(clientId)
+      if (messageId && start !== undefined) {
+        const firstText = timingTracker.firstTextTimes.get(clientId)
+        setMessageTimings((current) => ({
+          ...current,
+          [messageId]: {
+            ...current[messageId],
+            streamStartTime: start,
+            ...(firstText !== undefined ? { firstTokenTime: Math.max(0, firstText - start) } : {}),
+            totalStreamTime: Math.max(0, timestamp - start),
+            totalChunks: current[messageId]?.totalChunks ?? 0,
+            toolCallCount: current[messageId]?.toolCallCount ?? 0,
+          },
+        }))
+      }
+      timingTracker.promptStarts.delete(clientId)
+      timingTracker.assistantMessageIds.delete(clientId)
+      timingTracker.firstTextTimes.delete(clientId)
+    }
     const nativeId = event.payload.acp_session_id
     if (['permission_request', 'permission_response', 'elicitation_request', 'elicitation_response', 'subagent_update'].includes(event.kind)
       || (typeof nativeId === 'string' && nativeId !== nativeSessionIdentity.id)) {
@@ -409,7 +494,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
       setIsRunning(false)
       if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
-  }, [nativeSessionIdentity, projectId, queryClient])
+  }, [nativeSessionIdentity, projectId, queryClient, timingTracker])
 
   const onCancel = useCallback(async () => {
     const clientId = pendingPromptIds.at(-1)
@@ -431,7 +516,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     connection: { type: 'adapter', adapter },
     workspace: { cwd: session.worktree_path ?? projectPath },
     threadId: session.id,
-    adapters: { attachments: attachmentAdapter },
+    adapters: runtimeAdapters,
     onError: (problem: unknown) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
   })
   const elicitationRequests = events.filter(isElicitationRequest)
@@ -551,10 +636,12 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     </section> : <p className="native-subagent-hint">Select an agent to inspect its activity.</p>}
   </aside>
 
-  return <AssistantRuntimeProvider runtime={runtime}><div className={`assistant-chat-wrap${nativeSubagents.length ? ' has-native-subagents' : ''}`}>
+  return <AssistantRuntimeProvider runtime={runtime} config={chatAuiConfig}><div className={`assistant-chat-wrap${nativeSubagents.length ? ' has-native-subagents' : ''}`}>
     <div className="assistant-session-main">
     {error && <p className="form-error chat-error" role="alert">{error}</p>}
+    <ScrollAreaPrimitive.Root asChild>
     <ThreadPrimitive.Root className="aui-root flex h-full min-h-0 flex-col">
+      <ScrollAreaPrimitive.Viewport className="thread-viewport" asChild>
       <ThreadPrimitive.Viewport className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" turnAnchor="top">
         <AuiIf condition={(state) => state.thread.messages.filter((message) => message.role === 'user').length >= 4}>
           <ConversationMapAui className="max-md:hidden" />
@@ -564,13 +651,23 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
             <div className="my-auto flex flex-col px-2 pb-8">
               <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
               <div className="mt-4 flex flex-col">
-                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/3 hover:text-foreground" prompt={prompt} send={false}><span className="font-mono text-[10px] text-primary/70">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
+                <ThreadPrimitive.Suggestions>
+                  {({ suggestion }) => <SuggestionPrimitive.Trigger key={suggestion.prompt} send={false} asChild>
+                    <button type="button" className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/3 hover:text-foreground">
+                      <span className="font-mono text-[10px] text-primary/70">&gt;</span>
+                      <SuggestionPrimitive.Title />
+                    </button>
+                  </SuggestionPrimitive.Trigger>}
+                </ThreadPrimitive.Suggestions>
               </div>
             </div>
           </AuiIf>
           <div className="mb-14 flex flex-col gap-y-4 empty:hidden">
             <ThreadPrimitive.Messages>
-              {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} isRunning={isRunning} />}
+              {({ message }) => {
+                const acp = (message.metadata?.custom as { acp?: { protocolMessageId?: string } } | undefined)?.acp
+                return <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} isRunning={isRunning} timing={acp?.protocolMessageId ? messageTimings[acp.protocolMessageId] : undefined} />
+              }}
             </ThreadPrimitive.Messages>
             <AcpPermissionQueue events={events} onError={setError} />
             {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}
@@ -581,8 +678,8 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
               <ComposerPrimitive.TriggerPopoverRoot>
               <ComposerPrimitive.Root className="relative flex w-full flex-col">
                 <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
-                  <ComposerPrimitive.Attachments>{({ attachment }) => <div className="flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name /><AttachmentPrimitive.Remove className="ml-auto rounded p-1 hover:bg-muted" aria-label={`Remove ${attachment.name}`}><X size={13} /></AttachmentPrimitive.Remove></div>}</ComposerPrimitive.Attachments>
-                  <ComposerPrimitive.Input disabled={isRunning || configPending} placeholder="Send a message…" rows={1} className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60 disabled:cursor-not-allowed disabled:opacity-60" />
+                  <ComposerAttachments />
+                  <ChatComposerInput configPending={configPending} />
                   <ComposerPrimitive.TriggerPopover char="/" adapter={slashAdapter} className="absolute bottom-full left-2 z-50 mb-2 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-lg">
                     <ComposerPrimitive.TriggerPopover.Action removeOnExecute onExecute={(item) => {
                       if (item.id === 'stop') void onCancel()
@@ -600,6 +697,12 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
                     <div className="flex items-center gap-1.5">
                       <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>
                       <RuntimeContextUsage />
+                      <AuiIf condition={(state) => state.composer.dictation == null}>
+                        <ComposerPrimitive.Dictate className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-40" aria-label="Start voice dictation" title="Start voice dictation"><Mic size={15} /></ComposerPrimitive.Dictate>
+                      </AuiIf>
+                      <AuiIf condition={(state) => state.composer.dictation != null}>
+                        <ComposerPrimitive.StopDictation className="inline-flex size-8 items-center justify-center rounded-full bg-primary/10 text-primary hover:bg-primary/15" aria-label="Stop voice dictation" title="Stop voice dictation"><CircleStop size={15} /></ComposerPrimitive.StopDictation>
+                      </AuiIf>
                       {isRunning ? <ComposerPrimitive.Cancel className="inline-flex size-8 items-center justify-center rounded-full bg-destructive text-destructive-foreground hover:opacity-90" aria-label="Stop generating" title="Stop generating"><CircleStop size={15} /></ComposerPrimitive.Cancel> : <ComposerPrimitive.Send disabled={configPending} className="inline-flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground disabled:opacity-50" aria-label="Send message" title="Send message"><Send size={15} /></ComposerPrimitive.Send>}
                     </div>
                   </div>
@@ -610,7 +713,10 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
+      </ScrollAreaPrimitive.Viewport>
+      <ScrollBar />
     </ThreadPrimitive.Root>
+    </ScrollAreaPrimitive.Root>
     </div>
     {nativeSubagentPanel && (nativeInspectorTarget ? createPortal(nativeSubagentPanel, nativeInspectorTarget) : nativeSubagentPanel)}
   </div></AssistantRuntimeProvider>

@@ -2038,6 +2038,7 @@ body .studio-shell .chat-primary-thread { min-height: 0; }
 body .studio-shell .main-area:has(.chat-create-page) { display: flex; height: calc(100dvh - 48px); min-height: 0; flex-direction: column; overflow: hidden; }
 body .studio-shell .page-scroll:has(.chat-create-page) { min-height: 0; flex: 1 1 auto; overflow-x: hidden; overflow-y: auto; }
 .studio-shell .chat-create-page { height: auto; min-height: 100%; overflow: visible; }
+.thread-viewport > [data-radix-scroll-area-content] { display: flex; flex-direction: column; align-items: center; align-self: stretch; background: inherit; }
 @media (max-width: 560px) {
   .studio-shell .page-heading h1 { font-size: 24px; }
   .studio-shell .page-description { font-size: 14px; }

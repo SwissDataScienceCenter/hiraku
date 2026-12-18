@@ -1,23 +1,27 @@
-import { memo } from "react";
-import { Streamdown } from "streamdown";
+import {
+  StreamdownTextPrimitive,
+  normalizeMathDelimiters,
+} from "@assistant-ui/react-streamdown";
+
 import { code } from "@streamdown/code";
-import { math } from "@streamdown/math";
+import { createMathPlugin } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
-import type { TextMessagePartComponent } from "@assistant-ui/react";
+
+import "katex/dist/katex.min.css";
+
+const math = createMathPlugin({
+  singleDollarTextMath: true,
+});
 
 const plugins = { code, math, mermaid };
 
-export const StreamingMarkdown: TextMessagePartComponent = memo(
-  function StreamingMarkdown({ text, status }) {
-    return (
-      <Streamdown
-        mode="streaming"
-        plugins={plugins}
-        isAnimating={status.type === "running"}
-        className="min-w-0 text-sm leading-relaxed"
-      >
-        {text}
-      </Streamdown>
-    );
-  },
-);
+export function StreamingMarkdown() {
+  return (
+    <StreamdownTextPrimitive
+      plugins={plugins}
+      preprocess={normalizeMathDelimiters}
+      shikiTheme={["github-light", "github-dark"]}
+      className="aui-md"
+    />
+  );
+}

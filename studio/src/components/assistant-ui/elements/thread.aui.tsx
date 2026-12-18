@@ -8,7 +8,7 @@ import {
 import { File, getFileHref } from "@/components/assistant-ui/elements/file";
 import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/follow-up-suggestions.aui";
 import { Image as MessageImage } from "@/components/assistant-ui/elements/image";
-import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
+import { StreamingMarkdown } from "@/components/assistant-ui/elements/streaming-markdown";
 import {
   Reasoning,
   ReasoningContent,
@@ -755,7 +755,7 @@ const AssistantMessage: FC = () => {
                 );
               }
               case "text":
-                return <MarkdownText />;
+                return <StreamingMarkdown />;
               case "reasoning":
                 return <Reasoning {...part} />;
               case "tool-call":
