@@ -2,6 +2,7 @@ import {
   Brain, ChevronDown, CircleCheck, FileText, FlaskConical, Globe, LoaderCircle,
   Network, Pencil, Search, Settings, TerminalSquare, Trash2, Wrench, X,
 } from 'lucide-react'
+import { useState } from 'react'
 import { Image as AssistantImage } from '@/components/assistant-ui/elements/image'
 import { describeToolCall, toolActivityLabel, toolActivitySubject } from './tool-display'
 
@@ -19,7 +20,7 @@ export function AcpToolCall(part: ToolCallProps) {
   const details = describeToolCall(part)
   const output = details.output !== undefined ? details.output : details.content
   const [expanded, setExpanded] = useState(false)
-  const outputImage = findImageSource(output)
+  const outputImage = expanded ? findImageSource(output) : undefined
   const input = details.input
   const args = input && typeof input === 'object' ? input as Record<string, unknown> : {}
   const command = args.command ?? args.cmd
@@ -53,14 +54,14 @@ export function AcpToolCall(part: ToolCallProps) {
       </span>
       <ChevronDown className="assistant-tool-call-chevron" size={14} />
     </summary>
-    <div className="assistant-tool-call-content">
+    {expanded && <div className="assistant-tool-call-content">
       {details.title && <><strong>Operation</strong><pre>{details.title}</pre></>}
       <strong>Input</strong>
-      {expanded && <pre>{input === part.args ? part.argsText || JSON.stringify(input, null, 2) : JSON.stringify(input, null, 2)}</pre>}
+      <pre>{input === part.args ? part.argsText || JSON.stringify(input, null, 2) : JSON.stringify(input, null, 2)}</pre>
       {outputImage
         ? <><strong>Result</strong><AssistantImage type="image" image={outputImage} status={{ type: 'complete' }} /></>
-        : output != null && expanded && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
-    </div>
+        : output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
+    </div>}
   </details>
 }
 
@@ -89,4 +90,3 @@ function findImageSource(value: unknown, depth = 0): string | undefined {
   }
   return undefined
 }
-import { useState } from 'react'

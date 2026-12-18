@@ -433,6 +433,7 @@ def test_cancel_queued_prompt_does_not_execute_it(tmp_path, monkeypatch):
 @pytest.mark.parametrize("restore_fail", [False, True])
 def test_idle_keeper_recovery_uses_native_restore(tmp_path, monkeypatch, restore_fail):
     async def run():
+        monkeypatch.setenv("HIRAKU_MOCK_REPLAY", "1")
         runtime, sessions, engine, _root = _runtime(
             tmp_path, monkeypatch, restore_fail=restore_fail
         )
@@ -463,6 +464,16 @@ def test_idle_keeper_recovery_uses_native_restore(tmp_path, monkeypatch, restore
                 row = db.get(AgentSession, session.id)
                 assert row.recovery_attempts == 1
                 assert row.native_session_id == "mock-native-session"
+                messages = db.scalars(
+                    select(SessionEvent).where(
+                        SessionEvent.session_id == session.id,
+                        SessionEvent.kind == "agent_message_chunk",
+                    )
+                )
+                assert all(
+                    item.payload.get("content", {}).get("text") != "historical replay"
+                    for item in messages
+                )
         finally:
             with sessions() as db:
                 row = db.get(AgentSession, session.id)

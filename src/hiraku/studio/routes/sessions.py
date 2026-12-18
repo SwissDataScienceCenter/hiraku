@@ -1086,7 +1086,12 @@ def stream_session_events(
                 for row in rows
             ]
 
-    return _event_stream(request, after, read_after)
+    return _event_stream(
+        request,
+        after,
+        read_after,
+        poll_interval=getattr(request.app.state, "session_event_poll_interval", 0.075),
+    )
 
 
 @router.post(

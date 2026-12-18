@@ -5,8 +5,10 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/CI.yml':
         - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v6.3.0'
         - 'actions/setup-python@v6.3.0'
         - 'astral-sh/setup-uv@v6.8.0'
+        - 'oven-sh/setup-bun@v2.2.0'
     '.github/workflows/docs.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/configure-pages@v6.0.0'
@@ -46,6 +48,11 @@ dependencies:
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
         owner_id: 44036562
         repo_id: 192626254
+    'actions/setup-node@v6.3.0':
+        ref: 'v6.3.0'
+        commit: 'sha1-53b83947a5a98c8d113130e565377fae1a50d02f'
+        owner_id: 44036562
+        repo_id: 189476904
     'actions/setup-python@v6.3.0':
         ref: 'v6.3.0'
         commit: 'sha1-ece7cb06caefa5fff74198d8649806c4678c61a1'

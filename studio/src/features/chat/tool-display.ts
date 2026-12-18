@@ -48,12 +48,13 @@ export function describeToolCall(part: {
     const update = record(record(notification)?.update)
     return typeof update?.name === 'string' ? update.name : undefined
   }).find(Boolean)
-  const title = typeof acp?.title === 'string' ? acp.title : undefined
+  const nativeTitle = typeof acp?.title === 'string' ? acp.title : undefined
+  const title = nativeTitle && !GENERIC_TOOL_NAME.test(nativeTitle) ? nativeTitle : undefined
   const genericName = GENERIC_TOOL_NAME.test(part.toolName)
   const has = (key: keyof AcpToolDetails) => acp !== undefined && Object.hasOwn(acp, key)
   return {
-    name: (typeof acp?.name === 'string' ? acp.name : undefined)
-      ?? nativeName ?? (genericName ? title : part.toolName) ?? 'Tool call',
+    name: (typeof acp?.name === 'string' && !GENERIC_TOOL_NAME.test(acp.name) ? acp.name : undefined)
+      ?? nativeName ?? (genericName ? title ?? part.toolName : part.toolName) ?? 'Tool call',
     ...(title && title !== nativeName ? { title } : {}),
     kind: typeof acp?.kind === 'string' ? acp.kind : 'other',
     status: typeof acp?.status === 'string' ? acp.status : part.status?.type,
@@ -64,8 +65,11 @@ export function describeToolCall(part: {
 }
 
 export function toolActivityLabel(name: string, kind: string): string {
-  const key = name.split(/[./]/).at(-1)?.replace(/^mcp__[^_]+__/, '') ?? name
-  return TOOL_LABELS[key] ?? TOOL_LABELS[kind] ?? key.replaceAll('_', ' ')
+  const key = name.replace(/^mcp__/, '').replace(/__/g, ' · ').replace(/_/g, ' ')
+  const tail = key.split(/[./]/).at(-1) ?? key
+  const normalized = tail.trim()
+  if (!normalized || GENERIC_TOOL_NAME.test(normalized)) return TOOL_LABELS[kind] ?? 'Tool call'
+  return TOOL_LABELS[normalized] ?? TOOL_LABELS[kind] ?? normalized
 }
 
 export function toolActivitySubject(input: unknown): string | undefined {

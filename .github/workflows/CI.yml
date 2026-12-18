@@ -11,6 +11,25 @@ permissions:
   contents: read
   code-quality: write
 jobs:
+  studio:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v6.3.0
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: '1.3.5'
+      - run: bun install --frozen-lockfile
+      - run: npm test
+      - run: npx tsc -b
+      - run: npm run build
+      - run: npm run lint
+
   test:
     name: Test (Python ${{ matrix.python-version }})
     strategy:

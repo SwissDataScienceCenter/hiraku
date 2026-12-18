@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -23,6 +24,9 @@ def stream_events(
     request: Request,
     after: int,
     read_after: Callable[[int], list[tuple[int, dict[str, Any]]]],
+    *,
+    poll_interval: float = 2.0,
+    heartbeat_interval: float = 15.0,
 ) -> StreamingResponse:
     """Stream persisted events using the HTTP server-sent events protocol."""
     header_cursor = request.headers.get("last-event-id", "0")
@@ -36,14 +40,19 @@ def stream_events(
 
     async def events():
         current_cursor = cursor
+        last_heartbeat = 0.0
         while not await request.is_disconnected():
             rows = await asyncio.to_thread(read_after, current_cursor)
             for event_id, data in rows:
                 current_cursor = event_id
                 yield f"id: {event_id}\ndata: {json.dumps(data)}\n\n"
-            if not rows:
+            if rows:
+                continue
+            now = time.monotonic()
+            if now - last_heartbeat >= heartbeat_interval:
                 yield ": keep-alive\n\n"
-            await asyncio.sleep(2)
+                last_heartbeat = now
+            await asyncio.sleep(poll_interval)
 
     return StreamingResponse(
         events(),

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
@@ -6,7 +6,6 @@ import {
   ActionBarMorePrimitive, AuiIf, AssistantRuntimeProvider, AttachmentPrimitive, ComposerPrimitive,
   ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState,
   CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
-  groupPartByType,
   type ThreadMessageLike,
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
@@ -23,6 +22,7 @@ import { useProjectsQuery } from '@/features/projects/queries'
 import { isElicitationRequest } from './event-projection'
 import { HirakuAcpAdapter } from './hiraku-acp-adapter'
 import { AcpToolCall } from './AcpToolCall'
+import { activityLabel, chatGroupBy, isActivityRunning } from './activity-groups'
 import { AcpPermissionQueue } from './AcpPermissionQueue'
 import { isModeConfigOption, readSessionConfigOptions } from './config-options'
 import type { SessionConfigOption, SessionEvent, SessionEventPayload } from './types'
@@ -34,7 +34,7 @@ import MarkdownContent from '@/components/MarkdownContent'
 import SessionInspectorContext from '@/pages/SessionInspectorContext'
 import { TypingIndicator } from '@/components/assistant-ui/elements/typing-indicator'
 import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text'
-import { Reasoning } from '@/components/assistant-ui/elements/reasoning.aui'
+import { Reasoning, ReasoningRoot, ReasoningTrigger, ReasoningContent, ReasoningText } from '@/components/assistant-ui/elements/reasoning.aui'
 import { File } from '@/components/assistant-ui/elements/file'
 import { Image as MessageImage } from '@/components/assistant-ui/elements/image'
 import { ErrorState } from '@/components/assistant-ui/elements/error-state'
@@ -58,6 +58,11 @@ function configChoices(option: SessionConfigOption) {
 type NativeSubagent = {
   id: string; title?: string; description?: string; state?: SessionEventPayload['state']
   capabilities?: SessionEventPayload['capabilities']; cwd?: string | null
+}
+class NativeSessionIdentity {
+  id: string | null | undefined
+  constructor(id: string | null | undefined) { this.id = id }
+  update(id: string) { this.id = id }
 }
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 class PdfAttachmentAdapter implements AttachmentAdapter {
@@ -189,49 +194,53 @@ function RuntimeContextUsage() {
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
-const chatGroupBy = groupPartByType({ 'tool-call': ['group-tool'] })
-
-function ChatToolGroup({ group, children }: { group: MessagePrimitive.GroupedParts.GroupPart; children: ReactNode }) {
+function ChatToolGroup({ group, children, isRunning, chain = false }: { group: MessagePrimitive.GroupedParts.GroupPart; children: ReactNode; isRunning: boolean; chain?: boolean }) {
   const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined)
-  const active = group.counts.running > 0 || group.counts.requiresAction > 0
+  const active = (isRunning && group.counts.running > 0) || group.counts.requiresAction > 0
   const failed = group.counts.incomplete > 0
   const open = userOpen ?? (active || failed)
   return <ToolGroupRoot variant="ghost" open={open} onOpenChange={setUserOpen}>
-    <ToolGroupTrigger count={group.indices.length} active={active} label={active ? `In progress · ${group.indices.length} actions` : failed ? `Activity · ${group.indices.length} actions, some need review` : `Activity · ${group.indices.length} actions`} />
+    <ToolGroupTrigger count={group.indices.length} active={active} label={chain ? (active ? 'Activity in progress' : failed ? 'Activity · needs review' : 'Activity') : activityLabel(group.indices.length, active, failed)} />
     <ToolGroupContent>{children}</ToolGroupContent>
   </ToolGroupRoot>
 }
-function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: () => Promise<void> }) {
+const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunning }: { message: ChatMessage; onRetry?: () => Promise<void>; isRunning: boolean }) {
   const previousCreatedAt = useAuiState((state) =>
     state.message.index > 0 ? state.thread.messages[state.message.index - 1]?.createdAt : undefined,
   )
   const day = dateFormat.format(message.createdAt)
   const newDay = !previousCreatedAt || dateFormat.format(previousCreatedAt) !== day
-  const waiting = message.role === 'assistant' && message.status?.type === 'running' && message.content.length === 0
+  const running = message.role === 'assistant' && isActivityRunning(isRunning, message.status?.type)
+  const waiting = running && message.content.length === 0
   const failed = message.role === 'assistant' && message.status?.type === 'incomplete' && message.status.reason === 'error'
   const detail = failed && typeof message.status.error === 'string' ? message.status.error : 'The agent could not complete this response.'
 
   return <>
     {newDay && <div role="separator" className="my-2 flex items-center gap-3 px-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />{day}<span className="h-px flex-1 bg-border" /></div>}
-    <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full px-2 text-sm leading-relaxed', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
+    <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full break-words px-2 text-sm leading-relaxed [&_.aui-md_p]:my-3 [&_.aui-md_p:first-child]:mt-0 [&_.aui-md_p:last-child]:mb-0', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
       <MessagePrimitive.GroupedParts groupBy={chatGroupBy}>
         {({ part, children }) => {
           switch (part.type) {
-            case 'group-tool': return <ChatToolGroup group={part}>{children}</ChatToolGroup>
+            case 'group-chainOfThought': return <ChatToolGroup group={part} isRunning={isRunning} chain>{children}</ChatToolGroup>
+            case 'group-tool': return <ChatToolGroup group={part} isRunning={isRunning}>{children}</ChatToolGroup>
+            case 'group-reasoning': {
+              const active = isActivityRunning(isRunning, part.status.type)
+              return <ReasoningRoot variant="ghost" streaming={active}><ReasoningTrigger active={active} /><ReasoningContent aria-busy={active}><ReasoningText>{children}</ReasoningText></ReasoningContent></ReasoningRoot>
+            }
             case 'text': return <MarkdownText />
             case 'tool-call': return part.toolUI ?? <AcpToolCall {...part} />
             case 'reasoning': return <Reasoning {...part} />
             case 'file': return <File {...part} />
             case 'image': return <MessageImage {...part} />
             case 'data': return part.dataRendererUI
-            case 'indicator': return <TypingIndicator variant="bare" />
+            case 'indicator': return isRunning ? <TypingIndicator variant="bare" /> : null
             default: return null
           }
         }}
       </MessagePrimitive.GroupedParts>
       {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
       {failed && <MessageFailure detail={detail} onRetry={onRetry} />}
-      {message.role === 'assistant' && message.status?.type !== 'running' && <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
+      {message.role === 'assistant' && !running && <ActionBarPrimitive.Root autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
         <ActionBarPrimitive.Copy aria-label="Copy response" title="Copy response" className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-accent"><Copy size={13} /></ActionBarPrimitive.Copy>
         <ActionBarMorePrimitive.Root>
           <ActionBarMorePrimitive.Trigger aria-label="More message actions" title="More" className="inline-flex size-7 items-center justify-center rounded-md hover:bg-accent"><MoreHorizontal size={15} /></ActionBarMorePrimitive.Trigger>
@@ -243,10 +252,10 @@ function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: 
         </ActionBarMorePrimitive.Root>
       </ActionBarPrimitive.Root>}
       {message.role === 'user' && <MessagePrimitive.Attachments>{({ attachment }) => <AttachmentPrimitive.Root className="mt-2 inline-flex items-center gap-2 rounded-lg border bg-background px-2 py-1.5 text-xs"><Paperclip size={13} /><AttachmentPrimitive.Name />{attachment.content?.some((part) => part.type === 'image') && <img className="ml-1 size-10 rounded object-cover" src={(attachment.content?.find((part) => part.type === 'image') as { image: string }).image} alt={attachment.name} />}</AttachmentPrimitive.Root>}</MessagePrimitive.Attachments>}
-      {message.role === 'assistant' && message.status?.type !== 'running' && <time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="mt-2 block text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time>}
+      {message.role === 'assistant' && !running && <time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="mt-2 block text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time>}
     </MessagePrimitive.Root>
   </>
-}
+})
 
 function MessageFailure({ detail, onRetry }: { detail: string; onRetry?: () => Promise<void> }) {
   const [retrying, setRetrying] = useState(false)
@@ -342,7 +351,7 @@ export function SessionChat(props: { projectId: string; session: Session; chatId
   const projects = useProjectsQuery()
   const projectPath = projects.data?.find((project) => project.id === props.projectId)?.path
   if (!projectPath) return <p className="p-6 text-sm text-muted-foreground">{projects.isLoading ? 'Loading project…' : 'Could not load the project workspace.'}</p>
-  return <SessionChatBody key={`${props.session.id}:${projectPath}`} {...props} projectPath={projectPath} />
+  return <SessionChatBody key={`${props.projectId}:${props.session.id}:${props.session.agent}:${props.session.worktree_path ?? projectPath}`} {...props} projectPath={projectPath} />
 }
 
 function SessionChatBody({ projectId, session, projectPath, onRetry }: { projectId: string; session: Session; projectPath: string; chatId?: string; onRetry?: () => Promise<void> }) {
@@ -358,22 +367,31 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
   const [stoppingNativeIds, setStoppingNativeIds] = useState<Set<string>>(() => new Set())
   const [observedNativeSessionId, setNativeSessionId] = useState(session.native_session_id)
   const nativeSessionId = session.native_session_id ?? observedNativeSessionId
+  const [nativeSessionIdentity] = useState(() => new NativeSessionIdentity(nativeSessionId))
   const attachmentAdapter = useMemo(() => createStudioAttachmentAdapter(), [])
   const [pendingPromptIds, setPendingPromptIds] = useState<string[]>([])
   const base = `/api/v1/projects/${projectId}/sessions/${session.id}`
 
   const receiveEvent = useCallback((event: SessionEvent, replay = false) => {
     // The adapter deduplicates durable event IDs and delivers replay before live SSE.
-    setEvents((current) => [...current, event])
+    const nativeId = event.payload.acp_session_id
+    if (['permission_request', 'permission_response', 'elicitation_request', 'elicitation_response', 'subagent_update'].includes(event.kind)
+      || (typeof nativeId === 'string' && nativeId !== nativeSessionIdentity.id)) {
+      setEvents((current) => [...current, event])
+    }
     if (event.kind === 'prompt' && event.payload.client_id) {
       setPendingPromptIds((current) => current.includes(event.payload.client_id!) ? current : [...current, event.payload.client_id!])
       setIsRunning(true)
       if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
     if (event.kind === 'session_config_options') {
-      if (event.payload.acp_session_id) setNativeSessionId(event.payload.acp_session_id)
+      if (event.payload.acp_session_id) {
+        nativeSessionIdentity.update(event.payload.acp_session_id)
+        setNativeSessionId(event.payload.acp_session_id)
+      }
     }
     if (event.kind === 'agent_capabilities' && event.payload.acp_session_id) {
+      nativeSessionIdentity.update(event.payload.acp_session_id)
       setNativeSessionId(event.payload.acp_session_id)
     }
     if (event.kind === 'config_option_error') {
@@ -391,7 +409,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
       setIsRunning(false)
       if (!replay) void queryClient.invalidateQueries({ queryKey: projectKeys.sessions(projectId) })
     }
-  }, [projectId, queryClient])
+  }, [nativeSessionIdentity, projectId, queryClient])
 
   const onCancel = useCallback(async () => {
     const clientId = pendingPromptIds.at(-1)
@@ -400,7 +418,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not stop generation') }
   }, [base, pendingPromptIds])
 
-  const adapter = useMemo(() => new HirakuAcpAdapter({
+  const [adapter] = useState(() => new HirakuAcpAdapter({
     projectId,
     agent: session.agent,
     workspace: session.worktree_path ?? projectPath,
@@ -408,7 +426,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     onEvent: receiveEvent,
     onRunState: setIsRunning,
     onError: (problem) => setError(problem instanceof Error ? problem.message : 'ACP session error'),
-  }), [projectId, projectPath, receiveEvent, session])
+  }))
   const runtime = useAcpRuntime({
     connection: { type: 'adapter', adapter },
     workspace: { cwd: session.worktree_path ?? projectPath },
@@ -537,7 +555,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
     <div className="assistant-session-main">
     {error && <p className="form-error chat-error" role="alert">{error}</p>}
     <ThreadPrimitive.Root className="aui-root flex h-full min-h-0 flex-col">
-      <ThreadPrimitive.Viewport className="relative flex min-h-0 flex-1 flex-col overflow-y-auto scroll-smooth" turnAnchor="top">
+      <ThreadPrimitive.Viewport className="relative flex min-h-0 flex-1 flex-col overflow-y-auto" turnAnchor="top">
         <AuiIf condition={(state) => state.thread.messages.filter((message) => message.role === 'user').length >= 4}>
           <ConversationMapAui className="max-md:hidden" />
         </AuiIf>
@@ -552,7 +570,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
           </AuiIf>
           <div className="mb-14 flex flex-col gap-y-4 empty:hidden">
             <ThreadPrimitive.Messages>
-              {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} />}
+              {({ message }) => <ChatMessageRow message={message as ChatMessage} onRetry={onRetry} isRunning={isRunning} />}
             </ThreadPrimitive.Messages>
             <AcpPermissionQueue events={events} onError={setError} />
             {elicitationRequests.map((event) => <ElicitationCard key={event.id} event={event} base={base} onError={setError} response={events.find((reply) => reply.kind === 'elicitation_response' && reply.payload.elicitation_id === event.payload.elicitation_id)?.payload} />)}

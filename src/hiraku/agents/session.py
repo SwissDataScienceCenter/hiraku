@@ -145,6 +145,7 @@ async def _run_acp(
     root_session_id: str | None = None
     active_prompt_id: str | None = None
     active_v2_tracker: dict | None = None
+    restoring_v1 = False
     session_config_options = []
     config_options_by_session: dict[str, list] = {}
 
@@ -156,6 +157,15 @@ async def _run_acp(
     async def on_update(session_id: str, update: object) -> None:
         nonlocal active_v2_tracker
         update_kind = getattr(update, "session_update", None)
+        if restoring_v1 and update_kind in {
+            "user_message_chunk",
+            "agent_message_chunk",
+            "agent_thought_chunk",
+            "tool_call",
+            "tool_call_update",
+            "plan",
+        }:
+            return
         if (
             protocol_version == 2
             and session_id == root_session_id
@@ -526,11 +536,15 @@ async def _run_acp(
                         native_id = state["native_session_id"]
                         root_session_id = native_id
 
-                        response = await conn.load_session(
-                            cwd=str(worktree),
-                            session_id=native_id,
-                            mcp_servers=[mcp_v1],
-                        )
+                        restoring_v1 = True
+                        try:
+                            response = await conn.load_session(
+                                cwd=str(worktree),
+                                session_id=native_id,
+                                mcp_servers=[mcp_v1],
+                            )
+                        finally:
+                            restoring_v1 = False
                     else:
                         response = await conn.new_session(
                             cwd=str(worktree),

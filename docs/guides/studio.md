@@ -78,6 +78,8 @@ Start a chat from **Chats** or **New session** in the sidebar. If the agent offe
 model or reasoning settings, Studio shows those choices before or during the
 conversation. Agent requests for permission or additional information appear in
 the chat for you to answer.
+Consecutive reasoning and tool calls appear together in collapsible activity
+sections; the agent's response remains in the conversation.
 
 Each chat works in its own copy of the project under
 `.hiraku/studio/worktrees/`. Use **Changes** to review files the agent changed;
@@ -91,6 +93,15 @@ still running during a restart, Studio marks it interrupted instead of sending
 it again.
 For ACP v1 sessions, a cancellation requested for a prompt waiting behind another
 turn prevents that waiting prompt from being sent to the agent.
+
+ACP v1 is the default. ACP v2 remains experimental: notification deduplication
+and compatibility with the Studio conversation frontend need further work before
+v2 sessions can be considered reliable.
+
+Studio starts agents in detached worktrees and supplies the Hiraku MCP server.
+Relative tracking paths resolve inside that worktree; local data that is not in
+the worktree is not automatically copied there. Availability of MCP tools and
+skills also depends on the selected agent and its ACP implementation.
 
 ## Run a workflow
 

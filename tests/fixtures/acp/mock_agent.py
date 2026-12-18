@@ -78,6 +78,12 @@ class MockAgent(Agent):
     async def load_session(self, cwd, session_id, mcp_servers=None, **kwargs):
         if os.environ.get("HIRAKU_MOCK_RESTORE_FAIL") == "1":
             raise RuntimeError("mock restoration rejected")
+        if os.environ.get("HIRAKU_MOCK_REPLAY") == "1":
+            assert self.connection is not None
+            await self.connection.session_update(
+                session_id,
+                AgentMessageChunk(content=TextContentBlock(text="historical replay")),
+            )
         return LoadSessionResponse()
 
     async def set_config_option(self, config_id, session_id, value, **kwargs):

@@ -7,7 +7,6 @@
       "dependencies": {
         "@assistant-ui/react": "^0.15.38",
         "@assistant-ui/react-markdown": "^0.14.26",
-        "@assistant-ui/react-streamdown": "^0.3.23",
         "@base-ui/react": "^1.9.0",
         "@hafbit/react-acp": "^0.1.9",
         "@shikijs/langs": "^4.6.1",
@@ -73,8 +72,6 @@
     "@assistant-ui/react": ["@assistant-ui/react@0.15.40", "", { "dependencies": { "@assistant-ui/core": "^0.3.40", "@assistant-ui/store": "^0.3.26", "@assistant-ui/tap": "^0.9.28", "assistant-cloud": "^0.3.1", "assistant-stream": "^0.3.60", "radix-ui": "^1.8.2", "react-textarea-autosize": "^8.5.9", "safe-content-frame": "^0.0.34", "zod": "^4.6.7", "zustand": "^5.1.0" }, "peerDependencies": { "@types/react": "*", "@types/react-dom": "*", "react": "^18 || ^19", "react-dom": "^18 || ^19" }, "optionalPeers": ["@types/react", "@types/react-dom"] }, "sha512-mv1tf6qApymeLrQi6FulU0MkYDcANFfWk+NfRd48LkrSfZqWtYMCGkC3sUXk2BAfpYXdjMzjrU6mHmHd2HO89w=="],
 
     "@assistant-ui/react-markdown": ["@assistant-ui/react-markdown@0.14.27", "", { "dependencies": { "@radix-ui/react-primitive": "^2.2.1", "@types/hast": "^3.0.5", "classnames": "^2.5.1", "micromark-util-html-tag-name": "^2.0.1", "react-markdown": "^10.1.0" }, "peerDependencies": { "@assistant-ui/react": "^0.15.0", "@types/react": "*", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-GpeYzaLut5HYyh6O/Irj1MGaSSZOp3xsfay7QOFndug4T6dNGtNeO988wSOYZG9W2re5gJM1ModP7V3Ppsjy8Q=="],
-
-    "@assistant-ui/react-streamdown": ["@assistant-ui/react-streamdown@0.3.24", "", { "dependencies": { "@assistant-ui/react-markdown": "^0.14.27", "@types/hast": "^3.0.5", "micromark-util-html-tag-name": "^2.0.1", "rehype-harden": "^1.1.9", "rehype-raw": "^7.0.0", "rehype-sanitize": "^6.0.0", "remark-rehype": "^11.1.2", "remend": "^1.5.1", "streamdown": "^2.8.1" }, "peerDependencies": { "@assistant-ui/react": "^0.15.0", "@streamdown/cjk": "^1.0.0", "@streamdown/code": "^1.0.0 || ^2.0.0", "@streamdown/math": "^1.0.0", "@streamdown/mermaid": "^1.0.0", "@types/react": "*", "react": "^18 || ^19" }, "optionalPeers": ["@streamdown/cjk", "@streamdown/code", "@streamdown/math", "@streamdown/mermaid", "@types/react"] }, "sha512-GwHz2S3r6K1XIb5cUkleIhJX3VvWkPllYNJEPGLXoD4UnCT/xJJ5tQbAOLJ1oRswZL2hXspEpZLrTTlnNkuKDw=="],
 
     "@assistant-ui/store": ["@assistant-ui/store@0.3.26", "", { "peerDependencies": { "@assistant-ui/tap": "^0.9.28", "@types/react": "*", "react": "^18 || ^19" }, "optionalPeers": ["@types/react", "react"] }, "sha512-4wkdkBcHzkdxL8cltYTvqMrxSTRS9ZhU+pdfGdBYxSEfveydW+rzABw+TQLqJdTXphQpBszl7+8qSynPj948Ag=="],
 

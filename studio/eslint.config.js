@@ -20,7 +20,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['@/components/assistant-ui/elements/**/*.{ts,tsx}'],
+    files: ['src/components/assistant-ui/elements/**/*.{ts,tsx}'],
     rules: {
       'react-hooks/refs': 'off',
       'react-hooks/immutability': 'off',

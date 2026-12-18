@@ -767,7 +767,17 @@ def test_stdio_session(tmp_path: Path) -> None:
             async with ClientSession(read, write, read_timeout_seconds=30) as client:
                 await client.initialize()
                 tools = await client.list_tools()
-                assert "record_create" in {tool.name for tool in tools.tools}
+                assert {
+                    "project_info",
+                    "record_list",
+                    "record_show",
+                    "record_create",
+                    "leaderboard_list",
+                    "runs",
+                    "job_list",
+                    "job_status",
+                    "job_logs",
+                } <= {tool.name for tool in tools.tools}
                 assert (
                     str((await client.list_resources()).resources[0].uri)
                     == "hiraku://catalog"
