@@ -110,7 +110,11 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
     for (const notification of replayedNotifications) {
       replayedState = reduceAcpThreadState(replayedState, { type: 'session.update', notification })
     }
-    assert.equal(replayedState.sessions['session-1']?.messages.find((message) => message.id === 'assistant-1')?.status?.type, 'running', 'ACP v1 history has no turn-complete notification')
+    // The reducer supports completion, but the adapter has no public controller
+    // callback for dispatching this event during replay.
+    assert.equal(replayedState.sessions['session-1']?.messages.find((message) => message.id === 'assistant-1')?.status?.type, 'running')
+    replayedState = reduceAcpThreadState(replayedState, { type: 'session.prompt_stopped', sessionId: 'session-1', response: { stopReason: 'end_turn' } })
+    assert.equal(replayedState.sessions['session-1']?.messages.find((message) => message.id === 'assistant-1')?.status?.type, 'complete')
 
     await new Promise<void>((resolve) => setImmediate(resolve))
     assert.ok(resolvePermission, 'pending server permission is restored into react-acp')

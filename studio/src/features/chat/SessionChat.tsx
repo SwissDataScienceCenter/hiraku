@@ -22,6 +22,7 @@ import { projectKeys } from '@/features/projects/queries'
 import { useProjectsQuery } from '@/features/projects/queries'
 import { isElicitationRequest } from './event-projection'
 import { HirakuAcpAdapter } from './hiraku-acp-adapter'
+import { AcpToolCall } from './AcpToolCall'
 import { AcpPermissionQueue } from './AcpPermissionQueue'
 import { isModeConfigOption, readSessionConfigOptions } from './config-options'
 import type { SessionConfigOption, SessionEvent, SessionEventPayload } from './types'
@@ -32,6 +33,10 @@ import { cn } from '@/lib/utils'
 import MarkdownContent from '@/components/MarkdownContent'
 import SessionInspectorContext from '@/pages/SessionInspectorContext'
 import { TypingIndicator } from '@/components/assistant-ui/elements/typing-indicator'
+import { MarkdownText } from '@/components/assistant-ui/elements/markdown-text'
+import { Reasoning } from '@/components/assistant-ui/elements/reasoning.aui'
+import { File } from '@/components/assistant-ui/elements/file'
+import { Image as MessageImage } from '@/components/assistant-ui/elements/image'
 import { ErrorState } from '@/components/assistant-ui/elements/error-state'
 import { AgentPlan } from '@/components/assistant-ui/elements/agent-plan'
 import { ToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
@@ -211,8 +216,17 @@ function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: 
     <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full px-2 text-sm leading-relaxed', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
       <MessagePrimitive.GroupedParts groupBy={chatGroupBy}>
         {({ part, children }) => {
-          if (part.type === 'group-tool') return <ChatToolGroup group={part} children={children} />
-          return null
+          switch (part.type) {
+            case 'group-tool': return <ChatToolGroup group={part}>{children}</ChatToolGroup>
+            case 'text': return <MarkdownText />
+            case 'tool-call': return part.toolUI ?? <AcpToolCall {...part} />
+            case 'reasoning': return <Reasoning {...part} />
+            case 'file': return <File {...part} />
+            case 'image': return <MessageImage {...part} />
+            case 'data': return part.dataRendererUI
+            case 'indicator': return <TypingIndicator variant="bare" />
+            default: return null
+          }
         }}
       </MessagePrimitive.GroupedParts>
       {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
