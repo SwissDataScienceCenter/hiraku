@@ -88,6 +88,8 @@ Agent sessions and their history remain available after closing the browser.
 Studio reconnects to running sessions when it restarts. If an agent prompt was
 still running during a restart, Studio marks it interrupted instead of sending
 it again.
+For ACP v1 sessions, a cancellation requested for a prompt waiting behind another
+turn prevents that waiting prompt from being sent to the agent.
 
 ## Run a workflow
 

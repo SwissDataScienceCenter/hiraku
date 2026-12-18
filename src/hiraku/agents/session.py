@@ -591,6 +591,8 @@ async def _run_acp(
         after = state.get("inbox_after", 0)
         prompt_tasks: set[asyncio.Task] = set()
         prompt_lock = asyncio.Lock()
+        queued_prompt_ids: set[str] = set()
+        cancelled_prompt_ids: set[str] = set()
         cancelled = False
         task_errors: list[BaseException] = []
 
@@ -623,6 +625,25 @@ async def _run_acp(
                 prompt_capabilities and prompt_capabilities.embedded_context
             )
             async with prompt_lock:
+                if protocol_version == 1 and client_id:
+                    queued_prompt_ids.discard(client_id)
+                    if client_id in cancelled_prompt_ids:
+                        cancelled_prompt_ids.discard(client_id)
+                        await emit(
+                            "prompt_complete",
+                            {
+                                "stop_reason": "cancelled",
+                                "outcome": "cancelled",
+                                "client_id": client_id,
+                            },
+                            f"completion:{delivery_id}",
+                        )
+                        state["inflight_event_ids"].remove(event_id)
+                        store.update_runtime(studio_session_id, state)
+                        await asyncio.to_thread(
+                            store.finish_command, event_id, "cancelled"
+                        )
+                        return
                 active_reply.clear()
                 active_prompt_id = client_id
                 try:
@@ -868,6 +889,8 @@ async def _run_acp(
                         state["inflight_command_id"] = str(event_id)
                         store.update_runtime(studio_session_id, state)
                         if kind == "prompt":
+                            if protocol_version == 1 and payload.get("client_id"):
+                                queued_prompt_ids.add(payload["client_id"])
                             schedule(
                                 run_prompt(
                                     payload.get("text", ""),
@@ -881,6 +904,11 @@ async def _run_acp(
                     elif kind == "cancel_prompt":
                         if payload["client_id"] == active_prompt_id:
                             await cancel_native(native_id)
+                        elif (
+                            protocol_version == 1
+                            and payload["client_id"] in queued_prompt_ids
+                        ):
+                            cancelled_prompt_ids.add(payload["client_id"])
                     elif kind == "cancel":
                         cancelled = True
                         with contextlib.suppress(Exception):

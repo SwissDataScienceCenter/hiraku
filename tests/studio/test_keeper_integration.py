@@ -369,6 +369,67 @@ def test_native_v2_detached_keeper_tracks_multiple_foreground_turns(
     asyncio.run(run())
 
 
+def test_cancel_queued_prompt_does_not_execute_it(tmp_path, monkeypatch):
+    async def run():
+        runtime, sessions, engine, _root = _runtime(tmp_path, monkeypatch)
+        session = await _create(runtime)
+        try:
+            await runtime.submit(
+                session_id=session.id, text="permission", client_id="blocking"
+            )
+            permission = await _wait_event(sessions, session.id, "permission_request")
+            await runtime.submit(
+                session_id=session.id, text="must not run", client_id="queued"
+            )
+            await _reply(
+                sessions,
+                session.id,
+                "cancel_prompt",
+                {"client_id": "queued"},
+                "cancel-queued",
+            )
+            async with asyncio.timeout(10):
+                while True:
+                    with sessions() as db:
+                        command = db.scalar(
+                            select(SessionCommand).where(
+                                SessionCommand.delivery_id == "cancel-queued"
+                            )
+                        )
+                        if command and command.status == "completed":
+                            break
+                    await asyncio.sleep(0.05)
+            await _reply(
+                sessions,
+                session.id,
+                "permission_response",
+                {
+                    "permission_id": permission.payload["permission_id"],
+                    "option_id": "allow",
+                },
+                "unblock",
+            )
+            completion = await _wait_event(
+                sessions,
+                session.id,
+                "prompt_complete",
+                predicate=lambda event: event.payload.get("client_id") == "queued",
+            )
+            assert completion.payload["outcome"] == "cancelled"
+            with sessions() as db:
+                assert (
+                    db.scalar(
+                        select(Message).where(Message.delivery_id == "assistant:queued")
+                    )
+                    is None
+                )
+        finally:
+            await runtime.cancel(session.id)
+            engine.dispose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("restore_fail", [False, True])
 def test_idle_keeper_recovery_uses_native_restore(tmp_path, monkeypatch, restore_fail):
     async def run():
