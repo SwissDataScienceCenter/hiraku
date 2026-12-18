@@ -1,17 +1,4 @@
 import type {
-  AgentCapabilities,
-  ContentBlock,
-  InitializeResponse,
-  LoadSessionResponse,
-  NewSessionResponse,
-  PromptRequest,
-  PromptResponse,
-  RequestPermissionRequest,
-  SessionNotification,
-  SessionUpdate,
-  ToolCall,
-} from '@agentclientprotocol/sdk'
-import type {
   AcpAdapterConnectOptions,
   AcpClientAdapter,
   AcpClientConnection,
@@ -21,9 +8,17 @@ import type { Session, ChatPromptAttachment } from '@/types/studio'
 import type { SessionEvent, SessionEventPayload } from './types'
 
 type HirakuEvent = SessionEvent & { created_at?: string }
-type AcpClientNotification = Parameters<AcpAdapterConnectOptions['handlers']['sessionUpdate']>[0]
-type AcpClientPermissionRequest = Parameters<AcpAdapterConnectOptions['handlers']['requestPermission']>[0]
-type PromptWaiter = { resolve: (response: PromptResponse) => void; reject: (error: Error) => void }
+type AcpNotification = Parameters<AcpAdapterConnectOptions['handlers']['sessionUpdate']>[0]
+type AcpUpdate = AcpNotification['update']
+type AcpPrompt = Parameters<AcpClientConnection['prompt']>[0]
+type AcpPromptResponse = Awaited<ReturnType<AcpClientConnection['prompt']>>
+type AcpPermissionRequest = Parameters<AcpAdapterConnectOptions['handlers']['requestPermission']>[0]
+type AcpCapabilities = Awaited<ReturnType<AcpClientConnection['initialize']>>['agentCapabilities']
+type AcpLoadSession = Awaited<ReturnType<AcpClientConnection['loadSession']>>
+type AcpConfigOption = NonNullable<AcpLoadSession['configOptions']>[number]
+type AcpNewSession = Awaited<ReturnType<AcpClientConnection['newSession']>>
+type AcpSessionInfo = Awaited<ReturnType<AcpClientConnection['listSessions']>>['sessions'][number]
+type PromptWaiter = { resolve: (response: AcpPromptResponse) => void; reject: (error: Error) => void }
 type AdapterOptions = {
   projectId: string
   agent: string
@@ -34,7 +29,7 @@ type AdapterOptions = {
   onError?: (error: unknown) => void
 }
 
-const stopReason = (payload: SessionEventPayload): PromptResponse['stopReason'] => {
+const stopReason = (payload: SessionEventPayload): AcpPromptResponse['stopReason'] => {
   if (payload.outcome === 'cancelled' || payload.stop_reason === 'cancelled') return 'cancelled'
   if (payload.outcome === 'limit_exceeded' || payload.stop_reason === 'max_tokens' || payload.stop_reason === 'max_turn_requests') return 'max_turn_requests'
   if (payload.outcome === 'refused' || payload.stop_reason === 'refusal') return 'refusal'
@@ -52,11 +47,10 @@ function isNativeUpdate(event: HirakuEvent): boolean {
 function notification(
   sessionId: string,
   event: HirakuEvent,
-  assistantMessageId?: string,
-): SessionNotification[] {
+): AcpNotification[] {
   if (event.kind === 'prompt') {
     const promptId = event.payload.client_id ?? `event-${event.id}`
-    const content: ContentBlock[] = []
+    const content: AcpPrompt['prompt'] = []
     if (event.payload.text) content.push({ type: 'text', text: event.payload.text })
     for (const attachment of event.payload.attachments ?? []) {
       for (const part of attachment.content) {
@@ -77,7 +71,7 @@ function notification(
         sessionUpdate: 'user_message_chunk',
         messageId: event.payload.message_id ?? promptId,
         content: block,
-      } as SessionUpdate,
+      },
       _meta: {
         hiraku: {
           eventId: event.id,
@@ -87,45 +81,18 @@ function notification(
           sentAt: event.created_at ? Date.parse(event.created_at) : undefined,
         },
       },
-    } as SessionNotification))
+    }))
   }
   if (event.kind === 'prompt_complete' || event.kind === 'error') {
-    const outcome = event.kind === 'error' ? event.payload.outcome ?? 'failed' : event.payload.outcome ?? 'completed'
-    const failed = outcome !== 'completed'
-    const reason = stopReason(event.payload)
-    const clientId = event.payload.client_id ?? `event-${event.id}`
-    return [{
-      sessionId,
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        messageId: assistantMessageId ?? `hiraku-${clientId}`,
-        content: { type: 'text', text: '' },
-      } as SessionUpdate,
-      _meta: {
-        hiraku: {
-          eventId: event.id,
-          clientId: event.payload.client_id,
-          createdAt: event.created_at,
-          outcome,
-          message: event.payload.message,
-          stopReason: event.payload.stop_reason,
-          messageState: {
-            finishedAt: event.created_at ? Date.parse(event.created_at) : undefined,
-            status: failed
-              ? { type: 'incomplete', stopReason: reason, error: event.payload.message ?? `Turn ${outcome}` }
-              : { type: 'complete', stopReason: reason },
-          },
-        },
-      },
-    } as SessionNotification]
+    return []
   }
   if (event.kind === 'session_config_options') {
     const configOptions = event.payload.options ?? []
     return [{
       sessionId,
-      update: { sessionUpdate: 'config_option_update', configOptions } as unknown as SessionUpdate,
+      update: { sessionUpdate: 'config_option_update', configOptions } as AcpUpdate,
       _meta: { hiraku: { eventId: event.id, createdAt: event.created_at } },
-    } as SessionNotification]
+    }]
   }
   if (!isNativeUpdate(event)) return []
 
@@ -133,7 +100,7 @@ function notification(
   const update = {
     ...nativeUpdate,
     sessionUpdate: nativeUpdate.sessionUpdate ?? event.kind,
-  } as unknown as SessionUpdate
+  } as AcpUpdate
   return [{
     sessionId,
     update,
@@ -145,36 +112,35 @@ function notification(
         createdAt: event.created_at,
       },
     },
-  } as SessionNotification]
+  }]
 }
 
-function attachments(content: ContentBlock[]): ChatPromptAttachment[] {
+function attachments(content: AcpPrompt['prompt']): ChatPromptAttachment[] {
   const result: ChatPromptAttachment[] = []
   for (const [index, block] of content.entries()) {
     if (block.type === 'text') continue
-    const value = block as unknown as Record<string, unknown>
-    if (value.type === 'image' && typeof value.data === 'string' && typeof value.mimeType === 'string') {
+    if (block.type === 'image' && typeof block.data === 'string' && typeof block.mimeType === 'string') {
       result.push({
         id: `acp-image-${index}`,
         name: `Image ${index + 1}`,
         type: 'image',
-        content_type: value.mimeType,
-        content: [{ type: 'image', data: value.data, mime_type: value.mimeType }],
+        content_type: block.mimeType,
+        content: [{ type: 'image', data: block.data, mime_type: block.mimeType }],
       })
       continue
     }
-    if (value.type === 'resource_link') {
+    if (block.type === 'resource_link') {
       throw new Error('ACP resource links are not supported by the Studio attachment API')
     }
-    if (value.type === 'resource' || value.type === 'embeddedResource') {
-      const resource = (value.resource ?? value) as Record<string, unknown>
-      if (typeof resource.text === 'string') {
+    if (block.type === 'resource') {
+      const resource = block.resource
+      if ('text' in resource && typeof resource.text === 'string') {
         result.push({
           id: `acp-file-${index}`, name: 'Attached file', type: 'file',
-          content_type: typeof resource.mimeType === 'string' ? resource.mimeType : undefined,
+          content_type: resource.mimeType ?? undefined,
           content: [{ type: 'text', text: resource.text }],
         })
-      } else if (typeof resource.blob === 'string' && typeof resource.mimeType === 'string') {
+      } else if ('blob' in resource && typeof resource.blob === 'string' && typeof resource.mimeType === 'string') {
         result.push({
           id: `acp-file-${index}`, name: 'Attached file', type: 'file',
           content_type: resource.mimeType,
@@ -190,32 +156,46 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
   private readonly base: string
   private readonly options: AdapterOptions
   private readonly waiters = new Map<string, PromptWaiter>()
-  private readonly seen = new Map<string, Set<number>>()
-  private readonly activePrompts = new Map<string, string[]>()
-  private readonly assistantMessageIds = new Map<string, string>()
-  private readonly eventSources = new Map<string, EventSource>()
-  private readonly cursors = new Map<string, number>()
+  private readonly sessionState = new Map<string, {
+    seen: Set<number>
+    activePrompts: Set<string>
+    syntheticPromptIds: Set<string>
+    syntheticPromptMessageIds: Set<string>
+    assistantMessageIds: Map<string, string>
+    pendingPermissions: Map<string, HirakuEvent>
+    permissionWaits: Set<string>
+    configOptions?: AcpLoadSession['configOptions']
+    nativeSessionId?: string
+    cursor: number
+    stream?: EventSource
+  }>()
+  private readonly initialHistory = new Map<string, HirakuEvent[]>()
   private activeSessionId?: string
-  private readonly nativeSessionIds = new Map<string, string>()
   private handlers?: AcpAdapterConnectOptions['handlers']
   private signal?: AbortSignal
-  private actualCapabilities?: AgentCapabilities
+  private actualCapabilities?: AcpCapabilities
 
   constructor(options: AdapterOptions) {
     this.options = options
     this.base = `/api/v1/projects/${encodeURIComponent(options.projectId)}/sessions`
     if (options.session?.native_session_id) {
-      this.nativeSessionIds.set(options.session.id, options.session.native_session_id)
+      this.state(options.session.id).nativeSessionId = options.session.native_session_id
     }
   }
 
   async connect(options: AcpAdapterConnectOptions): Promise<AcpClientConnection> {
     this.handlers = options.handlers
     this.signal = options.signal
-    if (this.options.session) await this.readCapabilities(this.options.session.id)
+    if (this.options.session) {
+      const sessionId = this.options.session.id
+      const events = await this.readHistory(sessionId, 0)
+      this.initialHistory.set(sessionId, events)
+      const capabilityEvent = [...events].reverse().find((event) => event.kind === 'agent_capabilities')
+      this.actualCapabilities = capabilityEvent?.payload.capabilities as AcpCapabilities | undefined
+    }
     return {
       signal: options.signal,
-      initialize: async (): Promise<InitializeResponse> => {
+      initialize: async () => {
         const { sessionCapabilities, ...agentCapabilities } = this.actualCapabilities ?? {}
         return {
           protocolVersion: 1,
@@ -240,97 +220,51 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
       authenticationStatus: async () => undefined,
       authenticate: async () => { throw new Error('Hiraku sessions do not support ACP authentication') },
       logout: async () => { throw new Error('Hiraku sessions do not support ACP logout') },
-      newSession: async (): Promise<NewSessionResponse> => {
+      newSession: async (): Promise<AcpNewSession> => {
         const created = await api<{ id: string }>(this.base, {
           method: 'POST',
           body: JSON.stringify({ agent: this.options.agent, title: 'New Chat' }),
         })
-        this.seen.set(created.id, new Set())
-        this.cursors.set(created.id, 0)
+        this.state(created.id)
         this.startStream(created.id, 0)
         return { sessionId: created.id }
       },
-      loadSession: async (request): Promise<LoadSessionResponse> => {
+      loadSession: async (request): Promise<AcpLoadSession> => {
         const sessionId = String(request.sessionId)
         this.stopStream(sessionId)
-        const seen = new Set<number>()
-        this.seen.set(sessionId, seen)
+        const state = this.state(sessionId)
         const current = await api<Session>(`${this.base}/${encodeURIComponent(sessionId)}`)
-        if (current.native_session_id) this.nativeSessionIds.set(sessionId, current.native_session_id)
-        const events = await this.readHistory(sessionId)
-        let configOptions: LoadSessionResponse['configOptions']
-        const pendingPermissions = new Map<string, HirakuEvent>()
-        const resolvedPermissions = new Set<string>()
-        const activePrompts: string[] = []
-        for (const event of events) {
-          this.options.onEvent?.(event, true)
-          if (event.kind === 'agent_capabilities') {
-            this.actualCapabilities = event.payload.capabilities as AgentCapabilities
-            if (typeof event.payload.acp_session_id === 'string') {
-              this.nativeSessionIds.set(sessionId, event.payload.acp_session_id)
-            }
-          }
-          if (event.kind === 'session_config_options' || event.kind === 'config_option_update') {
-            const raw = event.payload.options ?? event.payload.configOptions
-            if (Array.isArray(raw)) configOptions = raw as NonNullable<LoadSessionResponse['configOptions']>
-          }
-          if (event.kind === 'permission_request' && typeof event.payload.permission_id === 'string') {
-            pendingPermissions.set(event.payload.permission_id, event)
-          }
-          if (event.kind === 'permission_response' && typeof event.payload.permission_id === 'string') {
-            resolvedPermissions.add(event.payload.permission_id)
-          }
-          if (event.kind === 'agent_message_chunk'
-            && this.belongsToRootSession(sessionId, event)
-            && typeof event.payload.client_id === 'string'
-            && typeof event.payload.messageId === 'string') {
-            this.assistantMessageIds.set(event.payload.client_id, event.payload.messageId)
-          }
-          if (event.kind === 'prompt' && typeof event.payload.client_id === 'string') activePrompts.push(event.payload.client_id)
-          if ((event.kind === 'prompt_complete' || event.kind === 'error') && typeof event.payload.client_id === 'string') {
-            const index = activePrompts.indexOf(event.payload.client_id)
-            if (index !== -1) activePrompts.splice(index, 1)
-          }
-          if (event.kind === 'prompt_complete' || event.kind === 'error') this.finish(event)
-          if (this.belongsToRootSession(sessionId, event)) {
-            for (const item of notification(
-              sessionId,
-              event,
-              typeof event.payload.client_id === 'string'
-                ? this.assistantMessageIds.get(event.payload.client_id)
-                : undefined,
-            )) {
-              await this.handlers?.sessionUpdate(item as unknown as AcpClientNotification)
-            }
-          }
-          if ((event.kind === 'prompt_complete' || event.kind === 'error')
-            && typeof event.payload.client_id === 'string') {
-            this.assistantMessageIds.delete(event.payload.client_id)
-          }
-          seen.add(event.id)
-        }
-        const cursor = events.at(-1)?.id ?? 0
-        this.cursors.set(sessionId, cursor)
-        this.activePrompts.set(sessionId, activePrompts)
+        if (current.native_session_id) state.nativeSessionId = current.native_session_id
+        const cached = this.initialHistory.get(sessionId)
+        this.initialHistory.delete(sessionId)
+        const events = cached
+          ? [...cached, ...await this.readHistory(sessionId, cached.at(-1)?.id ?? 0)]
+          : await this.readHistory(sessionId, 0)
+        state.seen.clear()
+        state.cursor = 0
+        state.activePrompts.clear()
+        state.syntheticPromptIds.clear()
+        state.syntheticPromptMessageIds.clear()
+        state.assistantMessageIds.clear()
+        state.pendingPermissions.clear()
+        state.configOptions = undefined
+        for (const event of events) await this.ingest(sessionId, event, true)
+        const configOptions = state.configOptions
         const previousSessionId = this.activeSessionId
         this.activeSessionId = sessionId
         if (previousSessionId && previousSessionId !== sessionId
-          && !(this.activePrompts.get(previousSessionId)?.length)) {
+          && !this.state(previousSessionId).activePrompts.size) {
           this.stopStream(previousSessionId)
         }
-        this.startStream(sessionId, cursor)
-        for (const [permissionId, event] of pendingPermissions) {
-          if (resolvedPermissions.has(permissionId)) continue
-          void this.handlePermission(sessionId, event).catch((error: unknown) => this.options.onError?.(error))
-        }
-        this.options.onRunState?.(current.is_generating ?? false)
+        this.startStream(sessionId, state.cursor)
+        this.resumePendingPermissions(sessionId)
+        this.options.onRunState?.(Boolean(current.is_generating || state.activePrompts.size))
         return {
-          sessionId,
           ...(configOptions ? { configOptions } : {}),
           _meta: { hiraku: { isGenerating: current.is_generating, status: current.status } },
-        } as LoadSessionResponse
+        }
       },
-      listSessions: async (): Promise<{ sessions: import('@agentclientprotocol/sdk').SessionInfo[] }> => {
+      listSessions: async () => {
         const sessions = await api<Session[]>(this.base)
         return {
           sessions: sessions
@@ -340,7 +274,7 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
               cwd: session.worktree_path ?? this.options.workspace,
               title: session.title,
               _meta: { hiraku: { projectId: session.project_id, agent: session.agent } },
-            } as import('@agentclientprotocol/sdk').SessionInfo)),
+            } satisfies AcpSessionInfo)),
         }
       },
       deleteSession: async () => { throw new Error('Session deletion must use the Hiraku session API') },
@@ -351,14 +285,15 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
         await api(`${this.base}/${encodeURIComponent(String(request.sessionId))}/config-option`, {
           method: 'POST', body: JSON.stringify({ config_id: request.configId, value: request.value }),
         })
-        return {} as import('@agentclientprotocol/sdk').SetSessionConfigOptionResponse
+        return { configOptions: this.state(String(request.sessionId)).configOptions ?? [] }
       },
-      prompt: async (request: PromptRequest): Promise<PromptResponse> => {
+      prompt: async (request: AcpPrompt): Promise<AcpPromptResponse> => {
         const sessionId = String(request.sessionId)
         const clientId = crypto.randomUUID()
-        this.activePrompts.set(sessionId, [...(this.activePrompts.get(sessionId) ?? []), clientId])
+        this.state(sessionId).activePrompts.add(clientId)
+        this.options.onRunState?.(true)
         const text = request.prompt.flatMap((block) => block.type === 'text' ? [block.text] : []).join('\n')
-        const pending = new Promise<PromptResponse>((resolve, reject) => {
+        const pending = new Promise<AcpPromptResponse>((resolve, reject) => {
           this.waiters.set(clientId, { resolve, reject })
         })
         try {
@@ -368,13 +303,14 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
           })
         } catch (error) {
           this.waiters.delete(clientId)
-          this.activePrompts.set(sessionId, (this.activePrompts.get(sessionId) ?? []).filter((id) => id !== clientId))
+          this.state(sessionId).activePrompts.delete(clientId)
+          this.options.onRunState?.(this.state(sessionId).activePrompts.size > 0)
           throw error
         }
         return pending
       },
       cancel: async (sessionId) => {
-        const pending = this.activePrompts.get(String(sessionId))?.at(-1)
+        const pending = [...this.state(String(sessionId)).activePrompts].at(-1)
         if (!pending) throw new Error('There is no active prompt to cancel')
         await api(`${this.base}/${encodeURIComponent(String(sessionId))}/prompt/cancel`, {
           method: 'POST', body: JSON.stringify({ client_id: pending }),
@@ -387,26 +323,35 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
     }
   }
 
-  private async readCapabilities(sessionId: string) {
-    const events = await this.readHistory(sessionId)
-    const event = [...events].reverse().find((item) => item.kind === 'agent_capabilities')
-    this.actualCapabilities = event?.payload.capabilities as AgentCapabilities | undefined
-    if (typeof event?.payload.acp_session_id === 'string') {
-      this.nativeSessionIds.set(sessionId, event.payload.acp_session_id)
+  private state(sessionId: string) {
+    let state = this.sessionState.get(sessionId)
+    if (!state) {
+      state = {
+        seen: new Set(),
+        activePrompts: new Set(),
+        syntheticPromptIds: new Set(),
+        syntheticPromptMessageIds: new Set(),
+        assistantMessageIds: new Map(),
+        pendingPermissions: new Map(),
+        permissionWaits: new Set(),
+        cursor: 0,
+      }
+      this.sessionState.set(sessionId, state)
     }
+    return state
   }
 
   private belongsToRootSession(sessionId: string, event: HirakuEvent): boolean {
     const eventSessionId = event.payload.acp_session_id
     return !isNativeUpdate(event)
       || typeof eventSessionId !== 'string'
-      || !this.nativeSessionIds.get(sessionId)
-      || eventSessionId === this.nativeSessionIds.get(sessionId)
+      || !this.state(sessionId).nativeSessionId
+      || eventSessionId === this.state(sessionId).nativeSessionId
   }
 
-  private async readHistory(sessionId: string): Promise<HirakuEvent[]> {
+  private async readHistory(sessionId: string, after: number): Promise<HirakuEvent[]> {
     const events: HirakuEvent[] = []
-    let cursor = 0
+    let cursor = after
     while (!this.signal?.aborted) {
       const batch = await api<HirakuEvent[]>(`${this.base}/${encodeURIComponent(sessionId)}/events?after=${cursor}`)
       events.push(...batch)
@@ -420,49 +365,84 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
     if (this.signal?.aborted) return
     this.stopStream(sessionId)
     const source = new EventSource(`${this.base}/${encodeURIComponent(sessionId)}/events/stream?after=${after}`, { withCredentials: true })
-    this.eventSources.set(sessionId, source)
+    this.state(sessionId).stream = source
     source.onmessage = (message) => {
       const id = Number(message.lastEventId)
-      const seen = this.seen.get(sessionId) ?? new Set<number>()
-      this.seen.set(sessionId, seen)
-      if (!id || seen.has(id)) return
-      const event = { id, ...JSON.parse(message.data) } as HirakuEvent
-      seen.add(id)
-      this.cursors.set(sessionId, Math.max(this.cursors.get(sessionId) ?? 0, id))
-      this.dispatchEvent(sessionId, event)
+      if (!id) return
+      const event = { ...JSON.parse(message.data), id } as HirakuEvent
+      void this.ingest(sessionId, event, false)
     }
     this.signal?.addEventListener('abort', () => this.stopStream(sessionId), { once: true })
   }
 
-  private dispatchEvent(sessionId: string, event: HirakuEvent) {
-    this.options.onEvent?.(event, false)
+  private async ingest(sessionId: string, event: HirakuEvent, replay: boolean) {
+    const state = this.state(sessionId)
+    if (!event.id || state.seen.has(event.id)) return
+    state.seen.add(event.id)
+    state.cursor = Math.max(state.cursor, event.id)
+    this.options.onEvent?.(event, replay)
+
     if (event.kind === 'agent_capabilities') {
-      this.actualCapabilities = event.payload.capabilities as AgentCapabilities
-      if (typeof event.payload.acp_session_id === 'string') {
-        this.nativeSessionIds.set(sessionId, event.payload.acp_session_id)
+      this.actualCapabilities = event.payload.capabilities as AcpCapabilities
+      if (typeof event.payload.acp_session_id === 'string' && !state.nativeSessionId) {
+        state.nativeSessionId = event.payload.acp_session_id
       }
     }
+    if (event.kind === 'session_config_options' || event.kind === 'config_option_update') {
+      const configOptions = event.payload.options ?? event.payload.configOptions
+      if (Array.isArray(configOptions)) state.configOptions = configOptions as AcpConfigOption[]
+    }
     if (event.kind === 'permission_request') {
-      void this.handlePermission(sessionId, event).catch((error: unknown) => this.options.onError?.(error))
+      if (typeof event.payload.permission_id === 'string') {
+        state.pendingPermissions.set(event.payload.permission_id, event)
+      }
+      if (!replay) this.resumePendingPermissions(sessionId)
       return
     }
-    if (!this.belongsToRootSession(sessionId, event)) return
-    if (event.kind === 'agent_message_chunk'
-      && typeof event.payload.client_id === 'string'
-      && typeof event.payload.messageId === 'string') {
-      this.assistantMessageIds.set(event.payload.client_id, event.payload.messageId)
+    if (event.kind === 'permission_response' && typeof event.payload.permission_id === 'string') {
+      state.pendingPermissions.delete(event.payload.permission_id)
+      return
     }
-    if (event.kind === 'prompt_complete' || event.kind === 'error') this.finish(event)
-    for (const item of notification(
-      sessionId,
-      event,
-      typeof event.payload.client_id === 'string'
-        ? this.assistantMessageIds.get(event.payload.client_id)
-        : undefined,
-    )) void this.handlers?.sessionUpdate(item as unknown as AcpClientNotification)
-    if ((event.kind === 'prompt_complete' || event.kind === 'error')
-      && typeof event.payload.client_id === 'string') {
-      this.assistantMessageIds.delete(event.payload.client_id)
+
+    const clientId = typeof event.payload.client_id === 'string' ? event.payload.client_id : undefined
+    if (event.kind === 'prompt' && clientId) {
+      state.activePrompts.add(clientId)
+      state.syntheticPromptIds.add(clientId)
+      if (typeof event.payload.message_id === 'string') {
+        state.syntheticPromptMessageIds.add(event.payload.message_id)
+      }
+      if (sessionId === this.activeSessionId) this.options.onRunState?.(state.activePrompts.size > 0)
+    }
+
+    // Turn lifecycle events belong to the Hiraku prompt, even when a native ACP
+    // session id is missing or belongs to a nested tool session.
+    if (event.kind === 'prompt_complete' || event.kind === 'error') {
+      this.finish(sessionId, event)
+    }
+    if (!this.belongsToRootSession(sessionId, event)) return
+    if (event.kind === 'agent_message_chunk' && clientId
+      && typeof event.payload.messageId === 'string') {
+      state.assistantMessageIds.set(clientId, event.payload.messageId)
+    }
+    if (event.kind === 'user_message_chunk'
+      && ((clientId && state.syntheticPromptIds.has(clientId))
+        || (typeof event.payload.messageId === 'string'
+          && state.syntheticPromptMessageIds.has(event.payload.messageId)))) {
+      return
+    }
+    for (const item of notification(sessionId, event)) {
+      await this.handlers?.sessionUpdate(item)
+    }
+  }
+
+  private resumePendingPermissions(sessionId: string) {
+    const state = this.state(sessionId)
+    for (const [permissionId, event] of state.pendingPermissions) {
+      if (state.permissionWaits.has(permissionId)) continue
+      state.permissionWaits.add(permissionId)
+      void this.handlePermission(sessionId, event)
+        .catch((error: unknown) => this.options.onError?.(error))
+        .finally(() => state.permissionWaits.delete(permissionId))
     }
   }
 
@@ -471,15 +451,12 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
     const options = event.payload.options
     const toolCall = event.payload.tool_call
     if (typeof permissionId !== 'string' || !Array.isArray(options) || !toolCall || typeof toolCall !== 'object') return
-    const request: RequestPermissionRequest = {
+    const request: AcpPermissionRequest = {
       sessionId,
-      toolCall: toolCall as ToolCall,
-      options: options as RequestPermissionRequest['options'],
+      toolCall: toolCall as AcpPermissionRequest['toolCall'],
+      options: options as AcpPermissionRequest['options'],
     }
-    const result = await this.handlers?.requestPermission(
-      request as unknown as AcpClientPermissionRequest,
-      this.signal ?? new AbortController().signal,
-    )
+    const result = await this.handlers?.requestPermission(request, this.signal ?? new AbortController().signal)
     if (!result) return
     const selection = result.outcome
     const optionId = selection.outcome === 'selected' ? selection.optionId : undefined
@@ -487,22 +464,29 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
       method: 'POST',
       body: JSON.stringify(optionId ? { option_id: optionId } : { cancel: true }),
     })
+    this.state(sessionId).pendingPermissions.delete(permissionId)
   }
 
-  private finish(event: HirakuEvent) {
-    const clientId = event.payload.client_id
+  private finish(sessionId: string, event: HirakuEvent) {
+    const state = this.state(sessionId)
+    const clientId = typeof event.payload.client_id === 'string'
+      ? event.payload.client_id
+      : [...state.activePrompts].at(-1)
+    if (clientId) {
+      state.activePrompts.delete(clientId)
+      state.assistantMessageIds.delete(clientId)
+    }
+    if (!state.activePrompts.size && sessionId !== this.activeSessionId) this.stopStream(sessionId)
+    if (sessionId === this.activeSessionId) this.options.onRunState?.(state.activePrompts.size > 0)
     if (!clientId) return
     const waiter = this.waiters.get(clientId)
     if (!waiter) return
     this.waiters.delete(clientId)
-    for (const [sessionId, pending] of this.activePrompts) {
-      if (!pending.includes(clientId)) continue
-      const remaining = pending.filter((id) => id !== clientId)
-      this.activePrompts.set(sessionId, remaining)
-      if (!remaining.length && sessionId !== this.activeSessionId) this.stopStream(sessionId)
-    }
-    if (event.kind === 'error' && event.payload.outcome !== 'cancelled') {
-      waiter.reject(new Error(event.payload.message ?? 'The agent could not complete this response'))
+    if ((event.kind === 'error' && event.payload.outcome !== 'cancelled')
+      || event.payload.outcome === 'interrupted'
+      || event.payload.outcome === 'failed'
+      || event.payload.outcome === 'unknown') {
+      waiter.reject(new Error(event.payload.message ?? `The turn ${event.payload.outcome ?? 'failed'}`))
     } else {
       waiter.resolve({ stopReason: stopReason(event.payload) })
     }
@@ -510,12 +494,15 @@ export class HirakuAcpAdapter implements AcpClientAdapter {
 
   private stopStream(sessionId?: string) {
     if (sessionId) {
-      this.eventSources.get(sessionId)?.close()
-      this.eventSources.delete(sessionId)
+      const state = this.sessionState.get(sessionId)
+      state?.stream?.close()
+      if (state) state.stream = undefined
       return
     }
-    for (const source of this.eventSources.values()) source.close()
-    this.eventSources.clear()
+    for (const state of this.sessionState.values()) {
+      state.stream?.close()
+      state.stream = undefined
+    }
   }
 
   private rejectWaiters(error: Error) {

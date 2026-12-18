@@ -68,7 +68,7 @@ export function PermissionRequestCard({
       {summary.map(([key, value]) => <span key={key}><strong>{key}</strong> {value}</span>)}
     </div>}
     <details className="permission-technical-details">
-      <summary>Technical details</summary>
+      <summary>More details</summary>
       <pre>{JSON.stringify(original, null, 2)}</pre>
     </details>
     <div className="permission-native-options" aria-label="ACP permission options">
@@ -76,11 +76,11 @@ export function PermissionRequestCard({
         key={option.optionId}
         type="button"
         data-permission-kind={option.kind}
-        title={`${option.kind} · ${option.optionId}`}
+        title={option.kind.replaceAll('_', ' ')}
         disabled={submitting}
         onClick={() => onSelect(option.optionId)}
       >
-        {option.name}<code>{option.optionId}</code>
+        {option.name}
       </button>)}
       {!options.length && <span>No native permission choices were provided.</span>}
       <button type="button" className="permission-cancel" disabled={submitting} onClick={onCancel}>

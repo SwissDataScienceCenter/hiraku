@@ -20,6 +20,14 @@ export type ToolDisplay = {
 }
 
 const GENERIC_TOOL_NAME = /^acp:(?:other|[a-z_]+)$/i
+const TOOL_LABELS: Record<string, string> = {
+  execute: 'Ran command', read: 'Read file', write: 'Updated file', edit: 'Edited file',
+  search: 'Searched project', fetch: 'Fetched resource', delete: 'Deleted item',
+  think: 'Reasoned', switch_mode: 'Changed mode',
+  record_list: 'Listed research records', record_show: 'Read research record',
+  runs: 'Queried experiment runs', job_status: 'Checked job status', job_logs: 'Read job logs',
+  project_info: 'Inspected project settings',
+}
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -53,4 +61,9 @@ export function describeToolCall(part: {
     output: has('rawOutput') ? acp?.rawOutput : part.result,
     content: acp?.content,
   }
+}
+
+export function toolActivityLabel(name: string, kind: string): string {
+  const key = name.split(/[./]/).at(-1)?.replace(/^mcp__[^_]+__/, '') ?? name
+  return TOOL_LABELS[key] ?? TOOL_LABELS[kind] ?? key.replaceAll('_', ' ')
 }

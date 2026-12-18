@@ -10,12 +10,12 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import modelIcon from '@/lib/model-icon'
 import { agentName } from '@/lib/agent-name'
-import { ComposerBar } from '../../@/components/assistant-ui/elements/composer'
+import { ComposerBar } from '@/components/assistant-ui/elements/composer'
 import {
   ModelSelectorContent, ModelSelectorEffortButton, ModelSelectorList, ModelSelectorRoot,
   ModelSelectorSearch, ModelSelectorTrigger, ModelSelectorValue,
   type ModelOption,
-} from '../../@/components/assistant-ui/elements/model-selector'
+} from '@/components/assistant-ui/elements/model-selector'
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])

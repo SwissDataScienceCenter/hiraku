@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Sparkles } from 'lucide-react'
-import { ClaudeLogo, GeminiLogo, OpenAILogo } from '../../@/components/assistant-ui/elements/logos'
+import { ClaudeLogo, GeminiLogo, OpenAILogo } from '@/components/assistant-ui/elements/logos'
 import deepseekLogo from '@/assets/deepseek.svg'
 
 export default function modelIcon(id: string, name: string): ReactNode {

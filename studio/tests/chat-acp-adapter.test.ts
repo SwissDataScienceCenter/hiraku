@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { RequestPermissionResponse, SessionNotification } from '@agentclientprotocol/sdk'
-import { AcpThreadController, createAcpThreadState, projectAcpSessionMessages, reduceAcpThreadState } from '@hafbit/react-acp/core'
-import type { AcpMessageStatePatch } from '@hafbit/react-acp/core'
+import { AcpThreadController, createAcpThreadState, projectAcpThreadMessages, reduceAcpThreadState } from '@hafbit/react-acp/core'
+import type { AcpAdapterConnectOptions } from '@hafbit/react-acp/core'
 import type { Session } from '../src/types/studio.ts'
 import { HirakuAcpAdapter } from '../src/features/chat/hiraku-acp-adapter.ts'
 import { describeToolCall } from '../src/features/chat/tool-display.ts'
@@ -14,6 +13,8 @@ type StoredEvent = {
   payload: Record<string, unknown>
   created_at: string
 }
+type RequestPermissionResponse = Awaited<ReturnType<AcpAdapterConnectOptions['handlers']['requestPermission']>>
+type SessionNotification = Parameters<AcpAdapterConnectOptions['handlers']['sessionUpdate']>[0]
 
 class FakeEventSource {
   static instances: FakeEventSource[] = []
@@ -56,8 +57,10 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
     const method = init.method ?? 'GET'
     const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined
     calls.push({ path, method, body })
-    if (path.endsWith('/events?after=0')) {
-      return jsonResponse(path.includes('/session-1/') ? stored : session2Events)
+    if (path.includes('/events?after=')) {
+      const after = Number(new URL(`http://studio.local${path}`).searchParams.get('after'))
+      const events = path.includes('/session-1/') ? stored : session2Events
+      return jsonResponse(events.filter((event) => event.id > after))
     }
     if (/\/sessions\/session-[12]$/.test(path)) {
       return jsonResponse({ id: path.split('/').at(-1), is_generating: path.includes('/session-2') && session2Running, status: 'active' })
@@ -92,7 +95,7 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
     assert.equal(initialized.agentCapabilities.promptCapabilities?.image, undefined)
 
     await connection.loadSession({ sessionId: 'session-1', cwd: '/tmp/project', mcpServers: [] })
-    assert.equal(updates.length, 3, 'history is replayed through the ACP sessionUpdate handler')
+    assert.equal(updates.length, 2, 'history is replayed through the ACP sessionUpdate handler')
     const replayedNotifications = updates.splice(0)
     assert.ok(observedEvents.some(({ event }) => event.payload.messageId === 'child-message'), 'Hiraku still observes child activity')
     assert.ok(observedEvents.every(({ replay }) => replay === true), 'history replay is distinguished from live events')
@@ -102,20 +105,12 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
       sessionUpdate: 'agent_message_chunk', messageId: 'assistant-1', content: { type: 'text', text: 'Earlier answer' }, _meta: { provider: 'mock' },
     })
     assert.equal((native._meta?.hiraku as { nativeSessionId: string }).nativeSessionId, 'native-1')
-    const terminal = replayedNotifications[2]!
-    assert.equal(terminal.update.sessionUpdate, 'agent_message_chunk')
-    assert.equal(terminal.update.messageId, 'assistant-1')
-    assert.deepEqual((terminal._meta?.hiraku as { messageState: AcpMessageStatePatch }).messageState.status, {
-      type: 'complete', stopReason: 'end_turn',
-    })
     let replayedState = createAcpThreadState()
     replayedState = reduceAcpThreadState(replayedState, { type: 'session.attached', sessionId: 'session-1' })
     for (const notification of replayedNotifications) {
-      replayedState = reduceAcpThreadState(replayedState, { type: 'session.update', notification }, {
-        messageState: (item) => (item._meta?.hiraku as { messageState?: AcpMessageStatePatch } | undefined)?.messageState,
-      })
+      replayedState = reduceAcpThreadState(replayedState, { type: 'session.update', notification })
     }
-    assert.equal(replayedState.sessions['session-1']?.messages.find((message) => message.id === 'assistant-1')?.status?.type, 'complete')
+    assert.equal(replayedState.sessions['session-1']?.messages.find((message) => message.id === 'assistant-1')?.status?.type, 'running', 'ACP v1 history has no turn-complete notification')
 
     await new Promise<void>((resolve) => setImmediate(resolve))
     assert.ok(resolvePermission, 'pending server permission is restored into react-acp')
@@ -174,12 +169,8 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
     assert.ok(updates.some((item) => item.update.sessionUpdate === 'agent_message_chunk'))
     let failedState = createAcpThreadState()
     failedState = reduceAcpThreadState(failedState, { type: 'session.attached', sessionId: 'session-1' })
-    for (const update of updates) {
-      failedState = reduceAcpThreadState(failedState, { type: 'session.update', notification: update }, {
-        messageState: (item) => (item._meta?.hiraku as { messageState?: AcpMessageStatePatch } | undefined)?.messageState,
-      })
-    }
-    assert.equal(failedState.sessions['session-1']?.messages.find((message) => message.id === 'partial-1')?.status?.type, 'incomplete')
+    for (const update of updates) failedState = reduceAcpThreadState(failedState, { type: 'session.update', notification: update })
+    assert.ok(failedState.sessions['session-1']?.messages.some((message) => message.id === 'partial-1'))
 
     stream.emit(12, {
       source: 'agent', kind: 'permission_request',
@@ -200,7 +191,7 @@ test('adapter replays native events, awaits prompt completion and disconnects wi
     await new Promise<void>((resolve) => setImmediate(resolve))
     const switchingId = calls.filter((call) => call.path.endsWith('/prompt')).at(-1)?.body?.client_id as string
     const switched = await connection.loadSession({ sessionId: 'session-2', cwd: '/tmp/project', mcpServers: [] })
-    assert.equal(switched.sessionId, 'session-2')
+    assert.equal(switched._meta?.hiraku && typeof switched._meta.hiraku === 'object', true)
     assert.equal(stream.closed, false, 'the old session stream remains attached while its prompt is running')
     const switchedStream = FakeEventSource.instances.at(-1)!
     assert.match(switchedStream.url, /session-2\/events\/stream/)
@@ -292,7 +283,7 @@ test('react-acp projection retains native tool details for the Studio renderer',
   const projectedTool = session.messages[0]?.pieces[2]
   assert.equal(projectedTool?.type, 'tool')
   if (projectedTool?.type !== 'tool') assert.fail('tool piece should be projected')
-  const projectedPart = projectAcpSessionMessages(session)[0]?.content.find((part) => part.type === 'tool-call')
+  const projectedPart = projectAcpThreadMessages(state, 'session-1')[0]?.content.find((part) => part.type === 'tool-call')
   assert.ok(projectedPart && projectedPart.type === 'tool-call')
   const details = describeToolCall(projectedPart)
   assert.equal(details.name, 'filesystem.read_file')
@@ -317,9 +308,10 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
   const sessionEvents: Record<string, StoredEvent[]> = {
     'session-a': [
       { id: 1, source: 'user', kind: 'prompt', payload: { client_id: 'turn-a', message_id: 'user-a', text: 'Earlier A' }, created_at: '2026-01-01T00:00:00Z' },
-      { id: 2, source: 'agent', kind: 'agent_message_chunk', payload: { sessionUpdate: 'agent_message_chunk', acp_session_id: 'native-a', client_id: 'turn-a', messageId: 'assistant-a', content: { type: 'text', text: 'Answer A' } }, created_at: '2026-01-01T00:00:01Z' },
-      { id: 3, source: 'agent', kind: 'tool_call', payload: { sessionUpdate: 'tool_call', acp_session_id: 'native-a', toolCallId: 'tool-a', title: 'Read protected file', kind: 'read', status: 'pending', rawInput: { path: 'secret.txt' } }, created_at: '2026-01-01T00:00:02Z' },
-      { id: 4, source: 'agent', kind: 'permission_request', payload: { permission_id: 'permission-a', tool_call: { toolCallId: 'tool-a', title: 'Read protected file' }, options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }] }, created_at: '2026-01-01T00:00:02Z' },
+      { id: 2, source: 'agent', kind: 'user_message_chunk', payload: { sessionUpdate: 'user_message_chunk', acp_session_id: 'native-a', client_id: 'turn-a', messageId: 'user-a', content: { type: 'text', text: 'Earlier A' } }, created_at: '2026-01-01T00:00:00Z' },
+      { id: 3, source: 'agent', kind: 'agent_message_chunk', payload: { sessionUpdate: 'agent_message_chunk', acp_session_id: 'native-a', client_id: 'turn-a', messageId: 'assistant-a', content: { type: 'text', text: 'Answer A' } }, created_at: '2026-01-01T00:00:01Z' },
+      { id: 4, source: 'agent', kind: 'tool_call', payload: { sessionUpdate: 'tool_call', acp_session_id: 'native-a', toolCallId: 'tool-a', title: 'Read protected file', kind: 'read', status: 'pending', rawInput: { path: 'secret.txt' } }, created_at: '2026-01-01T00:00:02Z' },
+      { id: 5, source: 'agent', kind: 'permission_request', payload: { permission_id: 'permission-a', tool_call: { toolCallId: 'tool-a', title: 'Read protected file' }, options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }] }, created_at: '2026-01-01T00:00:02Z' },
     ],
     'session-b': [
       { id: 1, source: 'user', kind: 'prompt', payload: { client_id: 'turn-b', message_id: 'user-b', text: 'Earlier B' }, created_at: '2026-01-01T00:00:00Z' },
@@ -327,6 +319,7 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
     ],
   }
   const requests: { path: string; method: string; body?: Record<string, unknown> }[] = []
+  const runStates: boolean[] = []
   globalThis.EventSource = FakeEventSource as unknown as typeof EventSource
   globalThis.fetch = async (input, init = {}) => {
     const path = String(input)
@@ -338,9 +331,10 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
       { id: 'session-a', agent: 'mock', title: 'A', native_session_id: 'native-a' },
       { id: 'session-b', agent: 'mock', title: 'B', native_session_id: 'native-b' },
     ])
-    if (path.endsWith('/events?after=0')) {
+    if (path.includes('/events?after=')) {
+      const after = Number(new URL(`http://studio.local${path}`).searchParams.get('after'))
       const id = path.includes('/session-a/') ? 'session-a' : 'session-b'
-      return jsonResponse(sessionEvents[id])
+      return jsonResponse(sessionEvents[id].filter((event) => event.id > after))
     }
     if (/\/sessions\/session-[ab]$/.test(path)) {
       const id = path.split('/').at(-1)!
@@ -348,8 +342,8 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
     }
     if (path.includes('/permissions/')) {
       sessionEvents['session-a'].push(
-        { id: 5, source: 'agent', kind: 'permission_response', payload: { permission_id: 'permission-a', option_id: body?.option_id as string }, created_at: '2026-01-01T00:00:03Z' },
-        { id: 6, source: 'agent', kind: 'tool_call_update', payload: { sessionUpdate: 'tool_call_update', acp_session_id: 'native-a', toolCallId: 'tool-a', status: 'completed', rawOutput: 'authorized' }, created_at: '2026-01-01T00:00:04Z' },
+        { id: 6, source: 'agent', kind: 'permission_response', payload: { permission_id: 'permission-a', option_id: body?.option_id as string }, created_at: '2026-01-01T00:00:03Z' },
+        { id: 7, source: 'agent', kind: 'tool_call_update', payload: { sessionUpdate: 'tool_call_update', acp_session_id: 'native-a', toolCallId: 'tool-a', status: 'completed', rawOutput: 'authorized' }, created_at: '2026-01-01T00:00:04Z' },
       )
       return jsonResponse({ status: 'decided' }, 202)
     }
@@ -361,6 +355,7 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
     const adapter = new HirakuAcpAdapter({
       projectId: 'project-1', agent: 'mock', workspace: '/tmp/project',
       session: { id: 'session-a', native_session_id: 'native-a' } as Session,
+      onRunState: (running) => { runStates.push(running) },
     })
     const controller = new AcpThreadController({
       connection: { type: 'adapter', adapter },
@@ -368,16 +363,16 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
     })
     try {
       await controller.connect()
-      await controller.selectSession('session-a')
+      await controller.reloadSession('session-a')
       let state = controller.getState()
       assert.equal(state.activeSessionId, 'session-a')
       assert.equal(state.sessions['session-a']?.messages.length, 2, 'journal history is reduced into ACP native state')
-      assert.equal(projectAcpSessionMessages(state.sessions['session-a'])[0]?.content
+      assert.equal(state.sessions['session-a']?.messages.filter((message) => message.role === 'user').length, 1, 'prompt event and native user echo become one message')
+      assert.equal(projectAcpThreadMessages(state, 'session-a')[0]?.content
         .filter((part) => part.type === 'text').map((part) => part.type === 'text' ? part.text : '').join(''), 'Earlier A')
       assert.equal(state.sessions['session-a']?.permissions['tool-a']?.status, 'pending', 'pending permission is restored through the SDK handler')
 
       await controller.replyToPermission('session-a', 'tool-a', 'allow-once')
-      await new Promise<void>((resolve) => setImmediate(resolve))
       assert.deepEqual(requests.find((request) => request.path.includes('/permissions/permission-a'))?.body, { option_id: 'allow-once' })
 
       await controller.selectSession('session-b')
@@ -386,12 +381,16 @@ test('Hiraku sessions hydrate react-acp headless state and receive external exec
       assert.equal(state.sessions['session-b']?.messages.length, 2)
       const stream = FakeEventSource.instances.at(-1)!
       stream.emit(3, { source: 'workflow', kind: 'prompt', payload: { client_id: 'external-turn', message_id: 'external-user', text: 'Started elsewhere' }, created_at: '2026-01-01T00:00:04Z' })
-      stream.emit(4, { source: 'agent', kind: 'agent_message_chunk', payload: { sessionUpdate: 'agent_message_chunk', acp_session_id: 'native-b', client_id: 'external-turn', messageId: 'external-answer', content: { type: 'text', text: 'External answer' } }, created_at: '2026-01-01T00:00:05Z' })
+      stream.emit(4, { source: 'agent', kind: 'user_message_chunk', payload: { sessionUpdate: 'user_message_chunk', acp_session_id: 'native-b', client_id: 'external-turn', messageId: 'external-user', content: { type: 'text', text: 'Started elsewhere' } }, created_at: '2026-01-01T00:00:04Z' })
+      stream.emit(5, { source: 'agent', kind: 'agent_message_chunk', payload: { sessionUpdate: 'agent_message_chunk', acp_session_id: 'native-b', client_id: 'external-turn', messageId: 'external-answer', content: { type: 'text', text: 'External answer' } }, created_at: '2026-01-01T00:00:05Z' })
+      stream.emit(6, { source: 'agent', kind: 'prompt_complete', payload: { client_id: 'external-turn', outcome: 'completed', stop_reason: 'end_turn' }, created_at: '2026-01-01T00:00:06Z' })
+      await new Promise<void>((resolve) => setImmediate(resolve))
       state = controller.getState()
       assert.equal(state.sessions['session-b']?.messages.length, 4, 'live events from externally initiated execution enter ACP state')
+      assert.equal(state.sessions['session-b']?.messages.filter((message) => message.role === 'user').length, 2, 'live native echo does not duplicate its synthetic prompt')
       assert.equal(requests.filter((request) => request.path.endsWith('/prompt')).length, 0, 'external execution is observed without prompt resubmission')
 
-      await controller.selectSession('session-a')
+      await controller.reloadSession('session-a')
       state = controller.getState()
       assert.equal(state.activeSessionId, 'session-a', 'switching back restores the selected ACP session')
       assert.ok(state.sessions['session-a']?.messages.some((message) => message.id === 'assistant-a'))

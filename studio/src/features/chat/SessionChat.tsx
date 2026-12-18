@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router'
@@ -6,26 +6,24 @@ import {
   ActionBarMorePrimitive, AuiIf, AssistantRuntimeProvider, AttachmentPrimitive, ComposerPrimitive,
   ActionBarPrimitive, MessagePrimitive, ThreadPrimitive, useAuiState,
   CompositeAttachmentAdapter, SimpleImageAttachmentAdapter, SimpleTextAttachmentAdapter,
-  type ThreadMessageLike, type TextMessagePartComponent,
+  groupPartByType,
+  type ThreadMessageLike,
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
 import {
-  Activity, ArrowDown, Brain, ChevronDown, CircleCheck, CircleStop, Copy, FileText, FlaskConical,
-  Globe, LoaderCircle, MoreHorizontal, Network, Paperclip, Pencil, Search, Send, Settings,
-  TerminalSquare, Trash2, Wrench, X,
+  Activity, ArrowDown, CircleStop, Copy, FileText, MoreHorizontal, Paperclip, Send, X,
 } from 'lucide-react'
 import SessionStatus from '@/components/SessionStatus'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
-import { useAcpConfigOptions, useAcpPermissions, useAcpRuntime, useAcpRuntimeExtras, useAcpSession, useAcpUsage } from '@hafbit/react-acp'
+import { useAcpConfigOptions, useAcpRuntime, useAcpRuntimeExtras, useAcpUsage } from '@hafbit/react-acp'
 import { projectKeys } from '@/features/projects/queries'
 import { useProjectsQuery } from '@/features/projects/queries'
-import { isElicitationRequest, isPermissionRequest, permissionOptions, permissionResolution } from './event-projection'
+import { isElicitationRequest } from './event-projection'
 import { HirakuAcpAdapter } from './hiraku-acp-adapter'
-import { describeToolCall } from './tool-display'
+import { AcpPermissionQueue } from './AcpPermissionQueue'
 import { isModeConfigOption, readSessionConfigOptions } from './config-options'
-import { PermissionRequestCard } from './PermissionRequestCard'
 import type { SessionConfigOption, SessionEvent, SessionEventPayload } from './types'
 import { chatSuggestions } from '@/lib/chat-suggestions'
 import modelIcon from '@/lib/model-icon'
@@ -33,117 +31,28 @@ import { agentName } from '@/lib/agent-name'
 import { cn } from '@/lib/utils'
 import MarkdownContent from '@/components/MarkdownContent'
 import SessionInspectorContext from '@/pages/SessionInspectorContext'
-import { StreamingText } from '../../../@/components/assistant-ui/elements/streaming-text'
-import { TypingIndicator } from '../../../@/components/assistant-ui/elements/typing-indicator'
-import { ErrorState } from '../../../@/components/assistant-ui/elements/error-state'
-import { AgentPlan } from '../../../@/components/assistant-ui/elements/agent-plan'
-import { ToolTimeline } from '../../../@/components/assistant-ui/elements/tool-timeline'
-import { ToolGroup } from '../../../@/components/assistant-ui/elements/tool-group.aui'
-import { Image as AssistantImage } from '../../../@/components/assistant-ui/elements/image'
-import { ComposerBar, ComposerContext } from '../../../@/components/assistant-ui/elements/composer'
-import { ConversationMapAui } from '../../../@/components/assistant-ui/elements/conversation-map.aui'
-import { ElicitationForm, type ElicitationField } from '../../../@/components/assistant-ui/elements/elicitation-form'
+import { TypingIndicator } from '@/components/assistant-ui/elements/typing-indicator'
+import { ErrorState } from '@/components/assistant-ui/elements/error-state'
+import { AgentPlan } from '@/components/assistant-ui/elements/agent-plan'
+import { ToolTimeline } from '@/components/assistant-ui/elements/tool-timeline'
+import { ToolGroupRoot, ToolGroupTrigger, ToolGroupContent } from '@/components/assistant-ui/elements/tool-group.aui'
+import { ComposerBar, ComposerContext } from '@/components/assistant-ui/elements/composer'
+import { ConversationMapAui } from '@/components/assistant-ui/elements/conversation-map.aui'
+import { ElicitationForm, type ElicitationField } from '@/components/assistant-ui/elements/elicitation-form'
 import {
   ModelSelectorContent, ModelSelectorEffortButton, ModelSelectorList, ModelSelectorRoot, ModelSelectorSearch,
   ModelSelectorTrigger, ModelSelectorValue,
-} from '../../../@/components/assistant-ui/elements/model-selector'
+} from '@/components/assistant-ui/elements/model-selector'
 import type { Session } from '@/types/studio'
 import '@/App.css'
 import 'katex/dist/katex.min.css'
 
-const StreamdownTextPrimitive = lazy(async () => {
-  const [
-    { StreamdownTextPrimitive, normalizeMathDelimiters },
-    { code }, { math }, { mermaid },
-  ] = await Promise.all([
-    import('@assistant-ui/react-streamdown'),
-    import('@streamdown/code'),
-    import('@streamdown/math'),
-    import('@streamdown/mermaid'),
-  ])
-  return {
-    default: function ScientificMarkdown({ caret }: { caret?: 'block' | 'circle' }) {
-      return <StreamdownTextPrimitive plugins={{ code, math, mermaid }} shikiTheme={['github-light', 'github-dark']} preprocess={normalizeMathDelimiters} caret={caret} />
-    },
-  }
-})
 function configChoices(option: SessionConfigOption) {
   return option.options.flatMap((choice) => 'group' in choice ? choice.options : [choice])
 }
 type NativeSubagent = {
   id: string; title?: string; description?: string; state?: SessionEventPayload['state']
   capabilities?: SessionEventPayload['capabilities']; cwd?: string | null
-}
-function AgentToolCall(part: { toolName: string; argsText: string; args: unknown; result?: unknown; artifact?: unknown; isError?: boolean; status: { type: string } }) {
-  const details = describeToolCall(part)
-  const output = details.output !== undefined ? details.output : details.content
-  const outputImage = findImageSource(output)
-  const input = details.input
-  const args = input && typeof input === 'object' ? input as Record<string, unknown> : {}
-  const command = args.command ?? args.cmd
-  const path = args.path ?? args.file_path ?? args.filePath
-  const preview = [command, path, args.query, args.pattern, args.url].find((value) => typeof value === 'string')
-  const normalized = String(details.status ?? (part.isError ? 'failed' : part.status.type)).toLowerCase()
-  const failed = normalized.includes('fail') || part.isError === true
-  const cancelled = normalized.includes('cancel')
-  const complete = normalized.includes('complete') || normalized === 'idle'
-  const Icon = typeof command === 'string' || details.kind === 'execute' ? TerminalSquare
-    : details.kind === 'read' ? FileText
-      : details.kind === 'edit' ? Pencil
-        : details.kind === 'delete' ? Trash2
-          : details.kind === 'search' ? Search
-            : details.kind === 'fetch' ? Globe
-              : details.kind === 'think' ? Brain
-                : details.kind === 'switch_mode' ? Settings
-                  : typeof path === 'string' ? FileText
-                    : /job|submit|scientific/i.test(details.name) ? FlaskConical
-                      : /mcp__/i.test(details.name) ? Network : Wrench
-  return <details className="assistant-tool-call">
-    <summary>
-      <span className="assistant-tool-call-icon"><Icon size={14} /></span>
-      <span className="assistant-tool-call-name">{details.name.replaceAll('_', ' ')}</span>
-      {details.title && <span className="assistant-tool-call-preview">{details.title}</span>}
-      {typeof preview === 'string' && <span className="assistant-tool-call-preview">{preview}</span>}
-      <span className={`assistant-tool-call-status ${failed ? 'failed' : complete ? 'complete' : 'running'}`} aria-label={failed ? 'Failed' : cancelled ? 'Cancelled' : complete ? 'Completed' : normalized === 'requires_action' ? 'Requires action' : 'Running'}>{failed || cancelled ? <X size={13} /> : complete ? <CircleCheck size={13} /> : <LoaderCircle size={13} className="spin" />}</span>
-      <ChevronDown className="assistant-tool-call-chevron" size={14} />
-    </summary>
-    <div className="assistant-tool-call-content">
-      <strong>Kind: {details.kind.replaceAll('_', ' ')}</strong>
-      <strong>Input</strong><pre>{input === part.args ? part.argsText || JSON.stringify(input, null, 2) : JSON.stringify(input, null, 2)}</pre>
-      {outputImage
-        ? <><strong>Result</strong><AssistantImage type="image" image={outputImage} status={{ type: 'complete' }} /></>
-        : output != null && <><strong>Result</strong><pre>{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre></>}
-    </div>
-  </details>
-}
-
-function findImageSource(value: unknown, depth = 0): string | undefined {
-  if (depth > 5 || !value) return undefined
-  if (typeof value === 'string') {
-    if (/^(data:image\/|https?:\/\/)/i.test(value)) return value
-    const mimeType = value.startsWith('iVBORw0KGgo') ? 'image/png'
-      : value.startsWith('/9j/') ? 'image/jpeg'
-        : value.startsWith('R0lGOD') ? 'image/gif'
-          : value.startsWith('UklGR') ? 'image/webp'
-            : undefined
-    if (mimeType) return `data:${mimeType};base64,${value}`
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => findImageSource(item, depth + 1)).find(Boolean)
-  }
-  if (typeof value !== 'object') return undefined
-  const item = value as Record<string, unknown>
-  const mimeType = item.mimeType ?? item.mime_type
-  if (typeof item.data === 'string' && typeof mimeType === 'string' && mimeType.startsWith('image/')) {
-    return item.data.startsWith('data:image/') ? item.data : `data:${mimeType};base64,${item.data}`
-  }
-  if (typeof item.image === 'string' && /^(data:image\/|https?:\/\/)/i.test(item.image)) return item.image
-  if (typeof item.uri === 'string' && /^(data:image\/|https?:\/\/)/i.test(item.uri)) return item.uri
-  for (const key of ['content', 'resource', 'result', 'value', 'output']) {
-    const source = findImageSource(item[key], depth + 1)
-    if (source) return source
-  }
-  return undefined
 }
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
 class PdfAttachmentAdapter implements AttachmentAdapter {
@@ -194,67 +103,6 @@ function planText(payload: SessionEventPayload) {
 }
 
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
-
-function AcpPermissionQueue({ events, onError }: { events: SessionEvent[]; onError: (message: string) => void }) {
-  const runtimeSession = useAcpSession()
-  const { pending, reply } = useAcpPermissions()
-  const [submitting, setSubmitting] = useState<Set<string>>(() => new Set())
-  const requests = events.filter(isPermissionRequest)
-  return <div className="permission-request-list" aria-label="Permission requests">
-    {requests.map((event) => {
-      const permissionId = event.payload.permission_id
-      const toolCall = event.payload.tool_call && typeof event.payload.tool_call === 'object'
-        ? event.payload.tool_call as Record<string, unknown>
-        : {}
-      const toolCallId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : undefined
-      const record = toolCallId ? runtimeSession?.permissions[toolCallId] : undefined
-      const isPending = record?.status === 'pending' || pending.some((item) => item.request.toolCall.toolCallId === toolCallId)
-      const recordOptions = record?.request.options.map(({ optionId, name, kind }) => ({ optionId, name, kind }))
-      const options = recordOptions ?? permissionOptions(event.payload)
-      const selectedId = record?.response?.outcome.outcome === 'selected'
-        ? record.response.outcome.optionId
-        : undefined
-      const selectedOption = options.find((option) => option.optionId === selectedId)
-      const resolution = record?.status === 'pending' || isPending
-        ? 'pending'
-        : record?.status === 'cancelled'
-          ? 'cancelled'
-          : selectedOption?.kind.startsWith('allow')
-            ? 'allowed'
-            : selectedOption?.kind.startsWith('reject')
-              ? 'denied'
-              : permissionResolution(events, permissionId)
-      const select = async (optionId?: string) => {
-        if (!toolCallId) return
-        setSubmitting((current) => new Set(current).add(permissionId))
-        try {
-          await reply(toolCallId, optionId)
-        } catch (problem) {
-          onError(problem instanceof Error ? problem.message : 'Could not send permission decision')
-        } finally {
-          setSubmitting((current) => {
-            const next = new Set(current)
-            next.delete(permissionId)
-            return next
-          })
-        }
-      }
-      return <PermissionRequestCard
-        key={permissionId}
-        request={event}
-        options={options}
-        resolution={resolution}
-        execution={(() => {
-          const status = toolCallId ? runtimeSession?.tools[toolCallId]?.value.status : undefined
-          return status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : status ? 'running' : 'unknown'
-        })()}
-        submitting={submitting.has(permissionId)}
-        onSelect={(optionId) => void select(optionId)}
-        onCancel={() => void select()}
-      />
-    })}
-  </div>
-}
 
 function RuntimeAgentControls({
   session,
@@ -315,7 +163,7 @@ function RuntimeAgentControls({
           />
         </ModelSelectorContent>
       </ModelSelectorRoot>}
-      {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void change(effortOption.id, value)} disabled={pending} iconOnly />}
+      {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void change(effortOption.id, value)} disabled={pending} iconOnly={false} />}
       {modeOption && <Select value={modeOption.currentValue} onValueChange={(value) => void change(modeOption.id, value)}>
         <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
           <SelectValue placeholder="Mode" />
@@ -336,17 +184,18 @@ function RuntimeContextUsage() {
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
-const markdownTextPattern = /\n|```|`|\\\(|\\\[|[*_~]|\[[^\]]+\]\(|^\s{0,3}(?:#{1,6}\s|>|[-+*]\s|\d+\.\s)/m
+const chatGroupBy = groupPartByType({ 'tool-call': ['group-tool'] })
 
-const ChatTextPart: TextMessagePartComponent = ({ text, status }) => {
-  const hasText = Boolean(text.trim())
-  return <div className="assistant-markdown">
-    {markdownTextPattern.test(text)
-      ? hasText && <Suspense fallback={<span className="inline-block min-h-4" />}><StreamdownTextPrimitive caret={status.type === 'running' ? 'block' : undefined} /></Suspense>
-      : <StreamingText segments={[{ text }]} count={text.split(' ').length} streaming={status.type === 'running' && hasText} className="min-h-0 max-w-none text-inherit" />}
-  </div>
+function ChatToolGroup({ group, children }: { group: MessagePrimitive.GroupedParts.GroupPart; children: ReactNode }) {
+  const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined)
+  const active = group.counts.running > 0 || group.counts.requiresAction > 0
+  const failed = group.counts.incomplete > 0
+  const open = userOpen ?? (active || failed)
+  return <ToolGroupRoot variant="ghost" open={open} onOpenChange={setUserOpen}>
+    <ToolGroupTrigger count={group.indices.length} active={active} label={active ? `In progress · ${group.indices.length} actions` : failed ? `Activity · ${group.indices.length} actions, some need review` : `Activity · ${group.indices.length} actions`} />
+    <ToolGroupContent>{children}</ToolGroupContent>
+  </ToolGroupRoot>
 }
-
 function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: () => Promise<void> }) {
   const previousCreatedAt = useAuiState((state) =>
     state.message.index > 0 ? state.thread.messages[state.message.index - 1]?.createdAt : undefined,
@@ -360,7 +209,12 @@ function ChatMessageRow({ message, onRetry }: { message: ChatMessage; onRetry?: 
   return <>
     {newDay && <div role="separator" className="my-2 flex items-center gap-3 px-2 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />{day}<span className="h-px flex-1 bg-border" /></div>}
     <MessagePrimitive.Root id={`message-${encodeURIComponent(message.id)}`} className={cn('group relative max-w-full px-2 text-sm leading-relaxed', message.role === 'user' && 'ml-auto max-w-[85%] rounded-2xl bg-muted px-4 py-3')}>
-      <MessagePrimitive.Parts components={{ Text: ChatTextPart, Image: AssistantImage, ToolGroup, tools: { Fallback: AgentToolCall } }} />
+      <MessagePrimitive.GroupedParts groupBy={chatGroupBy}>
+        {({ part, children }) => {
+          if (part.type === 'group-tool') return <ChatToolGroup group={part} children={children} />
+          return null
+        }}
+      </MessagePrimitive.GroupedParts>
       {waiting && <TypingIndicator variant="bare" className="px-1 py-2" />}
       {failed && <MessageFailure detail={detail} onRetry={onRetry} />}
       {message.role === 'assistant' && message.status?.type !== 'running' && <ActionBarPrimitive.Root hideWhenRunning autohide="never" className="mt-1 flex items-center gap-1 text-muted-foreground">
@@ -678,7 +532,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
             <div className="my-auto flex flex-col px-2 pb-8">
               <p className="text-2xl font-medium tracking-tight">How can I help you today?</p>
               <div className="mt-4 flex flex-col">
-                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2.5 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-foreground/3" prompt={prompt} send={false}><span className="text-muted-foreground/60 font-mono text-xs group-hover:text-foreground">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
+                {chatSuggestions.map(({ label, prompt }) => <ThreadPrimitive.Suggestion key={label} className="group flex w-full items-baseline gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/3 hover:text-foreground" prompt={prompt} send={false}><span className="font-mono text-[10px] text-primary/70">&gt;</span><span>{label}</span></ThreadPrimitive.Suggestion>)}
               </div>
             </div>
           </AuiIf>
