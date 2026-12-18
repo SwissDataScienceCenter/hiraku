@@ -97,7 +97,7 @@ function ChatsIndex({ context }: { context: ProjectRouteContext }) {
   const navigate = useNavigate()
   const project = context.project!
   return <Page><ChatsPage chats={context.chats} onCreate={() => navigate(`${chatsPath(project.id)}/new`)} onOpen={(chat, session) => navigate(chatPath(project.id, chat.id, session.id))}
-    stopAction={(chat, session) => <Button variant="ghost" size="icon" aria-label={`Stop ${chat.title}`} onClick={() => { void api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }).then(context.refreshProject).catch((issue: unknown) => context.setError(issue instanceof Error ? issue.message : 'Could not stop agent session')) }}><CircleStop size={15} /></Button>}
+    stopAction={(chat, session) => <Button variant="ghost" size="icon" aria-label={`Stop current run for ${chat.title}`} title="Stop the current run and keep this chat and its history." onClick={() => { void api(`/api/v1/projects/${project.id}/sessions/${session.id}/cancel`, { method: 'POST' }).then(context.refreshProject).catch((issue: unknown) => context.setError(issue instanceof Error ? issue.message : 'Could not stop agent session')) }}><CircleStop size={15} /></Button>}
     deleteAction={(chat) => <ChatActions projectId={project.id} chat={chat} onDeleted={() => void context.refreshProject()} />} /></Page>
 }
 

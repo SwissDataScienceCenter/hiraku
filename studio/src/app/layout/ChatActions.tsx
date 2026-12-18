@@ -43,13 +43,13 @@ export default function ChatActions({ projectId, chat, disabled = false, onDelet
 
   return <>
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="session-nav-more" aria-label={`Options for ${chat.title}`} title={`Options for ${chat.title}`} disabled={disabled}><MoreHorizontal size={15} /></Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`Options for ${chat.title}`} title={`Options for ${chat.title}`} disabled={disabled}><MoreHorizontal size={15} /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="right">
-        <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setOpen(true)}><Trash2 size={14} /> Delete chat</DropdownMenuItem>
+        <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => setOpen(true)}><Trash2 size={14} /> Delete chat and history</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>This permanently deletes the chat, its messages, and its agent session history. Active agents are stopped first. Worktree files remain in the local project.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Stopping and deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent>
+      <DialogContent><DialogHeader><DialogTitle>Delete “{chat.title}”?</DialogTitle><DialogDescription>Stop only ends the current run and keeps this chat. Delete stops an active agent, then permanently removes this chat, its messages, and agent session history. Worktree files remain in the local project.</DialogDescription></DialogHeader>{error && <p className="form-error" role="alert">{error}</p>}<DialogFooter><Button variant="outline" disabled={deleting} onClick={() => setOpen(false)}>Keep chat</Button><Button variant="destructive" disabled={deleting} onClick={() => void remove()}><Trash2 size={14} />{deleting ? 'Stopping and deleting…' : 'Delete chat'}</Button></DialogFooter></DialogContent>
     </Dialog>
   </>
 }

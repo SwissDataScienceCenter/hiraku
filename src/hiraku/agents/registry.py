@@ -59,6 +59,15 @@ class AgentRegistry:
     def _inspect(self, agent: str) -> AgentInfo:
         spec = AGENT_SPECS.get(agent)
         name = spec.name if spec else agent
+        if spec is None or not _AGENT_ID.fullmatch(agent):
+            return AgentInfo(
+                agent,
+                name,
+                AgentStatus.UNAVAILABLE,
+                None,
+                reason="Harness is not supported by Hiraku Studio",
+            )
+
         override = os.environ.get(
             f"HIRAKU_STUDIO_{agent.upper().replace('-', '_')}_ACP_COMMAND"
         )
@@ -89,14 +98,6 @@ class AgentRegistry:
                 ),
             )
 
-        if spec is None or not _AGENT_ID.fullmatch(agent):
-            return AgentInfo(
-                agent,
-                name,
-                AgentStatus.UNAVAILABLE,
-                None,
-                reason="No registered harness or command is configured",
-            )
         if executable := shutil.which(spec.executable):
             return AgentInfo(
                 agent,
@@ -148,15 +149,6 @@ class AgentRegistry:
 
     def refresh(self) -> dict[str, AgentInfo]:
         agents = {agent: self._inspect(agent) for agent in AGENT_SPECS}
-        from ..persistence.storage import studio_preferences
-
-        if studio_preferences().get("auto_discover_agents", True) is not False:
-            prefix, suffix = "HIRAKU_STUDIO_", "_ACP_COMMAND"
-            for key, command in os.environ.items():
-                if key.startswith(prefix) and key.endswith(suffix) and command.strip():
-                    agent = key[len(prefix) : -len(suffix)].lower().replace("_", "-")
-                    if _AGENT_ID.fullmatch(agent):
-                        agents.setdefault(agent, self._inspect(agent))
         self._snapshot = agents
         return dict(agents)
 

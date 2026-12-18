@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { FlaskConical, GitCompareArrows, LoaderCircle, Paperclip, Search, Send, Sparkles, X } from 'lucide-react'
+import { CircleStop, FlaskConical, GitCompareArrows, LoaderCircle, Mic, Paperclip, Search, Send, SlidersHorizontal, Sparkles, X } from 'lucide-react'
+import { WebSpeechDictationAdapter, type DictationAdapter } from '@assistant-ui/react'
 import type { ChatPromptAttachment, LocalRuntime, Session } from '@/types/studio'
 import { chooseHarness, selectableHarnesses } from '@/features/chat/harnesses'
 import { harnessRailLabel, isCurrentSetup, reusePreparationRequest, setupView } from '@/features/chat/initialization'
@@ -75,6 +76,16 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
   const [configSelections, setConfigSelections] = useState<Record<string, string>>({})
   const [attachments, setAttachments] = useState<ChatPromptAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState('')
+  const [dictationSession, setDictationSession] = useState<DictationAdapter.Session | null>(null)
+  const [dictationPreview, setDictationPreview] = useState('')
+  const [dictationError, setDictationError] = useState('')
+  const dictationAdapter = useMemo(
+    () => WebSpeechDictationAdapter.isSupported() ? new WebSpeechDictationAdapter() : undefined,
+    [],
+  )
+  const dictationBase = useRef('')
+  const activeDictation = useRef<DictationAdapter.Session | null>(null)
+  const objectiveRef = useRef('')
   const autoSubmit = useRef(false)
   const formRef = useRef<HTMLFormElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -87,6 +98,49 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
   const setupIsCurrent = setupStateKey === setupKey
   const currentPrepareFailed = setupIsCurrent && prepareFailed
   const currentError = setupIsCurrent ? error : ''
+
+  useEffect(() => {
+    if (!dictationSession) return
+    const timer = window.setInterval(() => {
+      const status = dictationSession.status
+      if (status.type !== 'ended') return
+      if (status.reason === 'error') {
+        const detail = status.error instanceof Error ? status.error.message : 'Voice dictation could not start'
+        setDictationError(detail)
+      }
+      activeDictation.current = null
+      setDictationSession(null)
+      setDictationPreview('')
+    }, 100)
+    return () => window.clearInterval(timer)
+  }, [dictationSession])
+
+  useEffect(() => () => activeDictation.current?.cancel(), [])
+
+  function updateObjective(value: string) {
+    objectiveRef.current = value
+    setObjective(value)
+  }
+
+  function startDictation() {
+    if (!dictationAdapter || dictationSession) return
+    try {
+      setDictationError('')
+      dictationBase.current = objectiveRef.current
+      const session = dictationAdapter.listen()
+      activeDictation.current = session
+      session.onSpeech((result) => {
+        if (!result.isFinal) setDictationPreview(result.transcript)
+      })
+      session.onSpeechEnd(({ transcript }) => {
+        updateObjective(`${dictationBase.current}${dictationBase.current && transcript ? ' ' : ''}${transcript}`)
+        setDictationPreview('')
+      })
+      setDictationSession(session)
+    } catch (issue) {
+      setDictationError(issue instanceof Error ? issue.message : 'Voice dictation could not start')
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -208,7 +262,24 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!objective.trim()) return
+    if (dictationSession) {
+      setPending(true)
+      try {
+        await dictationSession.stop()
+      } catch (issue) {
+        setError(issue instanceof Error ? issue.message : 'Could not stop voice dictation')
+        setPending(false)
+        return
+      }
+      activeDictation.current = null
+      setDictationSession(null)
+      setDictationPreview('')
+    }
+    const submittedObjective = objectiveRef.current
+    if (!submittedObjective.trim()) {
+      setPending(false)
+      return
+    }
     if (!draft || !currentReady) {
       setPending(true)
       autoSubmit.current = true
@@ -226,7 +297,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       })
       await onCreate({
         session_id: draft.id,
-        objective: objective.trim(),
+        objective: submittedObjective.trim(),
         config_options,
         attachments,
       })
@@ -272,25 +343,27 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       <div className="chat-create-suggestions">
         {chatSuggestions.map(({ label, prompt }) => {
           const Icon = suggestionIcons[label]
-          return <button key={prompt} type="button" onClick={() => setObjective(prompt)}><Icon size={14} aria-hidden="true" />{label}</button>
+          return <button key={prompt} type="button" onClick={() => updateObjective(prompt)}><Icon size={14} aria-hidden="true" />{label}</button>
         })}
       </div>
     </div>
     <form ref={formRef} className="chat-create-composer" onSubmit={submit}>
       <label className="sr-only" htmlFor="chat-objective">Research goal</label>
-      <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+      <ComposerBar className="hiraku-composer flex w-full flex-col gap-0 rounded-xl border-foreground/10 bg-background p-0 transition-colors">
         <textarea
           id="chat-objective"
           autoFocus
           rows={1}
           className="max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none placeholder:text-muted-foreground/60"
           value={objective}
-          onChange={(event) => setObjective(event.target.value)}
+          disabled={Boolean(dictationSession)}
+          onChange={(event) => updateObjective(event.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Describe your research goal, ask a question, or outline what you want to explore…"
         />
+        {dictationPreview && <p className="px-2.5 text-sm text-muted-foreground" aria-live="polite">{objective}{objective ? ' ' : ''}{dictationPreview}</p>}
         {attachments.length > 0 && <div className="chat-create-attachments">{attachments.map((attachment) => <span key={attachment.id}><Paperclip size={13} />{attachment.name}<button type="button" aria-label={`Remove ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}><X size={13} /></button></span>)}</div>}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div className="hiraku-composer-toolbar flex flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex flex-wrap items-center gap-2">
             <ModelSelectorRoot
               models={selectorModels}
@@ -356,6 +429,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
               onValueChange={(value) => setConfigSelections((current) => ({ ...current, [modeOption.id]: value }))}
             >
               <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
+                <SlidersHorizontal size={13} className="mr-1.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <SelectValue placeholder="Mode" />
               </SelectTrigger>
               <SelectContent>
@@ -365,12 +439,15 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
           </div>
           <div className="flex items-center gap-1.5">
             <Button type="button" variant="ghost" size="icon" aria-label="Attach a file" title="Attach an image, PDF, or text file" disabled={pending} onClick={() => fileInput.current?.click()}><Paperclip size={15} /></Button>
+            {dictationAdapter && (dictationSession
+              ? <Button type="button" variant="ghost" size="icon" aria-label="Stop voice dictation" title="Stop voice dictation" onClick={() => void dictationSession.stop()}><CircleStop size={15} /></Button>
+              : <Button type="button" variant="ghost" size="icon" aria-label="Start voice dictation" title="Start voice dictation" disabled={pending} onClick={startDictation}><Mic size={15} /></Button>)}
             <Button
               className="chat-create-send"
               type="submit"
               aria-label={pending ? 'Starting session' : 'Start session'}
               aria-busy={pending}
-              disabled={pending || !runtime || !agentAvailable || !objective.trim()}
+              disabled={pending || !runtime || !agentAvailable || (!dictationSession && !objective.trim() && !dictationPreview.trim())}
             >
               {pending ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}
             </Button>
@@ -379,6 +456,7 @@ export default function ChatCreatePage({ projectId, runners, onPrepare, onDiscar
       </ComposerBar>
       <input ref={fileInput} className="sr-only" type="file" multiple accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,text/plain,text/markdown,text/csv,application/json" onChange={(event) => void addAttachments(event.currentTarget.files)} />
       {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
+      {dictationError && <p className="form-error" role="alert">{dictationError}</p>}
       {currentError && <div className="chat-create-error" role="alert"><p className="form-error">{currentError}</p>{currentPrepareFailed && runtime && agents.length > 0 && <Button type="button" variant="outline" size="sm" onClick={() => { setDraft(null); setOptions([]); setReady(false); requestInitialization() }}>Retry setup</Button>}</div>}
       {!runtime && <p className="muted-copy">The local Studio runtime is unavailable.</p>}
       {runtime && !agents.length && <p className="muted-copy">No available harness is enabled for this project. Check Studio Settings → Agents and refresh discovery.</p>}

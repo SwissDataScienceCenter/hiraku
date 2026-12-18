@@ -10,7 +10,6 @@ export const navGroups: { label: string; items: { section: Section; label: strin
     { section: 'Leaderboards', label: 'Leaderboards', icon: Activity },
     { section: 'Chats', label: 'Chats', icon: MessageSquare },
   ] },
-  { label: 'Recent sessions', items: [] },
 ]
 
 export const commandEntries = navGroups.flatMap((group) => group.items.filter((item) => !item.disabled))

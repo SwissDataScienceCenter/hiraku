@@ -3,7 +3,7 @@
 
 import { type ComponentPropsWithoutRef, type ReactNode, useRef } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { BrainCircuitIcon, CheckIcon, ChevronDownIcon } from "lucide-react";
+import { BrainCircuitIcon, BrainIcon, CheckIcon, ChevronDownIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   Popover,
@@ -552,7 +552,7 @@ function ModelSelectorEffortButton({
             ? "inline-flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
             : "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-input/70 bg-background px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"}
         >
-          {iconOnly ? <BrainCircuitIcon className="size-4" /> : <><span>{selected?.name ?? "Default"}</span><ChevronDownIcon className="size-3.5 opacity-60" /></>}
+          {iconOnly ? <BrainIcon className="size-4" /> : <><span>{selected?.name ?? "Default"}</span><ChevronDownIcon className="size-3.5 opacity-60" /></>}
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-44 p-2">

@@ -166,11 +166,12 @@ export default function WorkflowEditor({ projectId, definitionId, onBack, onRun 
         <aside className="workflow-author-config" aria-label="Workflow configuration">
           <h2>Named agents</h2>
           {Object.entries(definition.agents).map(([name, agent]) => {
-            const harnesses = [...new Set([...availableHarnesses, agent.agent])]
+            const supportedAgent = availableHarnesses.includes(agent.agent)
             return <div className="workflow-author-agent" key={name}>
               <label>Name<input value={name} onChange={(event) => setAgentName(name, event.target.value)} /></label>
               <label>ACP harness<select value={agent.agent} onChange={(event) => setDefinition((current) => ({ ...current, agents: { ...current.agents, [name]: { ...current.agents[name], agent: event.target.value } } }))}>
-                {harnesses.map((harness) => {
+                {!supportedAgent && <option value={agent.agent} disabled>{agent.agent} (unsupported)</option>}
+                {availableHarnesses.map((harness) => {
                   const info = runtimeQuery.data?.agent_details[harness]
                   return <option key={harness} value={harness}>{harness}{info?.status === 'launchable' ? ' (package manager)' : info?.status === 'configured' ? ' (configured)' : info?.status === 'installed' ? '' : ` (unavailable${info?.reason ? `: ${info.reason}` : ''})`}</option>
                 })}

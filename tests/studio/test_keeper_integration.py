@@ -58,11 +58,11 @@ def _runtime(tmp_path, monkeypatch, *, restore_fail=False):
                 id="project",
                 name="Integration",
                 root_path=str(root),
-                agent_settings={"mock": True},
+                agent_settings={"codex": True},
             )
         )
     monkeypatch.setenv(
-        "HIRAKU_STUDIO_MOCK_ACP_COMMAND",
+        "HIRAKU_STUDIO_CODEX_ACP_COMMAND",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(MOCK_AGENT))}",
     )
     if restore_fail:
@@ -92,7 +92,7 @@ async def _wait_event(sessions, session_id, kind, timeout=8, predicate=None):
 async def _create(runtime):
     return await runtime.create(
         project_id="project",
-        agent="mock",
+        agent="codex",
         title="Mock run",
         idempotency_key=f"create-{time.time_ns()}",
     )
@@ -321,7 +321,7 @@ def test_native_v2_detached_keeper_tracks_multiple_foreground_turns(
     async def run():
         runtime, sessions, engine, _root = _runtime(tmp_path, monkeypatch)
         monkeypatch.setenv(
-            "HIRAKU_STUDIO_MOCK_ACP_COMMAND",
+            "HIRAKU_STUDIO_CODEX_ACP_COMMAND",
             f"{shlex.quote(sys.executable)} {shlex.quote(str(MOCK_AGENT_V2))}",
         )
         session = await _create(runtime)
@@ -622,7 +622,7 @@ def test_sqlite_lock_contention_retries_after_writer_releases(tmp_path, monkeypa
             AgentSession(
                 id="lock-session",
                 project_id="project",
-                agent="mock",
+                agent="codex",
                 status="active",
             )
         )

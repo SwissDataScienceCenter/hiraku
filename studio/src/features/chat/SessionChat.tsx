@@ -15,7 +15,7 @@ import {
   type TriggerAdapter, type TriggerItem, type AttachmentAdapter, type CompleteAttachment, type PendingAttachment,
 } from '@assistant-ui/react'
 import {
-  Activity, ArrowDown, CircleStop, Copy, FileText, Mic, MoreHorizontal, Paperclip, Send, X,
+  Activity, ArrowDown, CircleStop, Copy, FileText, Mic, MoreHorizontal, Paperclip, Send, SlidersHorizontal, X,
 } from 'lucide-react'
 import SessionStatus from '@/components/SessionStatus'
 import { Button } from '@/components/ui/button'
@@ -135,15 +135,6 @@ function planText(payload: SessionEventPayload) {
 type ChatMessage = ThreadMessageLike & { id: string; createdAt: Date }
 type ChatMessageTiming = { streamStartTime: number; firstTokenTime?: number; totalStreamTime?: number; totalChunks: number; toolCallCount: number }
 
-function MessageTimingDisplay({ fallback }: { fallback?: ChatMessageTiming }) {
-  const timing = useMessageTiming() ?? fallback
-  if (!timing?.totalStreamTime) return null
-  const formatMs = (ms: number) => ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`
-  return <span className="text-[10px] text-muted-foreground/70" title="Assistant response timing">
-    {formatMs(timing.totalStreamTime)}{timing.firstTokenTime !== undefined ? ` · first text ${formatMs(timing.firstTokenTime)}` : ''}
-  </span>
-}
-
 function RuntimeAgentControls({
   session,
   pending,
@@ -206,6 +197,7 @@ function RuntimeAgentControls({
       {effortOption && <ModelSelectorEffortButton options={configChoices(effortOption).map(({ value, name }) => ({ id: value, name }))} value={effortOption.currentValue} onValueChange={(value) => void change(effortOption.id, value)} disabled={pending} iconOnly={false} />}
       {modeOption && <Select value={modeOption.currentValue} onValueChange={(value) => void change(modeOption.id, value)}>
         <SelectTrigger size="sm" aria-label="Agent mode" className="h-8 max-w-36 border-0 bg-transparent px-2 text-xs">
+          <SlidersHorizontal size={13} className="mr-1.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <SelectValue placeholder="Mode" />
         </SelectTrigger>
         <SelectContent>{configChoices(modeOption).map(({ value, name }) => <SelectItem key={value} value={value}>{name}</SelectItem>)}</SelectContent>
@@ -291,7 +283,7 @@ const ChatMessageRow = memo(function ChatMessageRow({ message, onRetry, isRunnin
         </ActionBarMorePrimitive.Root>
       </ActionBarPrimitive.Root>}
       {message.role === 'user' && <UserMessageAttachments />}
-      {message.role === 'assistant' && !running && <div className="mt-2 flex items-center gap-2"><time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time><MessageTimingDisplay fallback={timing} /></div>}
+      {message.role === 'assistant' && !running && <div className="mt-2 flex items-center gap-2"><time dateTime={message.createdAt.toISOString()} title={message.createdAt.toLocaleString()} className="text-[10px] text-muted-foreground/70">{timeFormat.format(message.createdAt)}</time></div>}
     </MessagePrimitive.Root>
   </>
 })
@@ -677,7 +669,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
             <div className="mx-auto w-full max-w-200">
               <ComposerPrimitive.TriggerPopoverRoot>
               <ComposerPrimitive.Root className="relative flex w-full flex-col">
-                <ComposerBar className="flex w-full flex-col gap-2 rounded-2xl border-foreground/10 bg-muted/20 p-3 transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20">
+                <ComposerBar className="hiraku-composer flex w-full flex-col gap-0 rounded-xl border-foreground/10 bg-background p-0 transition-colors">
                   <ComposerAttachments />
                   <ChatComposerInput configPending={configPending} />
                   <ComposerPrimitive.TriggerPopover char="/" adapter={slashAdapter} className="absolute bottom-full left-2 z-50 mb-2 w-72 overflow-hidden rounded-xl border bg-popover p-1 shadow-lg">
@@ -692,7 +684,7 @@ function SessionChatBody({ projectId, session, projectPath, onRetry }: { project
                       </ComposerPrimitive.TriggerPopoverItem>)}
                     </ComposerPrimitive.TriggerPopoverItems>
                   </ComposerPrimitive.TriggerPopover>
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="hiraku-composer-toolbar flex flex-wrap items-center justify-between gap-2 px-1">
                     <div className="flex flex-wrap items-center gap-2"><RuntimeAgentControls session={session} pending={configPending} onPendingChange={setConfigPending} onError={setError} /></div>
                     <div className="flex items-center gap-1.5">
                       <ComposerPrimitive.AddAttachment className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground hover:bg-accent" aria-label="Attach a file" title="Attach a file"><Paperclip size={15} /></ComposerPrimitive.AddAttachment>

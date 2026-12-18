@@ -63,8 +63,8 @@ def _run_agent_session(store, root: Path, task: dict) -> None:
             "error",
             {
                 "message": f"ACP command for {task['agent']} is unavailable. "
-                "Install its ACP executable or configure "
-                "HIRAKU_STUDIO_<NAME>_ACP_COMMAND."
+                "Install its supported ACP executable or configure its "
+                "supported command override."
             },
         )
         return

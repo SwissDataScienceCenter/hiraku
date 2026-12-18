@@ -2,8 +2,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MotionConfig } from 'motion/react'
-import { createBrowserRouter, RouterProvider } from 'react-router'
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router'
 import ProjectLayout from '@/app/layout/ProjectLayout'
+import RouteErrorBoundary from '@/app/RouteErrorBoundary'
 import { ChatCreateRoute, ChatDetailRoute, ChatsIndexRoute, JobsRoute, LeaderboardsRoute, MissingRoute, OverviewRoute, ProjectDirectoryRoute, RecordsRoute, SettingsRoute, WorkflowsRoute } from '@/app/routes'
 import './index.css'
 import App from './App.tsx'
@@ -11,14 +12,16 @@ import App from './App.tsx'
 const queryClient = new QueryClient()
 const router = createBrowserRouter([{
   element: <App />,
+  errorElement: <RouteErrorBoundary />,
   children: [
     {
       element: <ProjectLayout />,
+      errorElement: <RouteErrorBoundary />,
       children: [
         { index: true, element: <ProjectDirectoryRoute />, handle: { page: 'directory' } },
         { path: 'projects/:projectId', children: [
           { index: true, element: <OverviewRoute />, handle: { page: 'overview', section: 'overview' } },
-          { path: 'overview', element: <OverviewRoute />, handle: { page: 'overview', section: 'overview' } },
+          { path: 'overview', element: <Navigate to=".." relative="path" replace /> },
           { path: 'records', element: <RecordsRoute />, handle: { page: 'records', section: 'records' } },
           { path: 'records/*', element: <RecordsRoute />, handle: { page: 'record', section: 'records' } },
           { path: 'chats', element: <ChatsIndexRoute />, handle: { page: 'chats', section: 'chats' } },

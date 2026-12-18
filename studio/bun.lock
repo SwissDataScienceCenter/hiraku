@@ -11,7 +11,6 @@
         "@hafbit/react-acp": "^0.1.9",
         "@shikijs/langs": "^4.6.1",
         "@shikijs/themes": "^4.6.1",
-        "@streamdown/cjk": "^1.0.7",
         "@streamdown/code": "^2.0.1",
         "@streamdown/math": "^1.1.0",
         "@streamdown/mermaid": "^1.0.6",

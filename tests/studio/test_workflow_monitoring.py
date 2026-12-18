@@ -62,11 +62,11 @@ def _setup(tmp_path, monkeypatch):
                 id="project",
                 name="Workflow monitor",
                 root_path=str(root),
-                agent_settings={"mock": True},
+                agent_settings={"codex": True},
             )
         )
     monkeypatch.setenv(
-        "HIRAKU_STUDIO_MOCK_ACP_COMMAND",
+        "HIRAKU_STUDIO_CODEX_ACP_COMMAND",
         f"{shlex.quote(sys.executable)} {shlex.quote(str(MOCK_AGENT))}",
     )
     return app, engine, database, root
@@ -82,14 +82,14 @@ def test_native_parallel_tasks_persist_and_replay_after_refresh(tmp_path, monkey
                     AgentSession(
                         id="designer-session",
                         project_id="project",
-                        agent="mock",
+                        agent="codex",
                         title="Designer",
                         status="active",
                     ),
                     AgentSession(
                         id="reviewer-session",
                         project_id="project",
-                        agent="mock",
+                        agent="codex",
                         title="Reviewer",
                         status="active",
                     ),
@@ -205,7 +205,7 @@ def test_mock_acp_turn_association_is_stable(tmp_path, monkeypatch):
         workflow_id = "stable-workflow"
         session = await sessions.create(
             project_id="project",
-            agent="mock",
+            agent="codex",
             title="Workflow designer",
             idempotency_key=f"{workflow_id}:agent:designer",
         )

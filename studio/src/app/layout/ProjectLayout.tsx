@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Outlet, useMatches, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Outlet, useMatches, useNavigate, useParams } from 'react-router'
 import { Activity } from 'lucide-react'
 import type { ThemeChoice } from '@/lib/theme'
 import { useTheme } from '@/lib/theme'
 import { useProjectsQuery, useProjectQueries } from '@/features/projects/queries'
 import type { Project, Section } from '@/features/projects/types'
 import { projectPath } from '@/lib/routes'
-import type { ResearchChat, Session } from '@/types/studio'
-import { chatPath, chatsPath, sectionPath } from '@/lib/routes'
+import { chatsPath, sectionPath } from '@/lib/routes'
 import type { ProjectRouteContext } from '@/app/ProjectRouteContext'
 import ApplicationDialogs from './ApplicationDialogs'
 import CommandPalette from './CommandPalette'
@@ -28,7 +27,6 @@ function routeSection(value: unknown): Section {
 export default function ProjectLayout() {
   const navigate = useNavigate()
   const params = useParams()
-  const [searchParams] = useSearchParams()
   const matches = useMatches()
   const routeMeta = matches.reduce<Record<string, unknown>>((result, match) =>
     match.handle && typeof match.handle === 'object' ? { ...result, ...match.handle } : result, {})
@@ -84,9 +82,6 @@ export default function ProjectLayout() {
     : routeLeaf === 'chat-create' ? 'New session'
       : recordId ? recordTitle ?? recordId
         : chat?.title ?? section
-  const selectedSessionId = searchParams.get('session') ?? undefined
-  const selectedChat = chat?.sessions.find((session) => session.id === selectedSessionId)
-    ?? chat?.sessions.find((session) => !session.parent_session_id)
   const activeJobs = jobs.filter((job) => ['queued', 'dispatched', 'active', 'running'].includes(job.state.toLowerCase())).length
   const backendStatus = projectQueries.hasError ? 'Failed to connect'
     : projectQueries.isLoading ? 'Connecting' : 'Connected'
@@ -98,10 +93,6 @@ export default function ProjectLayout() {
   function selectProject(id: string) {
     const destination = projectId ? section : 'Overview'
     navigate(sectionPath(id, destination))
-  }
-
-  function openChat(target: ResearchChat, session: Session) {
-    navigate(chatPath(projectId, target.id, session.id))
   }
 
   async function loadProjects() {
@@ -138,17 +129,11 @@ export default function ProjectLayout() {
         onCreateChat={() => navigate(`${chatsPath(projectId)}/new`)}
       />
       {project && <Sidebar
-        projectId={projectId} section={section} isSettings={isSettings} chats={chats}
-        activeChatId={chatId} activeSessionId={selectedChat?.id} activeJobs={activeJobs}
+        section={section} isSettings={isSettings} activeJobs={activeJobs}
         mobileOpen={mobileOpen} collapsed={collapsed}
         onMobileOpenChange={setMobileOpen} onCollapsedChange={setCollapsed}
         onNavigate={(destination) => { setMobileOpen(false); navigateToSection(destination) }}
-        onOpenChat={openChat} onCreateChat={() => navigate(`${chatsPath(projectId)}/new`)}
         onOpenSettings={() => navigate(`${projectPath(projectId)}/settings`)}
-        onDeleteChat={(target) => {
-          void refreshProject()
-          if (target.id === chatId) navigate(projectPath(projectId))
-        }}
       />}
       <main className="main-area"><div className="page-scroll">
         {error && <div className="inline-error" role="alert"><span>{error}</span><button onClick={() => void retry()}><Activity size={14} /> Retry</button></div>}

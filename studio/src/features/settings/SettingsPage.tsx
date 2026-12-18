@@ -1,10 +1,9 @@
 import { useState, type ReactNode, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Database, KeyRound, Plus, RefreshCw, Search } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import PageHeading from '@/components/PageHeading'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -26,7 +25,6 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
   const agentSettings = runner?.enabled_agents ?? {}
   const [agentBusy, setAgentBusy] = useState(false)
   const [refreshingAgents, setRefreshingAgents] = useState(false)
-  const [addAgentOpen, setAddAgentOpen] = useState(false)
   const [destination, setDestination] = useState('')
   const [checkedDestination, setCheckedDestination] = useState('')
   const [key, setKey] = useState('')
@@ -46,19 +44,6 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
     } finally { setAgentBusy(false) }
   }
 
-  async function saveAgentDiscovery(enabled: boolean) {
-    setAgentBusy(true)
-    try {
-      await api('/api/v1/settings', { method: 'PUT', body: JSON.stringify({ auto_discover_agents: enabled }) })
-      queryClient.setQueryData<StudioSettings>(settingsKeys.studio(), (current) => current ? { ...current, auto_discover_agents: enabled } : current)
-      setMessage('Agent discovery setting saved.')
-      return true
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not update agent discovery')
-      return false
-    } finally { setAgentBusy(false) }
-  }
-
   async function refreshAgents() {
     setRefreshingAgents(true)
     try {
@@ -67,16 +52,6 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
     }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Could not refresh agents') }
     finally { setRefreshingAgents(false) }
-  }
-
-  async function enableAgentDiscovery() {
-    if (!settings?.auto_discover_agents) {
-      if (!await saveAgentDiscovery(true)) return
-      setMessage('Autodiscovery enabled. Newly detected agents will appear after the runner refreshes.')
-    } else {
-      setMessage('Install or configure an ACP agent on this computer; discovered agents will appear after the runner refreshes.')
-    }
-    setAddAgentOpen(false)
   }
 
   async function checkDestination() {
@@ -110,16 +85,12 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
     } catch (error) { setMessage(String(error)) }
   }
 
-  return <div className="settings-page"><PageHeading eyebrow="STUDIO" title="Settings" description="Manage local data and environment settings." />
-    <Tabs defaultValue="agents" className="settings-tabs"><TabsList aria-label="Settings sections"><TabsTrigger value="agents"><Bot size={15} /> Agents</TabsTrigger><TabsTrigger value="data"><Database size={15} /> Data</TabsTrigger><TabsTrigger value="environment"><KeyRound size={15} /> Environment</TabsTrigger></TabsList>
+  return <div className="settings-page"><PageHeading title="Settings" description="Manage local data and environment settings." />
+    <Tabs defaultValue="agents" className="settings-tabs"><TabsList variant="line" aria-label="Settings sections"><TabsTrigger value="agents">Agents</TabsTrigger><TabsTrigger value="data">Data</TabsTrigger><TabsTrigger value="environment">Environment</TabsTrigger></TabsList>
       <TabsContent value="agents"><div className="agent-settings-page">
         <div className="agent-settings-context"><span>Configuring agents for</span><select aria-label="Choose computer" value={runner?.id ?? ''} onChange={(event) => setRunnerId(event.target.value)}>{runnerRows.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><span className={`agent-online-state ${runner?.online ? 'is-online' : ''}`}>{runner?.online ? 'Online' : 'Offline'}</span></div>
-        <p className="agent-settings-description">Choose the agents Hiraku Studio can run on this computer and whether they are available in Chats.</p>
+        <p className="agent-settings-description">Choose which supported agents Hiraku Studio can run on this computer and make available in Chats.</p>
         <div className="agent-settings-toolbar">
-          <Dialog open={addAgentOpen} onOpenChange={setAddAgentOpen}>
-            <DialogTrigger asChild><Button variant="outline" size="sm"><Plus size={14} /> Add agent</Button></DialogTrigger>
-            <DialogContent><DialogHeader><DialogTitle>Add an agent</DialogTitle><DialogDescription>Install an ACP-compatible agent on this computer, or configure a custom command with HIRAKU_STUDIO_&lt;NAME&gt;_ACP_COMMAND. With autodiscovery enabled, it will appear here after the runner refreshes.</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" onClick={() => setAddAgentOpen(false)}>Close</Button><Button onClick={() => void enableAgentDiscovery()}>{settings?.auto_discover_agents ? 'Done' : 'Enable autodiscovery'}</Button></DialogFooter></DialogContent>
-          </Dialog>
           <Button variant="outline" size="sm" disabled={!runner || refreshingAgents} onClick={() => void refreshAgents()}><RefreshCw size={14} className={refreshingAgents ? 'spin' : ''} /> Refresh</Button>
         </div>
         <div className="agent-settings-list">
@@ -136,7 +107,6 @@ export default function SettingsPage({ projectId, runners }: { projectId: string
             }} />
           })}
           {!availableAgents.length && <p className="agent-settings-empty">No ACP agents detected on this computer yet.</p>}
-          <AgentSettingsRow icon={<Search size={16} />} title="Show custom agents" description="Include agents configured with HIRAKU_STUDIO_<NAME>_ACP_COMMAND. Supported agents remain available regardless." enabled={settings?.auto_discover_agents ?? true} disabled={agentBusy || !settings} onToggle={(enabled) => void saveAgentDiscovery(enabled)} />
         </div>
       </div></TabsContent>
       <TabsContent value="data"><h2>Data directory</h2><Card className="settings-card"><CardHeader><CardTitle>Current location</CardTitle><CardDescription>{settings?.data_dir ?? 'Loading…'}</CardDescription></CardHeader><CardContent><div className="dialog-form"><Label htmlFor="data-dir">New location</Label><Input id="data-dir" value={destination} onChange={(event) => { setDestination(event.target.value); setCheckedDestination('') }} placeholder="/path/to/hiraku-data" /><div className="settings-actions"><Button type="button" variant="outline" disabled={!destination.trim()} onClick={() => void checkDestination()}>Check location</Button>{checkedDestination === destination && <Button type="button" onClick={() => void moveData()}>Move data here</Button>}</div></div></CardContent></Card></TabsContent>

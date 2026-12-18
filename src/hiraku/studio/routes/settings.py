@@ -12,7 +12,6 @@ from ...persistence.storage import (
     move_studio_data,
     save_studio_preferences,
     studio_data_dir,
-    studio_preferences,
     wandb_api_key_from_netrc,
 )
 from ..responses import HealthResponse, SettingsResponse, SettingsUpdateResponse
@@ -27,10 +26,8 @@ def health() -> HealthResponse:
 
 @router.get("/api/v1/settings", response_model=SettingsResponse)
 def get_settings(request: Request) -> SettingsResponse:
-    preferences = studio_preferences()
     return {
         "data_dir": str(studio_data_dir()),
-        "auto_discover_agents": preferences.get("auto_discover_agents", True),
         "wandb_api_key_set": request.app.state.wandb_api_key_source is not None,
         "wandb_api_key_source": request.app.state.wandb_api_key_source,
     }
@@ -45,13 +42,6 @@ def update_settings(
     payload: dict[str, str | bool],
     request: Request,
 ) -> SettingsUpdateResponse:
-    if "auto_discover_agents" in payload:
-        enabled = payload["auto_discover_agents"]
-        if not isinstance(enabled, bool):
-            raise HTTPException(status_code=422, detail="Expected a boolean value")
-        save_studio_preferences(auto_discover_agents=enabled)
-        request.app.state.agent_registry.refresh()
-        return {"status": "saved"}
     if "check_data_dir" in payload:
         value = payload["check_data_dir"]
         if not isinstance(value, str):

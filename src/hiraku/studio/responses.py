@@ -202,7 +202,6 @@ class TableArtifactResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     data_dir: str
-    auto_discover_agents: bool
     wandb_api_key_set: bool
     wandb_api_key_source: str | None = None
 

@@ -109,3 +109,15 @@ def test_launchable_command_identifies_package_manager_fetch(monkeypatch) -> Non
         "--yes",
         "@agentclientprotocol/codex-acp",
     )
+
+
+def test_registry_only_discovers_supported_agents(monkeypatch) -> None:
+    monkeypatch.setenv("HIRAKU_STUDIO_CUSTOM_ACP_COMMAND", "/usr/bin/custom-agent")
+    monkeypatch.setattr("hiraku.agents.registry.shutil.which", lambda _name: None)
+
+    agents = AgentRegistry().refresh()
+
+    assert set(agents) == {"codex", "claude", "opencode", "antigravity"}
+    unsupported = AgentRegistry().inspect("custom")
+    assert unsupported.status is AgentStatus.UNAVAILABLE
+    assert unsupported.command is None

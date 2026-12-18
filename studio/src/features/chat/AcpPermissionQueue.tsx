@@ -62,6 +62,10 @@ export function AcpPermissionQueue({
       const execution = status === 'completed' ? 'completed'
         : status === 'failed' ? 'failed' : status ? 'running' : 'unknown'
 
+      // An accepted one-time permission is complete; the tool card carries the
+      // operation's outcome, so keep no separate approval receipt in the chat.
+      if (resolution === 'allowed') return null
+
       return <PermissionRequestCard
         key={permissionId}
         request={event}
